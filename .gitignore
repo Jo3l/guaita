@@ -1,0 +1,6 @@
+research/
+data/
+target/
+*.db
+*.db-wal
+*.db-shm
