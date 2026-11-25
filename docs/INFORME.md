@@ -45,8 +45,12 @@ reglas + ban), que es la parte diferencial.
 no lo expone en OSS; y hay un salto extra por petición (~0,1–0,3 ms) en los hosts con
 inspección activa.
 
-**Esfuerzo:** MVP 14–16 semanas; producto completo 5–6 meses. La alternativa GPL (fork de
-wirust + copiar la UI de TransMule) ahorra ~6 semanas y cuesta la licencia (§16).
+**Decidido:** licencia **MIT**, todo el producto escrito desde cero. nginx es el **único**
+componente de terceros en ejecución; no se copia código ni plantillas de wirust, NPM o
+TransMule (NPM se usa como referencia de qué directivas importan, no como fuente).
+
+**Esfuerzo:** MVP 15–17 semanas; producto completo 6 meses. La alternativa GPL (fork de wirust
++ copiar la UI de TransMule) ahorraría ~6 semanas y costaría la licencia (§16).
 
 **Nombres:** `Talaia` queda descartado — es una empresa de analítica de tráfico de red
 adquirida por Auvik, exactamente nuestro sector. Candidatos verificados en §17.
@@ -99,14 +103,15 @@ túnel, CA al vuelo, sin tabla de vhosts), así que servía como donante de idea
 
 | Pieza | Licencia | ¿Se reutiliza? |
 |---|---|---|
-| `backend/templates/*.conf` (Liquid) | MIT | **Sí**, adaptadas: es la parte más cara de acertar y ya está probada en producción por miles de instalaciones |
+| `backend/templates/*.conf` (Liquid) | MIT | **No se copian**: se escriben las nuestras (5 plantillas de ~40 líneas). NPM queda como referencia de qué directivas importan y en qué orden |
 | Modelo de datos (proxy/redirect/dead/stream/cert/access_list/user/audit) | MIT | **Sí**, como punto de partida del esquema |
 | Patrón `nginx -t` → escribir → `nginx -t` → reload, con rollback y estado `offline` | MIT | **Sí**, es el patrón correcto |
 | Stack (Node + Debian + s6 + certbot, ~250 MB RSS) | MIT | **No**: contradice "cualquier entorno" |
 | UI React | MIT | No: el panel va en Nuxt por coherencia con TransMule |
 
-Con esto, la generación de configuración deja de ser un riesgo: se parte de plantillas
-conocidas y se adaptan a nuestro modelo.
+Escribir las plantillas propias cuesta 3–4 días más que adaptar las suyas, y a cambio el
+proyecto es enteramente nuestro: sin atribuciones que arrastrar, sin herencia de decisiones
+ajenas y sin riesgo de que un campo del modelo de NPM se cuele en el nuestro.
 
 ---
 
@@ -229,28 +234,64 @@ mismo proxy sin pagar el precio de la inspección.
 
 ---
 
-## 8. Generación de configuración nginx
+## 8. Configuración de nginx: generación y editor
 
-Se adopta el patrón de NPM, con plantillas propias derivadas de las suyas (MIT):
+### 8.1 Generación
 
 ```
-modelo (SQLite) ──▶ plantilla Liquid ──▶ /data/nginx/hosts/<id>.conf
-                                    └─▶ nginx -t
-                                          ├─ ok → mv atómico + reload (debounce 2 s)
-                                          └─ error → no se escribe, se guarda el stderr y el
-                                                     host queda marcado "offline" con el error
+modelo (SQLite) ──▶ plantilla ──▶ /data/nginx/hosts/<id>.conf
+                              └─▶ nginx -t
+                                    ├─ ok    → mv atómico + reload (debounce 2 s)
+                                    └─ error → no se escribe, se guarda el stderr y el host
+                                               queda "offline" con el error, sirviendo la
+                                               última configuración válida
 ```
 
-- Plantillas: `proxy_host`, `redirect_host`, `dead_host`, `stream` (v1.5), parciales de
-  `_listen`, `_certificates`, `_hsts`, `_forced_ssl`, `_access`, `_bans`.
-- El snippet avanzado del usuario se inserta en el `server{}` y se valida con el mismo
-  `nginx -t`; el error de nginx (con número de línea del fichero generado) se traduce a la
-  línea del textarea cuando es posible.
-- Reversión: se conserva la última configuración válida por host; si un cambio rompe, se
-  restaura y se informa, sin dejar el servicio caído.
-- Zona de pruebas: botón "validar" antes de guardar.
+- Cinco plantillas propias: `proxy_host`, `redirect_host`, `dead_host`, `stream` (v1.5) y los
+  parciales `_listen`, `_certificates`, `_tls`, `_hsts`, `_access`, `_bans`.
+- El `server{}` generado apunta al core por socket Unix y le pasa `X-RW-Host-Id`.
+- Se conserva la última configuración válida por host; un cambio que rompe se revierte solo.
 
----
+### 8.2 El snippet avanzado: moderno, no un textarea
+
+El usuario que quiera directivas propias escribe **nginx de verdad**, pero con herramientas:
+
+| Pieza | Implementación |
+|---|---|
+| Editor | **CodeMirror 6** con el modo nginx de `@codemirror/legacy-modes` (MIT, 6.5.5, verificado) — ligero, sin Monaco |
+| Validación en vivo | debounce 500 ms → se renderiza el `server{}` completo y se ejecuta `nginx -t` contra un fichero temporal; el resultado vuelve con la **línea del snippet**, no del fichero generado |
+| Diagnóstico | traducción de los errores de nginx: `unknown directive` → "no existe en este build" (con la lista de módulos de `nginx -V`); `invalid number of arguments` → firma esperada; `duplicate` → conflicto con lo que genera el formulario |
+| Versión visible | badge permanente con `nginx -v` y los módulos compilados, al lado del editor y en cada vhost. El usuario sabe contra qué versión escribe |
+| Vista del resultado | pestaña "config final" con el `server{}` completo y el snippet resaltado en su sitio |
+| Historial | cada guardado versiona el snippet; diff entre versiones y rollback de un clic |
+| Biblioteca | snippets curados (SPA fallback, caché, rate-limit, CORS, basic auth, redirecciones, WebSocket) con la versión en la que se probaron |
+
+**Aislamiento del snippet.** Un snippet con llaves desbalanceadas podría cerrar el `server{}`
+e inyectar configuración global que afecte a otros vhosts. Antes de validar: se comprueba el
+balance de llaves, se rechazan directivas de primer nivel `server`/`http`/`stream`/`events`, y
+se verifica que el número de bloques `server{}` de la config completa coincide con el número de
+hosts. Si no cuadra, no se aplica.
+
+### 8.3 Actualizaciones sin sorpresas
+
+Cuando cambia la imagen (nueva versión de nginx):
+
+1. Se ejecuta el binario nuevo contra **todos** los `server{}` generados, en un directorio
+   temporal.
+2. Si todos pasan, se cambia. Si alguno falla, la actualización se detiene y el panel lista
+   los vhosts afectados con el error y la versión de origen.
+3. El usuario decide: corregir el snippet, desactivar el host o quedarse en la versión
+   anterior.
+
+Esto convierte "avísame de la versión" en "no te rompo nada al actualizar", que es lo que de
+verdad se necesita.
+
+### 8.4 Lo que no se hará
+
+- **Un parser propio de nginx para validar semántica.** `nginx -t` es la verdad; cualquier
+  parser que escribamos mentirá antes que nginx.
+- **Un editor visual completo de nginx.** Se cubren las directivas del formulario y el resto va
+  al snippet; intentar representar todo nginx en formularios es un producto distinto y peor.
 
 ## 9. Certificados
 
@@ -569,7 +610,7 @@ Son criterios de aceptación, no promesas: se publican con el hardware y la vers
 |---|---|---|---|
 | **F0 Spikes** | nginx + core mínimo por socket Unix con captura; nginx en RouterOS con dos procesos y RAM medida; build armv7; recarga con 100 vhosts | 2 sem | números reales o cambio de arquitectura |
 | **F1 Núcleo** | proxy HTTP/1.1 + h2c + WS + gRPC, vhosts, `Tee`, FlowStore, SSE | 3 sem | 3 hosts sirviendo con captura en vivo |
-| **F2 Config nginx** | plantillas (base NPM), validación, reload, rollback, hosts/redirect/dead | 3 sem | crear/editar/borrar hosts sin tocar ficheros |
+| **F2 Config nginx** | plantillas propias, validación, reload, rollback, hosts/redirect/dead, editor CodeMirror con validación en vivo, historial/diff, preflight de actualización | 4 sem | crear/editar/borrar hosts sin tocar ficheros y con el snippet validado contra el binario real |
 | **F3 Panel** | Nuxt SPA, componentes `S*` reescritos, temas tron/sark, auth+2FA, logs, auditoría, backup | 4 sem | alta de 3 vhosts con TLS en <10 min |
 | **F4 ACME** | HTTP-01 + DNS-01 (Cloudflare, deSEC), renovación, avisos | 2 sem | 3 dominios renovando solos |
 | **F5 Reglas** | motor + acciones + simulador + dry-run | 2 sem | reglas probadas contra tráfico real |
@@ -577,7 +618,7 @@ Son criterios de aceptación, no promesas: se publican con el hardware y la vers
 | **F7 Empaquetado** | imagen multi-arch, tar RouterOS, systemd, `install.rsc`, bench | 2 sem | instalación reproducible en 3 entornos |
 | **F8 Extras** | streams L4, HAR, replay, WS/gRPC en el visor | 3 sem | paridad con wirust en el visor |
 
-Total: **~24 semanas** de trabajo efectivo; con margen, 6 meses.
+Total: **~25 semanas** de trabajo efectivo; con margen, 6–7 meses.
 
 ---
 
@@ -602,9 +643,10 @@ Total: **~24 semanas** de trabajo efectivo; con margen, 6 meses.
 
 | # | Decisión | Opciones | Recomendación |
 |---|---|---|---|
-| D1 | Licencia | **MIT desde cero** / GPL con fork de wirust + UI copiada | MIT: +6 semanas, sin herencia GPL |
+| D1 | Licencia | **MIT desde cero** — *decidido* | cerrado |
 | D2 | Nombre | Guaita / Farero / Celador / Barbacana / Atalayero | **Guaita** |
 | D3 | Inspección por defecto | on / off en hosts nuevos | on, con aviso de coste; off para estáticos |
+| D7 | Editor de snippets | CodeMirror 6 / Monaco / textarea | CodeMirror 6 (ligero y con modo nginx MIT) |
 | D4 | armv5 | soportar / experimental / no | experimental, sin garantía |
 | D5 | Streams L4 | v1.5 / v2 | v1.5 (1 semana, después del MVP) |
 | D6 | Persistencia | SQLite / ficheros | SQLite WAL + export TOML para GitOps |
