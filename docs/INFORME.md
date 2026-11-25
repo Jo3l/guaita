@@ -1,717 +1,533 @@
-# rewirust — Proxy inverso con panel, inspección de tráfico y anti-abuso
+# rewirust — Proxy inverso gestionado, con inspección por host y anti-abuso
 
-**Informe técnico y de producto** · 2026-11-25 · estado: propuesta para decisión
+**Informe técnico v2** · 2026-11-25 · sustituye la recomendación de la v1 (ver
+`docs/adr/0002-nginx-en-el-camino.md`)
 
 ---
 
 ## 1. Resumen ejecutivo
 
-**Qué se quiere construir.** Un reverse proxy autogestionado, desplegable en cualquier
-entorno (contenedor RouterOS, Docker, systemd, OpenWrt, NAS, Raspberry Pi), con:
+**Cambio de recomendación respecto a la v1.** La v1 proponía un proxy Rust propio (fork de
+wirust) con nginx opcional delante. Con los requisitos nuevos —*configuración específica de
+nginx por host* y *panel Nuxt reutilizando la UI de TransMule*— esa propuesta deja de encajar
+por dos motivos concretos:
 
-1. panel web para gestionar vhosts, certificados y upstreams (paridad funcional con
-   Nginx Proxy Manager en lo esencial),
-2. inspección del tráfico HTTP que atraviesa el proxy (cabeceras, cuerpos, WebSocket, gRPC,
-   reglas de reescritura, replay) al estilo de wirust,
-3. motor de bloqueo tipo fail2ban, con detección por comportamiento y aplicación del bloqueo
-   en el propio proxy, en nftables o en el firewall del router.
+1. **Si el panel permite escribir directivas de nginx, nginx tiene que estar en el camino.**
+   Emular un subconjunto de nginx y llamarlo "configuración específica de nginx" es una
+   promesa que se rompe en el tercer snippet que alguien copie de Internet.
+2. **Las dos fuentes de reutilización son GPL-3.0.** wirust es `GPL-3.0-only` y TransMule
+   también (`LICENSE`, 631 líneas, GPLv3). Reutilizar código de cualquiera de las dos arrastra
+   el producto completo a GPL-3.0.
 
-**Hallazgo principal del análisis.** Hay una asimetría entre los dos proyectos de referencia:
+**Recomendación v2: nginx en el camino + núcleo propio en Rust con licencia MIT + panel Nuxt
+con componentes reescritos.** En concreto:
 
-| | wirust | nginx-proxy-manager |
-|---|---|---|
-| Dirección | proxy **directo** (CONNECT + MITM con CA local) | proxy **inverso** |
-| Motor | Rust, binario estático único de 13,8–17 MB | Node 20 + nginx-full Debian + certbot + s6 |
-| Huella | ~30–60 MB RSS con 512 MB de presupuesto de flujos | ~246 MB RSS medidos por terceros (v2.17) |
-| Panel | UI embebida (vanilla JS, 3,6k LOC) + API JSON + SSE | React 19 + API Express |
-| Lo valioso para nosotros | **todo el plano de inspección** (store de flujos, decodificación, reglas, replay, HAR, WS, gRPC, UI) | **el modelo de dominio y la UX** de gestión de vhosts/certs |
-| Lo que NO sirve | no es proxy inverso: no enruta por Host/SNI ni gestiona certs reales | no inspecciona, no reescribe, no bloquea; y no cabe en un router |
+```
+cliente ──TLS/H3──▶ nginx :443 ──unix socket──▶ core (Rust, MIT) ──▶ app
+                    (config real, certs,          (inspección, reglas,
+                     estáticos, límites)           bans, routing fino)
+```
 
-Es decir: **wirust aporta el 80 % del motor que queremos y 0 % del enrutado que necesitamos;
-NPM aporta el 100 % del enrutado conceptual y 0 % de la inspección.** Construir el producto
-es, sobre todo, escribir el listener inverso y pegar las dos mitades.
+- **nginx** hace lo que lleva veinte años haciendo bien: TLS, HTTP/3, estáticos, caché,
+  `limit_req`, y **la configuración avanzada por host es nginx de verdad**, validada con
+  `nginx -t`.
+- **core** es un proxy HTTP pequeño (unos 3.000 LOC al principio) que se coloca como upstream
+  de nginx por socket Unix: ve el HTTP completo, guarda flujos por host, aplica reglas y
+  bloquea.
+- **panel Nuxt 3 en modo SPA** (sin SSR): build estático servido por nginx, API en el core.
+- **Sin Node, Python, certbot ni s6 en ejecución.** Dos procesos, ~40–60 MB RSS.
 
-**Recomendación.** Núcleo **Rust** (fork de wirust + listener inverso nuevo), con **nginx
-opcional como frontal** en hosts con recursos (modo *sidecar*: nginx termina TLS y hace
-`proxy_pass` a rewirust, que sigue viendo el HTTP completo y por tanto conserva inspección,
-reescritura y bloqueo). En routers y dispositivos pequeños, modo *nativo*: rewirust es el
-proxy. Nginx no se tira: se convierte en una pieza opcional y en un formato de exportación.
+**Qué se gana frente a la v1:** paridad real con NPM en configuración, certificados y
+estáticos; HTTP/3 y caché gratis; y el core se reduce a lo que nadie más hace (inspección +
+reglas + ban), que es la parte diferencial.
 
-**Por qué no nginx como plano de datos único.** En nginx OSS la inspección de cuerpos en
-vuelo exige njs/Lua; `ngx_http_mirror_module` **ignora las respuestas** del espejo (documentado),
-no hay breakpoints, no se pueden parsear frames WebSocket ni decodificar gRPC, y el estado
-por flujo se rompe entre workers. Y sobre todo: nada de eso cabe en un RouterOS de 128–256 MB.
-Los detalles y la alternativa están en §5 y §8.
+**Qué se pierde:** el fingerprint TLS del cliente (JA3/JA4) ya no está disponible, porque nginx
+no lo expone en OSS; y hay un salto extra por petición (~0,1–0,3 ms) en los hosts con
+inspección activa.
 
-**Esfuerzo estimado** (una persona, dedicación parcial): MVP utilizable en **8–12 semanas**;
-producto con anti-abuso y empaquetado RouterOS en **5–7 meses**. Fases y criterios de salida
-en §18.
+**Esfuerzo:** MVP 14–16 semanas; producto completo 5–6 meses. La alternativa GPL (fork de
+wirust + copiar la UI de TransMule) ahorra ~6 semanas y cuesta la licencia (§16).
 
-**Los tres riesgos que pueden cambiar el plan**: (a) licencia GPL-3.0 de wirust — un fork
-obliga a GPL-3.0 en todo el producto (§17); (b) compilación estática para ARM de 32 bits
-(armv7/armv5, cifrado en ensamblador) — hay que probarla antes de prometer RouterOS (§6.3, §19);
-(c) el panel es el mayor coste de UI, no el proxy (§9, §18).
+**Nombres:** `Talaia` queda descartado — es una empresa de analítica de tráfico de red
+adquirida por Auvik, exactamente nuestro sector. Candidatos verificados en §17.
 
 ---
 
-## 2. Alcance y entornos objetivo
+## 2. Requisitos y cómo se cumplen
 
-**En alcance (v1):**
-
-- Proxy inverso HTTP/1.1 y HTTP/2, TLS con SNI, enrutado por Host, WebSocket, HTTP→HTTPS.
-- Certificados: ACME (HTTP-01, DNS-01), importados y autofirmados, renovación automática.
-- Panel: vhosts, redirecciones, hosts muertos (404), streams TCP/UDP, listas de acceso,
-  usuarios/permisos/2FA, auditoría, backups, snippets avanzados.
-- Inspección: lista de flujos, detalle de petición/respuesta, cuerpos decodificados
-  (gzip/deflate/br/zstd), WebSocket, gRPC/protobuf, búsqueda, HAR, replay.
-- Acciones sobre el tráfico: bloquear, mapear local/remoto, reescribir cabeceras y cuerpos,
-  cambiar estado, retardar/limitar, breakpoints, scripts sandbox.
-- Anti-abuso: detección por reglas + contadores, bloqueo con TTL y escalado, allowlist,
-  evidencias, aplicación en proxy / nftables / RouterOS address-list / export CrowdSec.
-- Despliegue: binario estático multi-arch, imagen Docker multi-arch, paquete de importación
-  RouterOS, unidad systemd, healthcheck y métricas Prometheus.
-
-**Fuera de alcance (v1, explícito):** balanceo avanzado con health-checks activos y
-sticky sessions (v2), caché de contenido tipo Varnish (nginx en modo sidecar lo cubre),
-WAF con firmas ModSecurity/CRS (solo patrones de exploits + reglas propias en v1),
-mTLS con CA propia (v2), cluster/HA con sincronización de estado (v3).
-
-**Entornos objetivo, por orden de dificultad:**
-
-| Entorno | Arquitectura | Notas |
+| Lo que pediste | Cómo se cumple | Riesgo |
 |---|---|---|
-| Docker / Podman (amd64, arm64) | x86_64, aarch64 | caso normal, imagen multi-arch |
-| systemd (Debian/Ubuntu/Alpine) | x86_64, aarch64, armv7 | binario estático musl, sin dependencias |
-| RouterOS container | armv7, armv5, arm64, x86 | restricciones fuertes, ver §6 |
-| OpenWrt | mips, arm, aarch64 | binario estático; requiere ≥128 MB RAM libre |
-| NAS (Synology/QNAP) | x86_64, aarch64 | Docker |
+| Crear hosts de proxy como NPM | Modelo de datos y plantillas de NPM (MIT) + formulario en el panel; el core genera el `server{}` de nginx y lo recarga | ninguno |
+| Configurar proxy por host (upstream, esquema, WS, HSTS, forzar SSL) | Campos del formulario → plantilla `proxy_host.conf` | ninguno |
+| Configurar certificado SSL como NPM | ACME HTTP-01/DNS-01 propio (sin certbot) + importados + autofirmados; renovación y aviso | DNS-01 requiere credenciales del proveedor |
+| **Configuración específica de nginx** | **Es nginx real**: textarea de snippet insertado en el `server{}`, validado con `nginx -t` y con el error exacto devuelto al panel | snippets que rompan el `if`/`location` se rechazan; hay que educar al usuario |
+| Ver en tiempo real las llamadas, **separadas por host** | El core etiqueta cada flujo con el `vhost_id` que le pasa nginx; SSE + lista filtrable por host | coste de memoria; límites por host |
+| Reglas sobre las llamadas con acciones (redirección, bloqueo, errores) | Motor propio: reglas por atributos + contadores tipo fail2ban, con acciones inmediatas y con TTL | falsos positivos → simulador y dry-run |
+| Licencia MIT | Core y panel escritos desde cero; solo se reutiliza lo MIT/BSD (plantillas de NPM, nginx, crates Apache/MIT) | hay que **no** copiar wirust ni TransMule |
+| Panel Vue 3 + Nuxt últimas versiones | Nuxt 3 SPA (`ssr: false`, como TransMule), componentes `S*` **reescritos** y temas tron/sark | 1–2 semanas de reescritura de UI (§15) |
+| Correr en cualquier entorno, p. ej. RouterOS | Contenedor único: nginx + core + UI estática; armv7/arm64/x86 | armv5 del hEX Refresh es el punto débil (§6) |
 
 ---
 
-## 3. Análisis de wirust
+## 3. wirust: qué es y qué se puede tomar
 
-Repositorio: `github.com/dec0iiyy/wirust` — v0.6.0, **GPL-3.0-only**, Rust 1.88+,
-~33.500 LOC en `crates/proxy/src` + 3.600 LOC de UI embebida.
+`github.com/dec0iiyy/wirust`, v0.6.0, **GPL-3.0-only**, ~33.500 LOC Rust + 3.600 LOC de UI
+vanilla. Es un proxy **directo** de depuración: `CONNECT`, MITM con CA local, fingerprint
+JA4/JA3, captura de flujos con presupuesto de memoria, reglas TOML, breakpoints, scripts Rhai,
+HAR, replay, WebSocket, gRPC, UI embebida.
 
-### 3.1 Qué es, exactamente
+**Veredicto de reutilización (código):** ninguno, por licencia. **Veredicto de reutilización
+(diseño):** alto, y hay que aprovecharlo conscientemente:
 
-Un **proxy directo** (forward proxy) de depuración HTTPS, en un solo binario:
-
-1. Escucha en `127.0.0.1:8080`, atiende `CONNECT host:port` y peticiones `http://` en forma
-   absoluta.
-2. En el `CONNECT`, **lee el ClientHello crudo** antes del handshake, calcula **JA4/JA3**,
-   identifica el cliente TLS (`curl 8.7.1`, `Chrome 131`) y emite un certificado hoja firmado
-   por su **CA local** (ECDSA P-256), cacheado por host.
-3. Termina TLS con rustls, sirve HTTP/2 o HTTP/1.1 según ALPN, y reenvía al servidor real
-   con verificación contra las raíces de Mozilla.
-4. Cada intercambio se publica como evento en un bus; `FlowStore` lo guarda en un ring con
-   dos topes (`--max-flows` y `--max-memory`, 512 MiB por defecto; cuerpos limitados a 1 MiB
-   por petición/respuesta).
-5. Cadena de interceptores: reglas TOML (block, status, map local/remoto, rewrite de
-   cabeceras y cuerpos, delay, throttle), breakpoints (pausa y edición en vuelo), scripts
-   Rhai sandbox (sin ficheros, red ni procesos; 250 ms y 1 M de operaciones por llamada,
-   *fail open*).
-6. Plano de control: API JSON + SSE + UI embebida con `include_bytes!`, autenticada por token
-   de 128 bits, con comprobación de `Host`/`Origin`, CSP estricta y POST-only para cambios.
-7. Extras: export/import HAR 1.2, replay y composición de peticiones, export a cURL/Python/
-   fetch/OkHttp/URLSession/HTTPie/PowerShell, decodificación gRPC/protobuf sin `.proto`,
-   captura de frames WebSocket (incluido `permessage-deflate`), servidor MCP de solo lectura,
-   modo WireGuard experimental con HTTP/3 de cliente.
-
-### 3.2 Arquitectura interna (lo que reutilizamos)
-
-| Módulo | Nos sirve | Nota |
-|---|---|---|
-| `flow.rs`, `events.rs`, `memory.rs` | **tal cual** | esquema `Flow` v1 + bus + ring con presupuesto de bytes |
-| `decode.rs`, `body.rs` | **tal cual** | gzip/deflate/br/zstd + `Tee` acotado (la clave para no romper el streaming) |
-| `control.rs` | **tal cual, extendido** | listener del panel, token, SSE, estáticos, cabeceras de seguridad |
-| `rules.rs`, `script.rs` | **tal cual** | motor de reglas y Rhai, con recarga por cambio de fichero |
-| `replay.rs`, `har.rs`, `curl.rs`, `codegen.rs`, `query.rs` | **tal cual** | replay, HAR, export, lenguaje de búsqueda |
-| `ws.rs`, `grpc.rs`, `protobuf.rs`, `schema.rs` | **tal cual** | parser de frames y decodificación sin esquema |
-| `throttle.rs`, `summary.rs`, `intercept.rs` | **tal cual** | límites de ancho de banda, vista resumen, cadena de interceptores |
-| `proxy.rs`, `hello.rs`, `ca.rs`, `certs.rs` | **parcial** | el listener y el MITM son de proxy directo; `forward`/pipeline sí se reaprovecha |
-| `access.rs`, `pairing.rs`, `magic.rs`, `mobile.rs`, `adb.rs`, `sysproxy.rs`, `trust.rs` | **no** | específicos del caso "depurar un móvil/navegador" |
-| `wireguard.rs` | **no en v1** | interesante a futuro para captura transparente |
-| `ui/` | **sí, como base** | 14 ficheros, sin build step, ya incluye paneles de reglas/WS/gRPC/replay/scripts |
-
-### 3.3 El desajuste fundamental: directo ≠ inverso
-
-| Pieza | Proxy directo (wirust) | Proxy inverso (lo que necesitamos) |
-|---|---|---|
-| Quién inicia | el cliente elige destino (`CONNECT`) | el cliente ya viene a *nosotros* (SNI/Host) |
-| Certificado | CA local, generado al vuelo por SNI | certificado **real** del dominio (ACME/importado) |
-| Enrutado | 1 túnel = 1 host de destino | tabla Host/SNI → upstream, wildcards, prioridades |
-| Upstream | conexión por túnel, sin pool | pool keep-alive, h2 reutilizado, timeouts por vhost |
-| Fallo de certificado | `TLS-FAIL` y sigue | debe renovar, avisar y **no** romper el servicio |
-| Extras del borde | — | HTTP→HTTPS, HSTS, static, límites, streams L4 |
-
-Conclusión: **no hay que "adaptar" wirust, hay que añadirle un segundo modo**. El motor de
-observación es agnóstico de cómo llegó la petición, así que un listener inverso que construya
-el mismo `Exchange` y llame a la misma cadena de interceptores reaprovecha prácticamente todo.
-
-### 3.4 Licencia
-
-`GPL-3.0-only` en todo el workspace. Un fork, un binario derivado o incluso enlazar el crate
-como dependencia convierte el producto en obra derivada: **el proyecto completo debe
-publicarse bajo GPL-3.0**. Consecuencias:
-
-- Válido si rewirust va a ser open source (coherente con el resto del stack: nginx BSD,
-  NPM MIT, CrowdSec MIT, RouterOS propietario pero el contenedor es nuestro).
-- **Incompatible** con un modelo de licencia dual, edición "pro" cerrada o venta de binarios
-  sin código. Si eso está en el horizonte, la alternativa es reimplementar el motor
-  (estimación: +6–9 meses) o construir sobre Pingora (Apache-2.0) con UI propia.
-- La UI y los textos también son GPL: hay que mantener avisos y el fichero `NOTICE`.
-
-**Decisión requerida antes de escribir código (§20, D1).**
-
----
-
-## 4. Análisis de nginx-proxy-manager
-
-Repositorio: `github.com/NginxProxyManager/nginx-proxy-manager` (rama `develop`, backend
-2.0.0), **MIT**, ~28.500 LOC entre backend y frontend.
-
-### 4.1 Composición real
-
-- **Imagen**: `nginxproxymanager/nginx-full:certbot-node` (Debian) + **s6-overlay** con cuatro
-  servicios (`prepare`, `nginx`, `backend`, `frontend`) + **certbot** + Node 20.
-- **Backend**: Node ESM, Express 5, **knex + objection**, SQLite por defecto (MySQL/Postgres
-  opcionales), `liquidjs` para renderizar plantillas de nginx, `bcrypt`, `jsonwebtoken`,
-  `otplib` (2FA), logger propio.
-- **Frontend**: React 19 + Vite + TanStack Query/Table + Tabler, i18n con FormatJS.
-- **Generación de configuración** (`backend/internal/nginx.js`): `nginx -t` → borrar el
-  `.conf` anterior → renderizar plantilla Liquid → `nginx -t` → si falla, marca el host
-  `nginx_online: false` con el error y **elimina** el fichero → si pasa, `nginx -s reload`.
-  Es el patrón correcto: **validar antes de aplicar y no dejar nunca config rota**.
-- **Plantillas** (`backend/templates/`): `proxy_host`, `redirection_host`, `dead_host`,
-  `stream`, más parciales (`_listen`, `_certificates`, `_hsts`, `_forced_ssl`, `_access`,
-  `_exploits`).
-- **Modelos**: `proxy_host`, `redirection_host`, `dead_host`, `stream`, `certificate`,
-  `access_list` (+ `_auth`, `_client`), `user`, `user_permission`, `audit_log`, `setting`,
-  `token`.
-- **Certificados** (`internal/certificate.js`, 53 KB): Let's Encrypt vía **certbot**, HTTP-01
-  y DNS-01 con ~90 proveedores, más importación de certs propios.
-
-### 4.2 Qué copiamos y qué no
-
-**Copiamos (con licencia MIT, atribución en `NOTICE`):**
-
-- El **modelo de dominio** y sus relaciones: es exactamente el conjunto de entidades que
-  necesita el panel.
-- La **semántica de la generación de config**: test → escribir → test → reload/rollback.
-- La **UX de formularios**: "añadir en modal", validación por campo, snippet avanzado por
-  host, vista de logs por host (`proxy-host-{id}_access.log`).
-- La lista de features de paridad: proxy, redirección, host muerto, stream, listas de acceso,
-  usuarios/permisos, auditoría, backups.
-
-**No copiamos:**
-
-- El stack: Node + Debian + s6 + certbot son ~250 MB RSS y ~1 GB de imagen. Inviable en
-  RouterOS y contradice el requisito "cualquier entorno".
-- La generación de nginx por plantillas como **mecanismo principal** (§5.2): la sustituimos
-  por un modelo de configuración en Rust, con exportación a nginx como característica.
-- `fail2ban`: NPM **no lo incluye**. Solo tiene listas de acceso y un parcial de bloqueo de
-  exploits (`_exploits.conf`: `/.git`, `/.env`, `wp-login.php`, etc.).
-
-### 4.3 Lecciones del diseño de NPM
-
-1. **SQLite por defecto es suficiente** para miles de vhosts y millones de eventos; no
-   empecemos por Postgres.
-2. **El panel es la superficie de ataque**: NPM arrastra CVEs por su panel expuesto en :81.
-   Nuestro panel debe nacer cerrado: sin credenciales por defecto, allowlist, TLS, 2FA,
-   rate-limit y auditoría.
-3. **Los logs por host son una feature**, no un detalle: guardar `access`/`error` separados
-   por vhost y ofrecer visor + descarga.
-4. **Backup/restore de un solo fichero** (SQLite + certs + snippets) es lo que la gente usa
-   de verdad para migrar.
-
----
-
-## 5. Nginx como plano de datos: análisis honesto
-
-### 5.1 Dónde nginx es insuperable
-
-- TLS: sesiones, OCSP stapling, ciphers, HTTP/3, `ssl_preread` para L4.
-- Servir estáticos y caché (`proxy_cache`, `open_file_cache`, `sendfile`, zero-copy).
-- Módulos de borde ya resueltos: `limit_req`/`limit_conn`, `auth_request`, `map`, `geo`,
-  `real_ip`, `sub_filter`, `gzip`/`brotli`.
-- Ecosistema de configuración: millones de snippets, documentación y StackOverflow.
-- **Desde 1.29** hay módulo ACME oficial (`ngx_http_acme_module`, HTTP-01, escrito en Rust)
-  y el `nginx-module-njs` viene en la imagen oficial — ya no hace falta certbot ni OpenResty
-  para lo básico.
-
-### 5.2 Dónde nginx OSS no llega (y por qué importa aquí)
-
-| Necesidad | Estado en nginx OSS |
+| Idea de wirust | Cómo la usamos |
 |---|---|
-| Copia de **cuerpos de respuesta** para inspección | `mirror` replica la petición y **descarta la respuesta** (documentado). `njs` (`js_body_filter`) puede, pero hay que bufferizar y reconstruir el flujo a mano. |
-| Breakpoint "pausa esta petición y edítala" | Imposible sin Lua + mecanismo externo. |
-| Reescritura de cuerpo JSON por clave | `sub_filter` (texto, un solo buffer) o `njs`/Lua. |
-| Frames WebSocket | nginx los trata como bytes opacos; parsear frames exige Lua con estado por conexión. |
-| Decodificar gRPC/protobuf | No. |
-| Replay y export HAR con el par petición/respuesta completo | No hay almacén de flujos. |
-| Fingerprint JA3/JA4 del cliente | No hay variables para ello en OSS (ni con `ssl_preread`). |
-| Estado por flujo entre workers | Requiere `lua_shared_dict` o similar. |
+| `Tee` acotado que copia cuerpos sin romper el streaming | mismo patrón en el core (copiar hasta N bytes, seguir reenviando) |
+| Presupuesto de memoria con anillo y expulsión de flujos terminados | mismo modelo: `max_flows` + `max_memory` |
+| Esquema `Flow` versionado y SSE para el tiempo real | mismo contrato JSON, para que las ideas de UI sean portables |
+| Reglas con match + acción única y recarga por cambio de fichero | mismo modelo de datos, pero en YAML y con contadores |
+| Plano de control con token, `Host`/`Origin` validados y CSP estricta | se hereda el diseño de seguridad, no el código |
 
-Cada una de esas filas es un producto que ya existe y funciona en wirust, y varias son el
-motivo por el que el proyecto existe.
-
-### 5.3 La forma correcta de usar nginx: delante, no dentro
-
-Si nginx termina TLS y hace `proxy_pass` a rewirust en loopback:
-
-```
-cliente ──TLS──▶ nginx :443 ──HTTP/1.1 keepalive──▶ rewirust :8080 ──▶ app
-                 (ACME, static, cache,            (captura, reglas,
-                  limit_req, HTTP/3)               breakpoints, ban)
-```
-
-rewirust sigue viendo **el HTTP completo** (método, ruta, cabeceras, cuerpo, respuesta), así
-que conserva captura, reescritura, replay, HAR y bloqueo. Se pierde: fingerprint TLS del
-cliente, detalle de frames h2/WS (nginx normaliza), y algo de latencia (un salto loopback,
-~0,1–0,3 ms). Se gana: todo el arsenal de nginx y su rendimiento en estáticos/TLS.
-
-Esto convierte la discusión "nginx vs proxy propio" en **"nginx delante o no"**, que es una
-decisión por despliegue, no por arquitectura. Es la pieza que hace que el proyecto sea
-defendible: no obliga a elegir.
+Lo que **no** se puede tomar: el motor, la UI y los textos son GPL. Y aunque la licencia no
+fuera un problema, su motor está construido alrededor del túnel `CONNECT` (un upstream por
+túnel, CA al vuelo, sin tabla de vhosts), así que servía como donante de ideas, no como base.
 
 ---
 
-## 6. Restricciones de MikroTik RouterOS (verificadas en la documentación oficial)
+## 4. Nginx Proxy Manager: qué se reutiliza de verdad
 
-### 6.1 Lo que hay
+`NginxProxyManager/nginx-proxy-manager` (rama `develop`), **MIT**, ~28.500 LOC.
 
-- Paquete `container` en RouterOS v7. **Arquitecturas: arm, arm64, x86**. No hay MIPS, no
-  hay PPC.
-- Se puede importar un `tar.gz` de `docker save` o usar `remote-image` (pull desde registro,
-  con `registry-url` configurable, credenciales desde 7.8).
-- Red: `veth` + bridge + NAT (equivalente a bridge de Docker) o **modo "Layer2"**, que la
-  documentación describe como equivalente a `--network host` con **todos los puertos
-  expuestos**.
-- Límites: `memory-high` (soft, throttling) y `memory-max` (hard, mata el proceso),
-  `cpu-list`, `root-dir` en disco externo, `mountlists`, `start-on-boot`,
-  `auto-restart-interval`, `logging=yes` (salida al log de RouterOS).
-- El propio ejemplo oficial de MikroTik ejecuta **nginx** en un contenedor: la pieza web no
-  es el problema.
-
-### 6.2 Lo que duele
-
-| Restricción | Consecuencia de diseño |
-|---|---|
-| **Solo arm/arm64/x86** | Multi-arch real: `linux/arm/v7`, `linux/arm64`, `linux/amd64`. Los MIPS quedan fuera (documentarlo). |
-| hEX Refresh (EN7562CT) solo acepta **arm32v5** | Hay que producir un binario armv5; en Rust es *tier 3* (requiere `-Zbuild-std`), y `aws-lc-rs` compila ensamblador ARM. **Riesgo alto, spike obligatorio** (§19 R1). |
-| 16 MB de flash en muchos equipos | Imagen y datos en USB/SATA; el binario debe ser pequeño (13–17 MB hoy) y el `root-dir` externo. |
-| RAM 128–256 MB en la gama baja | Presupuesto objetivo: **≤40 MB RSS en reposo, ≤80 MB con store de flujos a 32 MiB**. Descartado cualquier runtime Node/Python. |
-| Sin `iptables`/`nftables` utilizables | El bloqueo debe funcionar **en el proxy** (deny) y, si se quiere cortar en el borde, **empujando a RouterOS** vía API/address-list. |
-| Sin docker-compose ni varios contenedores coordinados | **Un solo proceso** que haga proxy + panel + ACME + ban. No sidecars. |
-| `device-mode` exige confirmación física (reset o cold reboot) | Documentar el flujo de instalación; no se puede automatizar desde cero. |
-| Discos FAT32 no soportan bien permisos/rename atómico | Recomendar **ext4** en el USB; SQLite necesita escritura fiable. |
-| Reloj: NTP del router | El contenedor hereda la hora del host; ACME y JWT dependen de ella. Comprobar en el arranque. |
-| Volumen de tráfico | Un ARM a 800 MHz–1,4 GHz hace pocas decenas de handshakes TLS/s. Válido para casa/oficina pequeña, **no** para servir 100 Mbps de HTTPS. |
-
-### 6.3 Matriz orientativa de hardware
-
-| Equipo | CPU | RAM | ¿Viable? | Rol |
-|---|---|---|---|---|
-| hEX Refresh | EN7562CT (armv5) | 256 MB | con esfuerzo (armv5) | laboratorio, tráfico mínimo |
-| hAP ax² / ax³ | ARM64 | 256 MB–1 GB | sí | casa, pocos vhosts |
-| RB5009 | ARM64 1,4 GHz | 1 GB | **sí, objetivo dulce** | oficina pequeña |
-| CCR2004 | ARM64 4 núcleos | 4 GB | sí | varios vhosts, tráfico medio |
-| CHR / x86 | x86_64 | libre | sí | producción, nginx sidecar |
-
-**Recomendación de mensaje**: "rewirust corre en RouterOS, pero para producción usa RB5009
-o superior; en hEX es para laboratorio".
-
----
-
-## 7. Requisitos
-
-### 7.1 Funcionales (prioridad MoSCoW)
-
-| ID | Requisito | P |
+| Pieza | Licencia | ¿Se reutiliza? |
 |---|---|---|
-| RF-01 | Proxy inverso HTTP/1.1 + h2, TLS con SNI, enrutado por Host con wildcards | M |
-| RF-02 | Panel: CRUD de proxy hosts (esquema, host, puerto, WS, HSTS, forzar SSL, snippet) | M |
-| RF-03 | Certificados ACME HTTP-01 y DNS-01, renovación automática, aviso de fallo | M |
-| RF-04 | Certificados importados y autofirmados | M |
-| RF-05 | Redirecciones, hosts muertos (404/444), streams TCP/UDP | S |
-| RF-06 | Listas de acceso (IP/CIDR + basic auth) por host | S |
-| RF-07 | Usuarios, permisos, 2FA, auditoría, backup/restore en un fichero | M |
-| RF-08 | Captura de flujos: cabeceras, cuerpos decodificados, tiempos, errores | M |
-| RF-09 | Búsqueda y filtros (`host:`, `status:5xx`, `path:`, `ip:`) | S |
-| RF-10 | Reglas: bloquear, mapear, reescribir, estado, delay, throttle | S |
-| RF-11 | Breakpoints y replay | C |
-| RF-12 | WebSocket (frames) y gRPC/protobuf en el visor | C |
-| RF-13 | Anti-abuso: detección, bloqueo con TTL, escalado, allowlist, evidencias | M |
-| RF-14 | Aplicación del bloqueo: proxy, nftables, RouterOS address-list, export CrowdSec | M |
-| RF-15 | Modo sidecar nginx (ingesta desde un frontal) | S |
-| RF-16 | Exportar configuración a nginx | C |
-| RF-17 | Métricas Prometheus, healthz, logs JSON | S |
+| `backend/templates/*.conf` (Liquid) | MIT | **Sí**, adaptadas: es la parte más cara de acertar y ya está probada en producción por miles de instalaciones |
+| Modelo de datos (proxy/redirect/dead/stream/cert/access_list/user/audit) | MIT | **Sí**, como punto de partida del esquema |
+| Patrón `nginx -t` → escribir → `nginx -t` → reload, con rollback y estado `offline` | MIT | **Sí**, es el patrón correcto |
+| Stack (Node + Debian + s6 + certbot, ~250 MB RSS) | MIT | **No**: contradice "cualquier entorno" |
+| UI React | MIT | No: el panel va en Nuxt por coherencia con TransMule |
 
-### 7.2 No funcionales
-
-| ID | Requisito | Criterio de aceptación |
-|---|---|---|
-| RNF-01 | Un proceso, sin runtime externo | `ldd` vacío en Linux; arranca en Alpine/scratch |
-| RNF-02 | Huella | ≤40 MB RSS reposo; ≤80 MB con 32 MiB de store; binario ≤25 MB |
-| RNF-03 | Multi-arch | amd64, arm64, armv7, armv5; imagen multi-arch en un solo manifiesto |
-| RNF-04 | Arranque | <1 s hasta servir; <200 ms el reload de un vhost |
-| RNF-05 | Sin privilegios | corre como UID no-root; `CAP_NET_ADMIN` solo si se activa nftables |
-| RNF-06 | Datos | todo en `/data`; rootfs de solo lectura soportado |
-| RNF-07 | Resiliencia | si el panel falla, el proxy sigue sirviendo; si ACME falla, sirve el cert anterior |
-| RNF-08 | Observabilidad | cada bloqueo con evidencia reproducible; nunca bloqueo silencioso |
-| RNF-09 | Seguridad del panel | sin credenciales por defecto, token de setup de un solo uso, TLS, 2FA, rate-limit |
-| RNF-10 | Rendimiento | ≥90 % del throughput de nginx en estáticos servidos por upstream (a medir, §16) |
-
----
-## 8. Opciones de arquitectura
-
-### A. Fork de wirust + listener inverso (Rust, un binario)
-
-Se añade al crate un módulo `gateway/`: listener `:80/:443`, resolución de certificados por
-SNI, tabla de vhosts, pool de upstreams, y se reutiliza todo el pipeline de observación.
-El panel crece sobre `control.rs`. ACME con `instant-acme`/`rustls-acme`.
-
-- **Pro**: máximo reaprovechamiento (store, decode, rules, replay, HAR, WS, gRPC, UI, modelo
-  de seguridad del plano de control); un proceso; 13–20 MB de binario; cabe en RouterOS; sin
-  build de frontend.
-- **Contra**: GPL-3.0; hay que tocar `proxy.rs` (privado) para extraer el pipeline; se
-  mantiene un fork (divergencia con upstream); no hay `nginx.conf` compatible.
-- **Esfuerzo MVP**: 8–12 semanas.
-
-### B. nginx como plano de datos + panel nuevo + colector njs
-
-nginx sirve, el panel genera config, y un colector recibe copias de cuerpos vía `js_body_filter`
-y logs vía syslog/HTTP.
-
-- **Pro**: rendimiento y ecosistema nginx; config portable; se reutiliza el modelo de NPM.
-- **Contra**: 2–3 procesos (nginx + colector + panel); `njs` obliga a bufferizar y rompe el
-  streaming si no se hace con cuidado; sin breakpoints, sin frames WS, sin gRPC, sin JA3/JA4;
-  huella 100–200 MB → **no cabe en RouterOS**; correlación petición/respuesta entre workers
-  frágil.
-- **Esfuerzo MVP**: 10–14 semanas y con menos features.
-
-### C. Caddy como plano de datos + módulo de captura en Go
-
-Caddy es un binario Go, ACME integrado, API de administración JSON (ideal para un panel) y
-permite módulos que se meten en el pipeline HTTP y copian cuerpos.
-
-- **Pro**: un binario, ACME resuelto, HTTP/3, API admin pensada para automatización, MIT.
-- **Contra**: todo el motor de inspección hay que escribirlo (store, decode, reglas, replay,
-  UI, WS, gRPC) — es el 80 % del trabajo de wirust; Go + UI React sube la huella a 60–100 MB;
-  no hay nada que reutilizar del análisis.
-- **Esfuerzo MVP**: 6–9 meses.
-
-### D. Producto "de host": docker-compose con nginx + NPM + sidecar
-
-Rápido de montar, pero no cumple el requisito "cualquier entorno" y no unifica nada.
-
-### Matriz de decisión
-
-Pesos: encaje con el objetivo (30), reaprovechamiento (20), huella/RouterOS (20), esfuerzo (15),
-riesgo/licencia (15).
-
-| Criterio | A | B | C | D |
-|---|---|---|---|---|
-| Encaje (inspección + panel + ban) | 5 | 3 | 4 | 2 |
-| Reaprovechamiento | 5 | 3 | 2 | 4 |
-| Huella / RouterOS | 5 | 1 | 3 | 1 |
-| Esfuerzo | 4 | 3 | 2 | 4 |
-| Riesgo / licencia | 3 | 4 | 4 | 4 |
-| **Total ponderado** | **4,60** | **2,75** | **3,10** | **2,75** |
-
-### Recomendación
-
-**Opción A, con la puerta abierta a nginx (modo sidecar) desde el día uno.** Formalmente:
-
-1. Núcleo Rust fork de wirust, modo `reverse` nativo.
-2. `--ingest-from <cidr>`: acepta tráfico HTTP ya desterminado por un nginx frontal, confiando
-   solo en esas IPs y leyendo `X-Forwarded-For`/`X-Forwarded-Proto`. Eso habilita el modo
-   sidecar sin escribir dos productos.
-3. Exportador de configuración nginx (vhost → `server{}` + `location{}`) para quien quiera
-   migrar o montar el frontal.
-
-La decisión queda registrada en `docs/adr/0001-plano-de-datos.md`.
+Con esto, la generación de configuración deja de ser un riesgo: se parte de plantillas
+conocidas y se adaptan a nuestro modelo.
 
 ---
 
-## 9. Arquitectura propuesta
+## 5. Por qué nginx va en el camino
 
-```
-                         ┌─────────────────────────── rewirust (un proceso) ───────────────────────────┐
-   :80  ────────────────▶│ HTTP listener ──▶ redirect/HSTS/ACME-01 ──┐                                │
-   :443 ───TLS(SNI)─────▶│ TLS listener (rustls, cert resolver)      │                                │
-                         │      │                                    ▼                                │
-                         │      │                             ┌─────────────┐                          │
-                         │      └────────────────────────────▶│  router     │ Host/SNI → vhost        │
-                         │                                    └──────┬──────┘                          │
-                         │                                           ▼                               │
-                         │   ┌──────────────┐   ┌──────────────┐  ┌──────────────┐  ┌─────────────┐   │
-                         │   │ access lists │──▶│ interceptors │─▶│ proxy/pool   │─▶│  upstream   │   │
-                         │   └──────────────┘   │ rules/scripts│  │ h1/h2/WS     │  └─────────────┘   │
-                         │          ▲           │ breakpoints  │  └──────┬───────┘                    │
-                         │          │           └──────────────┘         │ Tee (bounded)              │
-                         │   ┌──────┴───────┐                            ▼                            │
-                         │   │ ban engine   │◀──── events ──────  FlowStore (ring + presupuesto)     │
-                         │   │ detectores   │                            │                            │
-                         │   │ blocklist    │                            ▼                            │
-                         │   └──┬────┬──────┘                    ┌───────────────┐                    │
-                         │      │    │                           │ control plane │                    │
-                         │      │    │                           │ API + SSE + UI│                    │
-                         │      │    │                           └───────────────┘                    │
-                         │      │    └──▶ nftables / RouterOS API / CrowdSec LAPI                    │
-                         └──────┼─────────────────────────────────────────────────────────────────────┘
-                                └──▶ deny en proxy (siempre disponible)
-```
+### 5.1 Lo que aporta
 
-### 9.1 Componentes nuevos
+- TLS maduro: sesiones, OCSP stapling, ciphers, HTTP/3 (QUIC), `ssl_preread`.
+- Estáticos y caché: `sendfile`, `open_file_cache`, `proxy_cache`.
+- Borde ya resuelto: `limit_req`, `limit_conn`, `auth_basic`, `map`, `geo`, `real_ip`,
+  gzip/brotli, `sub_filter`.
+- **La configuración que el usuario escribe es real**, con su documentación y sus ejemplos.
+- Un ACME oficial (`ngx_http_acme_module`, HTTP-01) que no usaremos — mejor el nuestro, que
+  también hace DNS-01 — pero que demuestra que el ecosistema va en esta dirección.
 
-| Componente | Responsabilidad | Reusa |
+### 5.2 Lo que cuesta
+
+| Coste | Magnitud | Mitigación |
 |---|---|---|
-| `gateway/listener.rs` | aceptar :80/:443, ALPN, timeouts, límites | `idle.rs`, `body.rs` |
-| `gateway/router.rs` | tabla de vhosts (exacto, wildcard `*.`, comodín final), prioridad, 404/redirect | — |
-| `gateway/tls.rs` | resolver de certificados por SNI con swap atómico (`arc-swap`) | `certs.rs` como referencia |
-| `gateway/upstream.rs` | pool keep-alive, h1/h2, TLS al upstream (verify/insecure/skip), timeouts | `upstream_proxy.rs` |
-| `gateway/pipeline.rs` | extracción del `forward` actual a función reutilizable que construye el `Exchange` | `proxy.rs` (refactor) |
-| `store/` | SQLite: vhosts, certs, usuarios, bans, settings; migraciones embebidas | — |
-| `panel/` | rutas REST del panel + auth/sesión/2FA/auditoría | `control.rs` |
-| `acme/` | órdenes ACME, retos HTTP-01/DNS-01, renovación, avisos | — |
-| `ban/` | detectores, contadores, blocklist, escalado, evidencias | `events.rs`, `query.rs` |
-| `ban/apply/` | adaptadores: proxy, nftables, RouterOS REST, CrowdSec, webhook | — |
-| `ingest.rs` | modo sidecar: confianza por CIDR + cabeceras `X-Forwarded-*` | — |
+| Un salto más por petición | ~0,1–0,3 ms loopback/socket Unix | toggle "inspeccionar" por host: apagado = nginx va directo al app |
+| Dos procesos | +12–20 MB RSS | el core es el PID 1 y supervisa a nginx |
+| Doble fuente de verdad (vhost en nginx y en el core) | confusión si se editan a mano | el core **es** el único que escribe `/data/nginx/`; edición manual deshabilitada por defecto |
+| Recarga de nginx para aplicar cambios y bans | 10–50 ms, no corta conexiones | lote de bans cada 5–10 s, máximo 1 recarga por ventana |
+| Sin JA3/JA4 del cliente | pérdida real | documentarlo; el fingerprint TLS es una función de proxy directo, no de borde |
 
-### 9.2 Flujo de una petición (modo nativo)
+### 5.3 La alternativa que descartamos (y por qué)
 
-1. `listener` acepta, negocia ALPN, resuelve certificado por SNI (de la tabla, ya en memoria).
-2. `router` elige vhost por Host (con `:port` normalizado, IDN a punycode, wildcard).
-3. Se aplican listas de acceso → 403/401 antes de tocar el upstream.
-4. `ban` comprueba blocklist (O(1) por IP) → 403 con `Retry-After`.
-5. Se construye el `Exchange` con `flow_id` y se publica `Started` (igual que wirust).
-6. Cadena de interceptores (reglas TOML del panel + scripts): puede responder localmente,
-   mapear, reescribir, retardar o pausar (breakpoint).
-7. Se toma conexión del pool (o se abre), se reenvía con cabeceras normalizadas
-   (`X-Forwarded-For/Proto/Host`, `Connection`, hop-by-hop fuera).
-8. La respuesta se copia al cliente con `Tee` acotado; al terminar se publica `Completed`.
-9. `ban` consume el evento (status, latencia, tamaño) y actualiza contadores.
+Core propio terminando TLS (sin nginx) habría que añadir: SNI, ACME servidor, estáticos,
+caché, límites, HTTP/3, y **un subconjunto de directivas nginx**. Son 6–8 semanas más y el
+resultado siempre será *casi* nginx, que es la peor posición posible: el usuario copia un
+snippet, no funciona, y la culpa es nuestra.
 
-Coste cuando no hay interceptores ni captura: un `is_empty()` y un `Tee` que solo cuenta bytes
-— el mismo diseño que ya usa wirust.
+---
 
-### 9.3 Modos de despliegue
+## 6. RouterOS con dos procesos
 
-| Modo | Quién termina TLS | Inspección | Uso |
+### 6.1 Lo que sigue siendo cierto
+
+- Contenedores solo en **arm, arm64, x86**; `device-mode` con confirmación física; sin compose;
+  sin netfilter usable; datos en disco externo; `memory-high`/`memory-max`; modo "Layer2"
+  equivalente a `--network host`.
+- El propio ejemplo oficial de MikroTik ejecuta nginx en un contenedor.
+- hEX Refresh (EN7562CT) solo acepta **arm32v5**.
+
+### 6.2 Presupuesto real
+
+| Componente | RSS en reposo | Notas |
+|---|---|---|
+| nginx (Alpine, 1 worker) | 10–20 MB | sube con `proxy_cache` y conexiones |
+| core (Rust) | 15–25 MB | + store de flujos (8 MiB por defecto en router) |
+| UI estática | 0 | la sirve nginx desde disco |
+| **Total** | **30–50 MB** | viable en 256 MB; cómodo en RB5009 (1 GB) |
+
+### 6.3 El punto débil: armv5
+
+Alpine no publica imágenes `arm/v5`. Para el hEX Refresh hay que compilar nginx y el core para
+`armv5te` con musl (`-Zbuild-std` en Rust). Es un spike, no una promesa. Decisión por defecto:
+**soporte oficial armv7/arm64/x86; armv5 "experimental, sin garantía"**.
+
+---
+
+## 7. Arquitectura
+
+```
+                    ┌────────────────────────── contenedor / host ──────────────────────────┐
+   :80  ───────────▶│ nginx                                                                 │
+   :443 ─TLS/H3────▶│  ├─ /.well-known/acme-challenge/  → /data/acme (reto ACME)            │
+                    │  ├─ /admin/                       → UI estática (Nuxt SPA)             │
+                    │  ├─ assets/estáticos              → disco (sin inspección)             │
+                    │  └─ location /  ──unix socket──▶ core ──▶ upstream del vhost          │
+                    │                                   │                                   │
+                    │                                   ├─ FlowStore (ring, por host)        │
+                    │                                   ├─ reglas + acciones                 │
+                    │                                   ├─ ban engine ──▶ nginx (geo map)     │
+                    │                                   │              └─▶ RouterOS (REST)    │
+                    │                                   ├─ SQLite (/data/rewirust.db)        │
+                    │                                   └─ API + SSE (/admin/api)            │
+                    │ nginx config: /data/nginx/*.conf  (generada y validada por el core)   │
+                    └───────────────────────────────────────────────────────────────────────┘
+```
+
+### 7.1 Los dos modos por host
+
+| Modo | Camino | Qué se gana | Qué se pierde |
 |---|---|---|---|
-| `native` | rewirust | completa (incl. JA3/JA4 de cliente) | RouterOS, Docker simple, systemd |
-| `sidecar` | nginx | HTTP completo; sin fingerprint TLS | producción con nginx, estáticos, HTTP/3 |
-| `inspect-only` | otro | recibe tráfico ya desterminado, sin gestionar certs | auditar un proxy existente |
+| `inspect: on` (por defecto) | nginx → core → app | captura, reglas con cuerpo, ban con contexto | ~0,2 ms y memoria del store |
+| `inspect: off` | nginx → app | rendimiento máximo, cero memoria de flujos | sin vista de tráfico ni reglas de cuerpo; los bans siguen aplicándose en nginx |
+
+El modo apagado no es un adorno: es lo que permite poner un CDN de estáticos o un vídeo en el
+mismo proxy sin pagar el precio de la inspección.
+
+### 7.2 Una petición, paso a paso
+
+1. nginx termina TLS, elige `server{}` por SNI/Host y aplica `limit_req`, cabeceras, etc.
+2. Si el host tiene inspección, `location /` hace `proxy_pass` al socket Unix con
+   `X-RW-Host-Id` y `X-Forwarded-For/Proto`.
+3. El core resuelve el vhost por ese id (no confía en el `Host` para enrutar, solo para
+   mostrar), comprueba blocklist y listas de acceso.
+4. Construye el flujo (`flow_id`, tiempos, cabeceras) y lo publica por SSE.
+5. Aplica reglas de petición: pueden responder (`403`, `301`, `503` con cuerpo propio),
+   reescribir cabeceras, mapear a otro upstream o retardar.
+6. Reenvía al upstream del vhost (HTTP/1.1, o h2 para gRPC) con `Tee` acotado.
+7. Al terminar la respuesta, publica el flujo completo y actualiza contadores de ban.
+8. Si el motor decide bloquear, escribe la IP en `/data/nginx/bans.map` y recarga nginx en
+   lote; opcionalmente empuja a RouterOS.
+
+### 7.3 Detalles que evitan sorpresas
+
+- **Socket Unix** (`/data/run/core.sock`) en vez de TCP: no hay puerto expuesto y el core sabe
+  que la única fuente posible es nginx.
+- **IP real**: el core toma el cliente de `X-Forwarded-For` (última IP no confiable) y solo
+  acepta esa cabecera del socket.
+- **Streaming**: nginx respeta `X-Accel-Buffering: no` del upstream; el core lo propaga si el
+  app lo envía, y hay toggle por host para SSE.
+- **gRPC**: nginx usa `grpc_pass unix:/data/run/core.sock` en los hosts gRPC; el core habla
+  h2c en esa ruta y h2 hacia el app.
+- **WebSocket**: `proxy_http_version 1.1` + `Upgrade`/`Connection` generados por plantilla.
+- **Cuerpos grandes**: `client_max_body_size` y `proxy_request_buffering` por host, expuestos
+  en el formulario.
 
 ---
 
-## 10. Modelo de datos (SQLite)
+## 8. Generación de configuración nginx
 
-```sql
--- vhosts
-CREATE TABLE proxy_host (
-  id INTEGER PRIMARY KEY,
-  domains TEXT NOT NULL,              -- JSON array: ["a.com","*.a.com"]
-  forward_scheme TEXT NOT NULL,       -- http | https
-  forward_host TEXT NOT NULL,
-  forward_port INTEGER NOT NULL,
-  ssl_forced INTEGER DEFAULT 1,
-  http2 INTEGER DEFAULT 1,
-  hsts INTEGER DEFAULT 0,
-  allow_websocket INTEGER DEFAULT 1,
-  certificate_id INTEGER REFERENCES certificate(id),
-  access_list_id INTEGER REFERENCES access_list(id),
-  client_max_body INTEGER,            -- bytes, NULL = sin límite
-  advanced TEXT,                      -- snippet libre, validado
-  enabled INTEGER DEFAULT 1,
-  meta TEXT,                          -- estado runtime, último error
-  created_on, modified_on
-);
+Se adopta el patrón de NPM, con plantillas propias derivadas de las suyas (MIT):
 
-CREATE TABLE certificate (
-  id INTEGER PRIMARY KEY,
-  provider TEXT NOT NULL,             -- acme_http | acme_dns | uploaded | selfsigned
-  domains TEXT NOT NULL,
-  dns_provider TEXT, dns_credentials TEXT,   -- cifrado en reposo
-  expires_on, last_renewed_on, renew_error TEXT, renew_attempts INTEGER DEFAULT 0
-);
-
-CREATE TABLE access_list ( id INTEGER PRIMARY KEY, name TEXT, satisfy TEXT, items TEXT );
-CREATE TABLE user ( id INTEGER PRIMARY KEY, email TEXT UNIQUE, password_hash TEXT,
-                    totp_secret TEXT, role TEXT, enabled INTEGER );
-CREATE TABLE ban_event (
-  id INTEGER PRIMARY KEY, ip TEXT, host TEXT, rule TEXT, score REAL,
-  first_seen, last_seen, requests INTEGER, evidence TEXT,   -- JSON: 5 peticiones de muestra
-  action TEXT, ttl_seconds INTEGER, applied_by TEXT          -- proxy|nftables|routeros|crowdsec
-);
-CREATE TABLE blocklist ( ip TEXT PRIMARY KEY, until, reason TEXT, source TEXT, hits INTEGER );
-CREATE TABLE setting ( key TEXT PRIMARY KEY, value TEXT );
-CREATE TABLE audit_log ( id INTEGER PRIMARY KEY, ts, user_id, action, object, detail );
+```
+modelo (SQLite) ──▶ plantilla Liquid ──▶ /data/nginx/hosts/<id>.conf
+                                    └─▶ nginx -t
+                                          ├─ ok → mv atómico + reload (debounce 2 s)
+                                          └─ error → no se escribe, se guarda el stderr y el
+                                                     host queda marcado "offline" con el error
 ```
 
-Reglas de diseño:
-
-- **Nunca** guardar cuerpos en SQLite: viven en memoria (ring) y, si se quiere persistencia,
-  en ficheros HAR rotados en `/data/flows`.
-- `blocklist` es la vista rápida; `ban_event` es la evidencia. Purgar eventos >30 días.
-- Migraciones embebidas (`include_str!`) y versionadas; `PRAGMA journal_mode=WAL`.
+- Plantillas: `proxy_host`, `redirect_host`, `dead_host`, `stream` (v1.5), parciales de
+  `_listen`, `_certificates`, `_hsts`, `_forced_ssl`, `_access`, `_bans`.
+- El snippet avanzado del usuario se inserta en el `server{}` y se valida con el mismo
+  `nginx -t`; el error de nginx (con número de línea del fichero generado) se traduce a la
+  línea del textarea cuando es posible.
+- Reversión: se conserva la última configuración válida por host; si un cambio rompe, se
+  restaura y se informa, sin dejar el servicio caído.
+- Zona de pruebas: botón "validar" antes de guardar.
 
 ---
 
-## 11. API del plano de control (esbozo)
+## 9. Certificados
 
-Reusa el modelo de seguridad de `control.rs`: token/sesión, `Host`/`Origin` validados,
-POST para mutaciones, CSP estricta.
-
-```
-POST   /api/setup                      (solo una vez, token de un solo uso)
-POST   /api/auth/login                 {email,password,totp} → cookie de sesión
-GET    /api/hosts                      lista
-POST   /api/hosts                      crear (valida dominios, upstream, cert)
-PATCH  /api/hosts/:id                  editar (reload atómico del vhost)
-DELETE /api/hosts/:id
-POST   /api/hosts/:id/enable|disable
-GET    /api/hosts/:id/logs?type=access|error&lines=200
-GET    /api/certificates               estado, caducidad, último error
-POST   /api/certificates               solicitar ACME / subir
-POST   /api/certificates/:id/renew
-GET    /api/flows?...                  (compatible wirust: host/method/status/q/limit/after)
-GET    /api/flows/:id
-GET    /api/events                     SSE
-GET    /api/bans  POST /api/bans  DELETE /api/bans/:ip
-GET    /api/rules POST /api/rules      (TOML validado)
-GET    /api/settings PATCH /api/settings
-GET    /api/audit
-GET    /api/backup                     zip: sqlite + certs + snippets
-GET    /metrics                        Prometheus
-GET    /healthz  /readyz
-```
-
-Versionado: `/api/v1` congelado; el panel usa `v1`. Los endpoints de wirust se mantienen para
-no romper su UI.
+- ACME propio en el core (`instant-acme`), **sin certbot**:
+  - **HTTP-01**: escribe el token en `/data/acme/`, nginx lo sirve en un `location` global
+    anterior a los vhosts. Requiere :80 accesible.
+  - **DNS-01**: Cloudflare y deSEC en v1; resto por interfaz `DnsProvider`. Necesario para
+    wildcards y para CGNAT/IP dinámica.
+  - **TLS-ALPN-01**: descartado (nginx necesitaría el certificado antes de tenerlo).
+- Renovación a 30 días, 3 intentos/día durante 3 días, aviso persistente en el panel y webhook.
+- El certificado nuevo se valida (cadena + clave + SAN) antes de entrar en la config; el
+  anterior sigue sirviendo hasta el reload exitoso.
+- Claves en `/data/certs/<id>/` con 0600; nunca en la base de datos; exportables solo con
+  confirmación explícita.
+- Importados y autofirmados: mismo flujo, sin ACME.
 
 ---
 
-## 12. Anti-abuso (sustituto de fail2ban)
+## 10. Inspección por host
 
-### 12.1 Por qué no fail2ban
+- Cada flujo lleva `vhost_id`, `host`, `scheme`, `client_ip`, método, ruta, status, tiempos,
+  bytes, y cuerpos hasta `--body-limit` (1 MiB por defecto, configurable por host).
+- Decodificación de `gzip`, `deflate`, `br`, `zstd` sobre la copia, nunca sobre el flujo real.
+- Vista en tiempo real por SSE, con selector de host y "todos"; filtros por texto y por campos
+  (`host:`, `status:5xx`, `method:POST`, `ip:`, `path:`).
+- Retención: anillo en memoria con dos topes (`max_flows`, `max_memory`). En RouterOS, 8 MiB
+  por defecto; en servidor, 128 MiB. Opcional: volcado a HAR rotado en `/data/flows` para
+  conservar sesiones.
+- Privacidad: redacción configurable de cabeceras (`authorization`, `cookie`, `set-cookie`) y
+  de patrones en cuerpos; por defecto **sí** se redactan en la UI y en la exportación.
 
-fail2ban es Python + expresiones regulares sobre ficheros de log + acciones sobre
-`iptables`/`nftables`. En nuestro contexto: (a) no hay iptables en RouterOS; (b) parsear
-texto cuando ya tenemos eventos estructurados es un retroceso; (c) no puede ver cuerpos ni
-puntuación por comportamiento. Pero **sí mantenemos compatibilidad**: escribimos access log
-en formato combinado (para fail2ban/CrowdSec/goaccess) además del JSON interno.
+---
 
-### 12.2 Diseño
+## 11. Reglas y acciones
 
-**Entradas**: cada `FlowEvent::Completed` (IP, host, método, ruta, status, bytes, duración),
-fallos de auth del panel, errores de upstream, y (opcional) logs de auth básica.
+Dos familias en el mismo fichero y la misma UI, porque en la práctica son la misma cosa:
 
-**Detectores** (cada uno aporta puntos con ventana y decaimiento):
+### 11.1 Reglas por atributos (inmediatas)
 
-| Detector | Señal | Puntos por defecto |
+```yaml
+- name: bloquear-wp-login
+  enabled: true
+  when:
+    host: "*.example.com"
+    path: "^/wp-login\\.php"
+  then:
+    action: status
+    status: 404
+    body: "not found"
+
+- name: api-a-staging
+  when: { host: "api.example.com", path: "^/v1/" }
+  then:
+    action: map_remote
+    upstream: { scheme: http, host: 10.0.0.5, port: 8080 }
+    rewrite_path: { from: "^/v1", to: "/v2" }
+
+- name: forzar-https
+  when: { scheme: http }
+  then: { action: redirect, status: 308, to: "https://$host$request_uri" }
+```
+
+### 11.2 Reglas por comportamiento (tipo fail2ban)
+
+```yaml
+- name: fuerza-bruta-login
+  when:
+    path: "^/(login|admin)$"
+    status: [401, 403]
+    count: 10
+    window: 60s
+    group_by: ip
+  then:
+    action: ban
+    ttl: [1h, 6h, 24h, 7d]     # escalado por reincidencia
+    max_per_day: 3
+  dry_run: true                 # primera semana
+```
+
+### 11.3 Acciones disponibles
+
+| Acción | Efecto | Dónde se aplica |
 |---|---|---|
-| `rate` | >N req/s por IP+host (token bucket) | 1 por exceso |
-| `error_burst` | >M 4xx/5xx en T s (excluye 401 de basic auth legítimo) | 2 |
-| `probe_paths` | rutas tipo `/.env`, `/.git/config`, `/wp-login.php`, `/phpmyadmin`, `/actuator` | 5 |
-| `exploit_patterns` | query/UA con `union select`, `../`, `<script`, `$()` | 8 |
-| `bad_ua` | UA vacío, `sqlmap`, `nikto`, `masscan`, `python-requests` contra HTML | 3 |
-| `auth_failures` | >K fallos 401 en T s por IP | 6 |
-| `concurrency` | >C conexiones simultáneas por IP | 4 |
-| `upstream_abuse` | muchos 502/504 originados por el cliente | 2 |
+| `block` | cierra o devuelve 403 | core (y nginx si es un ban) |
+| `status` | status + cuerpo arbitrarios | core |
+| `redirect` | 301/302/307/308 con plantilla de URL | core |
+| `rewrite_headers` | set/add/remove/replace, request o response | core |
+| `rewrite_body` | regex o JSON path, con límite de tamaño | core |
+| `map_remote` / `map_local` | cambia upstream o sirve fichero | core |
+| `delay` / `throttle` | latencia o ancho de banda | core |
+| `ban` | blocklist con TTL y escalado | core + nginx + RouterOS |
+| `notify` | webhook, ntfy, email | core |
 
-**Decisión**: suma de puntos con decaimiento exponencial (vida media 10 min). Umbral
-`observe` 5, `throttle` 15 (>429 + `Retry-After`), `ban` 30.
+### 11.4 Seguridad del motor
 
-**Escalado**: 1.ª vez 1 h, 2.ª 6 h, 3.ª 24 h, 4.ª+ 7 d, con reset tras 7 días limpios.
-Máximo de bloqueos por IP: 3/día (respeta tu preferencia de reintentos acotados).
-
-**Allowlist** (siempre gana): loopback, RFC1918 configurable, IPs de administración, rangos
-de health-checks, ASNs/nombres de bots legítimos verificados, y la IP del nginx frontal en
-modo sidecar.
-
-**Aplicación** (adaptadores enchufables):
-
-1. **`proxy`** (siempre): consulta de blocklist O(1) por IP → `403` (o `444`: cerrar sin
-   respuesta, configurable). Funciona en cualquier entorno.
-2. **`nftables`** (host con `CAP_NET_ADMIN`): set `rewirust_block` con `timeout`, regla en
-   `input`/`forward`. Corta antes de llegar al proceso.
-3. **`routeros`**: `PUT /rest/ip/firewall/address-list` con `list=rewirust-block` y
-   `timeout=1h`, y una regla `drop` en `input` del router. **Ventaja clave**: el bloqueo se
-   hace en el firewall del router, a velocidad de línea, y las entradas con `timeout` expiran
-   solas. Requiere habilitar `www-ssl` o `rest` en la interfaz del bridge de contenedores y un
-   usuario API con permisos mínimos (`api,rest-api,read,write,policy`).
-4. **`crowdsec`**: empujar decisiones a una LAPI existente (`POST /v1/alerts`) o consumir sus
-   listas. No lo convertimos en dependencia; es interoperabilidad.
-5. **`webhook`/`ntfy`/`mail`**: notificación, no bloqueo.
-
-**Seguridad del propio motor**:
-
-- `dry-run` global y por regla: registra lo que bloquearía sin bloquear (imprescindible en la
-  primera semana en producción).
-- Toda decisión guarda **evidencia**: regla, puntuación, y 5 peticiones de muestra (método,
-  ruta, UA, status).
-- Prohibido bloquear: loopback, la IP del panel, la IP del frontal nginx, y (por defecto)
-  rangos privados.
-- Un bloqueo **manual** cancela el automático para esa IP y no se sobrescribe hasta que expire
-  o se elimine (coincide con tu preferencia de control manual).
-- Límite duro de memoria: N IPs en seguimiento (LRU, 100k por defecto ≈ 12 MB).
+- **Simulador**: "probar esta regla contra los últimos N flujos" antes de activarla. Es la
+  herramienta que evita el desastre.
+- `dry_run` por regla y global; toda decisión guarda evidencia (regla, puntuación, 5
+  peticiones de muestra).
+- Allowlist que siempre gana: loopback, rangos privados configurables, IPs de administración,
+  y la IP del propio nginx.
+- Un ban manual cancela el automático para esa IP hasta que expire o se borre.
+- Límite duro de IPs en seguimiento (LRU, 100k por defecto ≈ 12 MB).
 
 ---
 
-## 13. ACME y certificados
+## 12. Aplicación de bloqueos
 
-- **HTTP-01** por defecto: `/.well-known/acme-challenge/` servido por el listener :80, antes
-  de cualquier vhost; en RouterOS requiere `dst-nat` de :80 al contenedor.
-- **DNS-01**: necesario para wildcards y para redes con CGNAT/IP dinámica. Proveedores
-  nativos en v1: Cloudflare, deSEC, Hetzner, OVH, Route53. Resto: integración opcional con
-  `lego` (binario Go estático de ~15 MB) dentro de la imagen Docker, invocado como proceso;
-  no en el paquete RouterOS (ahí solo los nativos).
-- **TLS-ALPN-01**: opcional; ya tenemos :443 y rustls con ALPN, útil cuando :80 está cerrado.
-- Renovación a los 30 días de caducidad, con reintentos acotados (3 intentos/día, 3 días) y
-  **aviso claro** en el panel + webhook; nunca se sustituye el certificado en uso hasta que el
-  nuevo esté validado (swap atómico). Si falla todo, se sirve el anterior y se marca el vhost.
-- Claves ECDSA P-256 por defecto (más rápidas en ARM), RSA-2048 configurable por
-  compatibilidad.
-- Certificados y claves en `/data/certs/<id>/`, permisos 0600, y **nunca** en la base de datos.
+| Capa | Mecanismo | Disponible en |
+|---|---|---|
+| core | consulta de blocklist O(1), `403`/`444` | siempre |
+| nginx | `geo $rw_blocked { include /data/nginx/bans.map; }` + `if ($rw_blocked) { return 403; }`, recarga en lote | siempre (es nuestro nginx) |
+| RouterOS | `PUT /rest/ip/firewall/address-list` con `timeout`, regla `drop` en `input` | contenedor RouterOS |
+| nftables | set `rewirust_block` con `timeout` | host con `CAP_NET_ADMIN` |
+| CrowdSec | push a LAPI / consumo de listas | interoperabilidad opcional |
+
+El bloqueo en nginx corta antes de llegar al core (más barato) y sobrevive a un reinicio del
+core. El de RouterOS corta en el firewall del router, a velocidad de línea. Los tres se pueden
+usar a la vez.
 
 ---
 
-## 14. Seguridad del panel
+## 13. Modelo de datos
 
-| Control | Implementación |
-|---|---|
-| Sin credenciales por defecto | primer arranque imprime un token de setup de un solo uso en el log |
-| Sesión | cookie `HttpOnly`, `SameSite=Strict`, `Secure`, rotación en login, expiración absoluta 12 h |
-| Contraseñas | argon2id |
-| 2FA | TOTP obligatorio opcional por usuario, códigos de recuperación |
-| Rate-limit | 5 intentos/5 min por IP+cuenta, backoff exponencial, bloqueo temporal |
-| Aislamiento | escucha en puerto propio; allowlist por CIDR; TLS propio o detrás de nginx |
-| CSRF | doble submit token + `Origin`/`Host` validados (herencia de `control.rs`) |
-| Cabeceras | CSP estricta, `nosniff`, `no-referrer`, `X-Frame-Options: DENY`, HSTS |
-| Auditoría | toda mutación con usuario, IP, objeto y diff |
-| Compatibilidad | nada de `Access-Control-Allow-*`; API solo con sesión/token |
+Igual que la v1 (SQLite, WAL), con tres cambios: `proxy_host.inspect`, `proxy_host.advanced`
+(snippet nginx) y `proxy_host.upstream_headers` (JSON). Tablas: `proxy_host`,
+`redirect_host`, `dead_host`, `stream`, `certificate`, `access_list`, `user`, `audit_log`,
+`ban_event`, `blocklist`, `rule`, `setting`.
+
+Los cuerpos **no** van a la base de datos. Los flujos viven en memoria; opcionalmente se
+vuelcan a HAR en `/data/flows`.
 
 ---
 
-## 15. Empaquetado y despliegue
+## 14. API
 
-### 15.1 Artefactos
+```
+POST   /api/setup                       token de un solo uso en el log
+POST   /api/auth/login                  2FA opcional
+GET|POST|PATCH|DELETE /api/hosts[/:id]  + /enable /disable /validate
+GET    /api/hosts/:id/config            config nginx generada (solo lectura)
+GET    /api/certificates  POST /api/certificates  POST /api/certificates/:id/renew
+GET    /api/flows?host=&status=&q=&limit=&after=
+GET    /api/flows/:id
+GET    /api/events                      SSE
+GET|POST|PATCH|DELETE /api/rules[/:id]  POST /api/rules/:id/simulate
+GET|POST|DELETE /api/bans[/:ip]
+GET    /api/logs?host=&type=access|error&lines=
+GET    /api/settings PATCH /api/settings
+GET    /api/backup    POST /api/restore
+GET    /metrics  /healthz  /readyz
+```
+
+---
+
+## 15. Panel: Nuxt 3 + componentes de TransMule
+
+### 15.1 Lo que hay en TransMule (medido)
+
+- Nuxt **3.21.1**, Vue **3.5.29**, SPA (`ssr: false`), Sass, i18n opcional.
+- 17 componentes `S*` (~954 LOC): `SButton`, `SInput`, `SInputNumber`, `SSelect`, `SSwitch`,
+  `SCheckbox`, `SFormItem`, `SDialog`, `STable`, `STabs`/`STabPane`, `STag`, `SAlert`,
+  `SLoading`, `SProgress`, `SContextMenu`, `SDivider`, `SPagination`.
+- Temas por variables CSS `--s-*` con `[data-theme="..."]`: 9 temas (tron, sark, light,
+  matrix, xp, spectrum, lumon, steam, starcraft).
+- Los componentes **no tienen dependencias de la app**: solo Vue. Son portables tal cual.
+
+### 15.2 El problema de licencia
+
+`TransMule/LICENSE` es **GPL-3.0**. Copiar `components/s/*.vue`, `_themes.scss` o `useTheme.ts`
+a un proyecto MIT es crear una obra derivada: el panel (como mínimo) tendría que ser GPL-3.0.
+
+**Solución: reescribir, no copiar.** El coste es bajo y está acotado:
+
+| Pieza | LOC | Trabajo |
+|---|---|---|
+| 17 componentes `S*` | ~950 | 3–5 días reescribiéndolos con la misma API y clases |
+| Temas tron + sark | ~120 variables CSS | 1 día: los **valores de color no son código**, se replican; el SCSS se escribe de nuevo |
+| Layout, tablas, modales | patrón conocido | se diseña con los componentes nuevos |
+
+Se mantiene la misma API de componentes (`<SButton variant="primary" :loading>`), así que el
+conocimiento y los patrones de TransMule se conservan y el código es nuevo y MIT.
+
+### 15.3 Cómo se sirve
+
+- `nuxt generate` → estáticos en `/data/ui/`, servidos por nginx en `/admin/`.
+- Sin Node en ejecución: requisito para RouterOS y para no arrastrar 200 MB.
+- API en el mismo origen (`/admin/api/...` → core por socket), sin CORS.
+- Temas tron y sark en v1; el selector de temas es una preferencia local (localStorage), como
+  en TransMule.
+
+---
+
+## 16. Licencia
+
+### El mapa
+
+| Componente | Licencia | Consecuencia |
+|---|---|---|
+| wirust (código) | GPL-3.0-only | copiarlo o enlazarlo ⇒ producto GPL-3.0 |
+| TransMule UI (código) | GPL-3.0 | copiarla ⇒ panel GPL-3.0 |
+| NPM (plantillas y modelo) | MIT | reutilizable con atribución |
+| nginx | BSD-2 | reutilizable |
+| hyper, rustls, tokio, protox, liquid, instant-acme | MIT/Apache-2.0 | reutilizables |
+| RouterOS (API REST) | propietario, pero la API es pública | uso permitido |
+
+### Las dos opciones reales
+
+| | **MIT desde cero** (recomendada) | **GPL con fork** |
+|---|---|---|
+| Motor de inspección | se escribe (4–5 meses) | se adapta de wirust (4–6 semanas de cirugía) |
+| UI | se reescribe (~1 semana) | se copia de TransMule |
+| Licencia del producto | MIT | GPL-3.0-only |
+| Tiempo hasta MVP | 14–16 semanas | 10–12 semanas |
+| Riesgo | motor propio que hay que depurar | divergencia con upstream + herencia de un diseño de proxy directo |
+| Edición comercial futura | posible | imposible sin reescribir |
+
+**Recomendación: MIT desde cero.** La diferencia real es de ~6 semanas, no de meses, porque
+nginx absorbe TLS, ACME-servidor, estáticos, caché y límites, que era la mitad del trabajo de
+un proxy propio. Y el motor resultante está diseñado para ser upstream de nginx y para tener
+hosts, que es justo lo que wirust no tiene.
+
+---
+
+## 17. Nombre
+
+`Talaia` queda **descartado**: Talaia Networks era una empresa de analítica de tráfico de red,
+adquirida por Auvik. Es exactamente nuestro sector y generaría confusión.
+
+Disponibilidad comprobada hoy en crates.io, npm, PyPI y GitHub (código 404 = libre):
+
+| Nombre | Significado | crates | npm | PyPI | GitHub |
+|---|---|---|---|---|---|
+| **Guaita** | "el que vigila" (cat./esp.) | libre | libre | libre | usuario ocupado |
+| **Farero** | farero, el que cuida el faro y avisa | libre | libre | libre | usuario ocupado |
+| **Celador** | vigilante, guardián | libre | libre | libre | usuario ocupado |
+| **Barbacana** | barbacana, la defensa delante de la puerta | libre | libre | libre | usuario ocupado |
+| **Almena** | almena, el borde que se vigila | libre | libre | libre | usuario ocupado |
+| **Atalayero** | el que cuida una atalaya | libre | libre | libre | **libre** |
+| Vigía | vigía | ocupado | libre | ocupado | ocupado |
+
+Ninguno tiene el paquete "oficial" en los cuatro registros salvo `Atalayero`, pero el nombre
+del repo y de la imagen Docker viven en tu cuenta (`jo3l/<nombre>`), así que lo que importa es
+que no haya colisión de producto.
+
+**Mi recomendación: `Guaita`** — corto, se pronuncia igual en español y en inglés, significa
+literalmente lo que hace el producto, y no arrastra el prefijo "nginx" ni el sufijo "-proxy".
+Segunda opción: `Farero`, por la metáfora del faro que avisa del peligro.
+
+---
+
+## 18. Streams L4: qué son y por qué v1.5
+
+NPM llama "Streams" a reenviar **TCP o UDP puro** por puerto: `puerto 5432 → 10.0.0.9:5432`.
+No hay Host, ni ruta, ni cabeceras, ni certificado por dominio (si el protocolo lleva TLS, se
+pasa tal cual o se mira el SNI con `ssl_preread`), y por tanto **no hay nada que inspeccionar
+ni reglas que aplicar** salvo allowlist por IP.
+
+Con nginx en el camino, añadirlo es barato: un bloque `stream {}` con `proxy_pass`, su
+plantilla y su formulario. Por eso **baja de "v2" a "v1.5"**: una semana, después del MVP, sin
+tocar el core. No entra en la ruta crítica porque no aporta nada a la inspección.
+
+---
+
+## 19. Empaquetado
 
 | Artefacto | Contenido |
 |---|---|
-| `rewirust-linux-amd64` / `-arm64` / `-armv7` / `-armv5` | binario estático musl |
-| `ghcr.io/jo3l/rewirust:latest` | multi-arch (amd64, arm64, armv7), `FROM scratch`, binario + CA bundle |
-| `rewirust-routeros-arm64.tar.gz` etc. | `docker save` para `container/add file=...` |
-| `rewirust.service` | systemd, `DynamicUser` opcional, hardening |
-| `install.rsc` | script RouterOS de ejemplo (veth, bridge, dst-nat, mounts) |
+| Imagen `ghcr.io/jo3l/<nombre>:latest` | Alpine + nginx + core + UI estática, multi-arch (amd64, arm64, armv7) |
+| `docker save` para RouterOS | mismo contenido, `arm64`/`armv7` |
+| systemd | binario core + nginx del sistema (o la imagen con `podman`) |
+| `install.rsc` | veth, bridge, NAT, mounts, dst-nat 80/443, usuario API para bans |
 
-### 15.2 RouterOS: secuencia tipo
+RouterOS, secuencia:
 
 ```routeros
-/system/device-mode/update container=yes     # requiere reset físico
+/system/device-mode/update container=yes
 /container/config/set registry-url=https://registry-1.docker.io tmpdir=disk1/tmp
 /interface/veth/add name=veth-rw address=172.18.0.2/24 gateway=172.18.0.1
 /interface/bridge/add name=containers
@@ -719,177 +535,105 @@ modo sidecar.
 /interface/bridge/port/add bridge=containers interface=veth-rw
 /ip/firewall/nat/add chain=srcnat action=masquerade src-address=172.18.0.0/24
 /container/mounts/add list=MOUNT_RW src=disk1/rewirust dst=/data
-/container/envs/add list=ENV_RW key=RW_LOG_LEVEL value=info
-/container/add remote-image=ghcr.io/jo3l/rewirust:latest interface=veth-rw \
-    root-dir=disk1/images/rewirust mountlists=MOUNT_RW envlist=ENV_RW \
-    name=rewirust start-on-boot=yes logging=yes memory-high=96M
+/container/add remote-image=ghcr.io/jo3l/<nombre>:latest interface=veth-rw \
+    root-dir=disk1/images/rw mountlists=MOUNT_RW name=rw \
+    start-on-boot=yes logging=yes memory-high=160M
 /ip/firewall/nat/add chain=dstnat protocol=tcp dst-port=80,443 action=dst-nat \
     to-addresses=172.18.0.2
-/container/start rewirust
+/container/start rw
 ```
 
-Comprobaciones obligatorias antes de dar por bueno el soporte:
-
-- `container/print` → `status=running` y arranque tras reboot.
-- RAM real con 10 vhosts y 1.000 flujos.
-- `dst-nat` de :80 para el reto ACME.
-- Persistencia en `/data` tras `container/stop` y reboot.
-- Reloj correcto (`/system/ntp/client`).
-
-### 15.3 Docker / systemd
-
-```yaml
-services:
-  rewirust:
-    image: ghcr.io/jo3l/rewirust:latest
-    network_mode: host            # o ports 80/443 + puerto de panel
-    volumes: [ "./data:/data" ]
-    environment: [ "RW_ADMIN_ALLOW=192.168.0.0/16" ]
-    read_only: true
-    tmpfs: [ "/tmp" ]
-    cap_drop: [ "ALL" ]
-    healthcheck:
-      test: [ "CMD", "/rewirust", "healthcheck" ]
-```
+Dentro del contenedor, el core es el PID 1: arranca nginx, vigila su salud, lo recarga cuando
+cambia la config y lo reinicia si muere. No hace falta s6 ni supervisord.
 
 ---
 
-## 16. Rendimiento: qué esperar y qué medir
+## 20. Rendimiento
 
-No hay números que valgan sin medirlos en el hardware objetivo, y no voy a inventarlos. Lo que
-sí debe fijarse como **criterio de aceptación medible**:
-
-| Escenario | Métrica | Objetivo |
+| Escenario | Objetivo | Cómo se mide |
 |---|---|---|
-| Proxy puro (1 KB de respuesta, keep-alive) | req/s y p99 | ≥ 90 % de nginx en el mismo host |
-| TLS handshake ECDSA P-256 | handshakes/s por núcleo | ≥ 80 % de nginx |
-| Cuerpo grande (10 MB) con captura activa | throughput | ≥ 85 % de la línea, sin picos de RSS |
-| Store a 32 MiB con 1.000 flujos | RSS | ≤ 80 MB |
-| Panel con 500 vhosts | tiempo de reload | ≤ 200 ms |
-| Router ARM64 (RB5009) | req/s con 4 vhosts | documentar el número real, sin promesas |
+| Host con `inspect: off` | ≥ 95 % de nginx puro | wrk/h2load, mismo host |
+| Host con `inspect: on`, sin reglas | ≥ 85 % de nginx puro | ídem |
+| Host con captura de cuerpos | ≥ 70 %, RSS ≤ 80 MB | ídem + `ps` |
+| Recarga con 200 vhosts | ≤ 100 ms | instrumentación del core |
+| Ban → efecto en nginx | ≤ 10 s | prueba con `nikto` |
 
-Metodología: `wrk`/`h2load` contra upstream local, mismo host, 3 repeticiones, CPU pinneada,
-y comparación con nginx 1.29 (misma config, TLS también). Resultado en
-`docs/bench/AAAA-MM-DD.md`, con el hardware y las versiones.
-
-Advertencia honesta: superar a nginx en **servir estáticos** no es el objetivo ni es probable;
-el objetivo es un coste por petición bajo en el camino con inspección, que es donde nginx OSS
-no compite.
+Son criterios de aceptación, no promesas: se publican con el hardware y la versión en
+`docs/bench/`.
 
 ---
 
-## 17. Licencia y nombre
+## 21. Roadmap
 
-### Licencia
-
-- Fork de wirust ⇒ **GPL-3.0-only** para todo el producto. Hay que:
-  - mantener `LICENSE`, `NOTICE` y los avisos de copyright de wirust y de las dependencias;
-  - publicar el código (incluida la UI) y las modificaciones;
-  - no mezclar código incompatible (nada de componentes propietarios enlazados).
-- NPM es MIT: se puede reutilizar su modelo de datos/plantillas citando autoría.
-- CrowdSec y nginx son MIT/BSD: sin problema.
-- **Si en algún momento se quiere edición comercial o licencia dual, este plan no sirve**:
-  habría que reimplementar el motor (Opción C) desde el principio.
-
-### Nombre
-
-`rewirust` funciona como nombre de trabajo, pero tiene dos problemas: (a) sugiere "fork de
-wirust" y puede confundir sobre el proyecto original; (b) mezcla "reverse" + "wirust" sin
-decir qué hace. Criterios: corto, pronunciable en español e inglés, libre en crates.io /
-Docker Hub / GitHub, y que no empiece por "nginx".
-
-Candidatos (disponibilidad **no verificada** todavía — crates.io bloqueó la consulta):
-
-| Nombre | Idea | Riesgo |
-|---|---|---|
-| **Portcullis** | la reja del castillo: deja pasar lo bueno, bloquea lo malo | largo para CLI |
-| **Gatewatch** | vigilancia del borde | genérico |
-| **Tollgate** | peaje + inspección | connotación negativa |
-| **Rewirust** | continuidad con el nombre actual | confusión con wirust |
-| **Wirust Edge** | deja claro que es el borde de wirust | sugiere dependencia |
-
-Recomendación: decidir el nombre **antes** de publicar la primera imagen y el primer crate
-(renombrar después rompe rutas de datos y usuarios). Si el proyecto se queda como fork
-declarado, `rewirust` es correcto y honesto.
-
----
-
-## 18. Roadmap por fases
-
-| Fase | Contenido | Duración | Criterio de salida |
+| Fase | Contenido | Duración | Salida |
 |---|---|---|---|
-| **F0 — Spikes** | (1) listener inverso mínimo sobre wirust; (2) build musl armv7/armv5; (3) contenedor en RouterOS real con dst-nat y medición de RAM; (4) nginx sidecar reenviando a rewirust y captura funcionando | 2 sem | los 4 criterios medidos; decisión del plano de datos confirmada o revisada |
-| **F1 — Núcleo** | vhosts, TLS por SNI, pool de upstreams, HTTP→HTTPS, WS, 404/redirect, config persistida, reload atómico, healthz/métricas | 3 sem | sirve 10 vhosts con certs importados; tests de integración verdes; 0 fugas en 24 h |
-| **F2 — Panel** | auth+2FA, CRUD de hosts/certs/listas, logs por host, auditoría, backup/restore, UI | 4 sem | un usuario que no conoce nginx monta 3 vhosts con TLS en <10 min |
-| **F3 — ACME** | HTTP-01, DNS-01 (4 proveedores), renovación, avisos, TLS-ALPN opcional | 2 sem | 3 dominios reales renovando solos; fallo de red simulado no rompe el servicio |
-| **F4 — Inspección** | captura en el camino inverso, visor de flujos, reglas del panel, breakpoints, replay, HAR, WS/gRPC | 4 sem | paridad con wirust en modo directo, salvo fingerprint de cliente |
-| **F5 — Anti-abuso** | detectores, blocklist, escalado, evidencias, adaptadores proxy/nftables/RouterOS/CrowdSec, dry-run | 3 sem | un escaneo real (nikto/nuclei) queda bloqueado y documentado; 0 falsos positivos en tráfico normal de 7 días |
-| **F6 — Empaquetado** | multi-arch, imagen scratch, tar para RouterOS, systemd, `install.rsc`, benchmarks | 2 sem | instalación reproducible en RouterOS, Docker y systemd; números publicados |
-| **F7 — Sidecar/nginx** | ingesta desde frontal, `real_ip`, export de config nginx | 2 sem | nginx delante + rewirust detrás con captura y bloqueo equivalentes |
+| **F0 Spikes** | nginx + core mínimo por socket Unix con captura; nginx en RouterOS con dos procesos y RAM medida; build armv7; recarga con 100 vhosts | 2 sem | números reales o cambio de arquitectura |
+| **F1 Núcleo** | proxy HTTP/1.1 + h2c + WS + gRPC, vhosts, `Tee`, FlowStore, SSE | 3 sem | 3 hosts sirviendo con captura en vivo |
+| **F2 Config nginx** | plantillas (base NPM), validación, reload, rollback, hosts/redirect/dead | 3 sem | crear/editar/borrar hosts sin tocar ficheros |
+| **F3 Panel** | Nuxt SPA, componentes `S*` reescritos, temas tron/sark, auth+2FA, logs, auditoría, backup | 4 sem | alta de 3 vhosts con TLS en <10 min |
+| **F4 ACME** | HTTP-01 + DNS-01 (Cloudflare, deSEC), renovación, avisos | 2 sem | 3 dominios renovando solos |
+| **F5 Reglas** | motor + acciones + simulador + dry-run | 2 sem | reglas probadas contra tráfico real |
+| **F6 Anti-abuso** | contadores, escalado, evidencias, nginx geo map, RouterOS, nftables, CrowdSec | 3 sem | nikto/nuclei bloqueados con evidencia |
+| **F7 Empaquetado** | imagen multi-arch, tar RouterOS, systemd, `install.rsc`, bench | 2 sem | instalación reproducible en 3 entornos |
+| **F8 Extras** | streams L4, HAR, replay, WS/gRPC en el visor | 3 sem | paridad con wirust en el visor |
 
-Total: **~22 semanas** de trabajo efectivo, más margen por imprevistos (25–30 %).
+Total: **~24 semanas** de trabajo efectivo; con margen, 6 meses.
 
 ---
 
-## 19. Riesgos
+## 22. Riesgos
 
 | # | Riesgo | Prob. | Impacto | Mitigación |
 |---|---|---|---|---|
-| R1 | `aws-lc-rs`/musl no compila para armv5 (hEX Refresh) | alta | medio | spike F0; si falla, usar `ring` como proveedor rustls o descartar armv5 y documentarlo |
-| R2 | El fork diverge de upstream y se hace inmantenible | media | alto | tocar lo mínimo: extraer el pipeline y añadir módulos; enviar PRs upstream de las abstracciones |
-| R3 | Licencia GPL bloquea un plan comercial futuro | media | alto | decidir D1 antes de codificar |
-| R4 | RAM insuficiente en routers pequeños con store activo | media | medio | store pequeño por defecto en RouterOS (8 MiB), captura selectiva por vhost |
-| R5 | ACME detrás de CGNAT/IP dinámica | alta | medio | DNS-01 como camino recomendado; avisos claros |
-| R6 | Falsos positivos del motor de ban | media | alto | dry-run obligatorio, umbrales conservadores, allowlist, evidencia por bloqueo |
-| R7 | El panel se convierte en el mayor coste | alta | medio | reutilizar la UI de wirust para inspección; panel mínimo en F2, crecer después |
-| R8 | Rendimiento insuficiente en ARM de gama baja | media | medio | benchmarks por hardware; mensaje claro de requisitos mínimos |
-| R9 | RouterOS cambia el soporte de contenedores | baja | alto | mantener también imagen Docker estándar; no depender de APIs no documentadas |
-| R10 | TLS en el router expone claves si se compromete | baja | alto | claves 0600 en `/data`, sin exportarlas por la API, backups cifrados |
+| R1 | Dos procesos no caben o no arrancan bien en RouterOS | media | alto | spike F0 con RAM medida y reinicio; si falla, modo "core con TLS propio" solo para router |
+| R2 | armv5 (hEX Refresh) no compila nginx+core | alta | bajo | declarar armv5 experimental; armv7/arm64/x86 oficiales |
+| R3 | El snippet avanzado rompe nginx | media | medio | `nginx -t` antes de aplicar + rollback + última config válida |
+| R4 | Recargas frecuentes por bans | media | medio | lote cada 5–10 s, máximo 1 recarga por ventana, y `nftables`/RouterOS cuando existan |
+| R5 | Falsos positivos de las reglas | media | alto | simulador contra flujos reales, dry-run, allowlist, evidencia |
+| R6 | Se pierde JA3/JA4 | cierta | bajo | documentarlo como límite del modo nginx |
+| R7 | La UI reescrita se desvía del diseño de TransMule | media | bajo | mismos tokens y API de componentes; comparar pantallas lado a lado |
+| R8 | Doble fuente de verdad (nginx a mano) | media | medio | `/data/nginx` gestionado solo por el core; edición manual bloqueada por defecto |
+| R9 | DNS-01 con proveedores sin API estable | media | medio | empezar por Cloudflare y deSEC; interfaz para el resto |
+| R10 | Panel expuesto por error | media | alto | puerto propio, allowlist, sin credenciales por defecto, 2FA, auditoría |
 
 ---
 
-## 20. Decisiones abiertas (necesito tu respuesta)
+## 23. Decisiones abiertas
 
 | # | Decisión | Opciones | Recomendación |
 |---|---|---|---|
-| D1 | Licencia | GPL-3.0 (fork) / reimplementar para MIT-Apache | GPL-3.0 si es open source; si hay plan comercial, decidirlo ahora |
-| D2 | Nombre | rewirust / Portcullis / otro | decidir antes de publicar artefactos |
-| D3 | UI del panel | extender vanilla JS de wirust / Vue 3 + Vite / React | extender la de wirust en F2 (cero build); evaluar Vue si el panel pasa de ~10 pantallas |
-| D4 | Persistencia | SQLite embebido / ficheros TOML+YAML | SQLite (WAL) + export/import TOML para GitOps |
-| D5 | Alcance v1 de streams L4 | incluido / v2 | v2 (el 90 % del valor está en HTTP) |
-| D6 | Hardware mínimo oficial | hEX / RB5009 | anunciar RB5009 como mínimo recomendado, hEX como laboratorio |
+| D1 | Licencia | **MIT desde cero** / GPL con fork de wirust + UI copiada | MIT: +6 semanas, sin herencia GPL |
+| D2 | Nombre | Guaita / Farero / Celador / Barbacana / Atalayero | **Guaita** |
+| D3 | Inspección por defecto | on / off en hosts nuevos | on, con aviso de coste; off para estáticos |
+| D4 | armv5 | soportar / experimental / no | experimental, sin garantía |
+| D5 | Streams L4 | v1.5 / v2 | v1.5 (1 semana, después del MVP) |
+| D6 | Persistencia | SQLite / ficheros | SQLite WAL + export TOML para GitOps |
 
 ---
 
-## 21. Anexos
+## 24. Anexos
 
-### 21.1 Referencias
+### 24.1 Referencias
 
-- wirust: `https://github.com/dec0iiyy/wirust` — `docs/architecture.md`, `docs/design.md`,
-  `docs/rules.md`, `docs/options.md`, `docs/interchange.md`.
-- Nginx Proxy Manager: `https://github.com/NginxProxyManager/nginx-proxy-manager` —
-  `backend/internal/nginx.js`, `backend/templates/`, `docker/Dockerfile`.
-- nginx `mirror`: `https://nginx.org/en/docs/http/ngx_http_mirror_module.html`
-  ("Responses to mirror subrequests are ignored").
-- nginx ACME nativo: `https://nginx.org/en/docs/http/ngx_http_acme_module.html`
-  (HTTP-01 únicamente).
-- RouterOS container: `https://help.mikrotik.com/docs/spaces/ROS/pages/84901929/Container`
-  (arm/arm64/x86, `device-mode`, `memory-high`, modo Layer2, ejemplo con nginx).
-- RouterOS REST API: `https://manual.mikrotik.com/docs/developer-guides/rest-api/`.
-- RouterOS address-list y `timeout`: `https://help.mikrotik.com/docs/spaces/ROS/pages/130220135/Address-lists`.
-- CrowdSec bouncer para RouterOS: `https://app.crowdsec.net/hub/author/jmrplens/remediation-components/cs-routeros-bouncer`.
+- wirust: `https://github.com/dec0iiyy/wirust` (`docs/architecture.md`, `docs/design.md`,
+  `docs/rules.md`).
+- NPM: `https://github.com/NginxProxyManager/nginx-proxy-manager` (`backend/templates/`,
+  `backend/internal/nginx.js`).
+- TransMule: `/home/jo3l/www/transmule` (`frontend/components/s/`, `assets/scss/_themes.scss`,
+  `LICENSE` GPL-3.0).
+- nginx `mirror`: los espejos ignoran la respuesta — motivo por el que la inspección va en el
+  core y no en nginx.
+- nginx ACME: `ngx_http_acme_module`, solo HTTP-01.
+- RouterOS container: arm/arm64/x86, `device-mode`, `memory-high`, modo Layer2.
+- RouterOS REST y address-list con `timeout`.
 
-### 21.2 Cifras usadas y su origen
+### 24.2 Cifras y su origen
 
 | Dato | Valor | Origen |
 |---|---|---|
-| Tamaño de wirust | 13,8 MB (aarch64 musl), 17,0 MB (x86_64 musl) | assets del release v0.6.0 (medido) |
-| LOC wirust | ~33.500 Rust + 3.600 JS de UI | `wc -l` sobre el clon (medido) |
-| LOC NPM | ~28.500 JS/TS | `wc -l` sobre el clon (medido) |
-| RAM de NPM | ~246 MB en reposo (v2.17) | guía de terceros, no medición propia |
-| RAM objetivo rewirust | ≤40 MB reposo, ≤80 MB con store | presupuesto de diseño, a validar en F0 |
-| Arquitecturas RouterOS | arm, arm64, x86 | documentación oficial |
-| arm32v5 en hEX Refresh | sí, solo esa | documentación oficial |
-
-Todo lo marcado como "objetivo" o "estimación" es una hipótesis de trabajo, no un resultado
-medido. Los spikes de F0 existen precisamente para convertir esas hipótesis en datos.
+| wirust | 33.500 LOC Rust, 13,8–17 MB de binario | medido sobre el clon y los assets del release |
+| NPM | 28.500 LOC JS/TS, ~250 MB RSS | medido / guía de terceros |
+| TransMule UI | 17 componentes, ~954 LOC, 9 temas | medido |
+| Nuxt / Vue en TransMule | 3.21.1 / 3.5.29 | `node_modules` |
+| TransMule, wirust | GPL-3.0 / GPL-3.0-only | `LICENSE` de cada repo |
+| Presupuesto RouterOS | 30–50 MB RSS, 2 procesos | diseño, a validar en F0 |

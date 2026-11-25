@@ -1,6 +1,6 @@
 # ADR 0001 — Plano de datos: Rust nativo con nginx opcional delante
 
-- **Estado:** propuesto
+- **Estado:** **sustituido** por `0002-nginx-en-el-camino.md` (2026-11-25)
 - **Fecha:** 2026-11-25
 - **Contexto:** rewirust debe correr en RouterOS (ARM, 128 MB–1 GB), Docker y systemd, y a la
   vez ofrecer inspección de tráfico, reescritura y anti-abuso.
