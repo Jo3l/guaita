@@ -1,4 +1,4 @@
-# rewirust — Proxy inverso gestionado, con inspección por host y anti-abuso
+# guaita — Proxy inverso gestionado, con inspección por host y anti-abuso
 
 **Informe técnico v2** · 2026-11-25 · sustituye la recomendación de la v1 (ver
 `docs/adr/0002-nginx-en-el-camino.md`)
@@ -10,20 +10,21 @@
 **Cambio de recomendación respecto a la v1.** La v1 proponía un proxy Rust propio (fork de
 wirust) con nginx opcional delante. Con los requisitos nuevos —*configuración específica de
 nginx por host* y *panel Nuxt reutilizando la UI de TransMule*— esa propuesta deja de encajar
-por dos motivos concretos:
+por dos motivos:
 
 1. **Si el panel permite escribir directivas de nginx, nginx tiene que estar en el camino.**
    Emular un subconjunto de nginx y llamarlo "configuración específica de nginx" es una
    promesa que se rompe en el tercer snippet que alguien copie de Internet.
-2. **Las dos fuentes de reutilización son GPL-3.0.** wirust es `GPL-3.0-only` y TransMule
-   también (`LICENSE`, 631 líneas, GPLv3). Reutilizar código de cualquiera de las dos arrastra
-   el producto completo a GPL-3.0.
+2. **El panel sale de TransMule, no de cero.** TransMule es GPL-3.0 (`LICENSE`, 631 líneas) y
+   asumir esa licencia para guaita permite **portar** sus 17 componentes `S*` en vez de
+   reescribirlos. wirust, también `GPL-3.0-only`, deja de estar vetado por licencia; se descarta
+   igualmente por diseño (§3).
 
-**Recomendación v2: nginx en el camino + núcleo propio en Rust con licencia MIT + panel Nuxt
-con componentes reescritos.** En concreto:
+**Recomendación v2: nginx en el camino + núcleo propio en Rust + panel Nuxt portando la UI de
+TransMule, todo el producto bajo GPL-3.0-only.** En concreto:
 
 ```
-cliente ──TLS/H3──▶ nginx :443 ──unix socket──▶ core (Rust, MIT) ──▶ app
+cliente ──TLS/H3──▶ nginx :443 ──unix socket──▶ core (Rust) ──▶ app
                     (config real, certs,          (inspección, reglas,
                      estáticos, límites)           bans, routing fino)
 ```
@@ -45,12 +46,15 @@ reglas + ban), que es la parte diferencial.
 no lo expone en OSS; y hay un salto extra por petición (~0,1–0,3 ms) en los hosts con
 inspección activa.
 
-**Decidido:** licencia **MIT**, todo el producto escrito desde cero. nginx es el **único**
-componente de terceros en ejecución; no se copia código ni plantillas de wirust, NPM o
-TransMule (NPM se usa como referencia de qué directivas importan, no como fuente).
+**Decidido:** licencia **GPL-3.0-only** para todo el producto (ADR 0005). El panel **porta** los
+componentes y temas de TransMule en lugar de reescribirlos. nginx sigue siendo el **único**
+componente de terceros en ejecución. Nombre: **Guaita**. Stack: **Rust en el core, TypeScript
+en el panel** (Nuxt 3 compila a estáticos; no hay Node en ejecución). El razonamiento, con
+números, está en §2.1.
 
-**Esfuerzo:** MVP 15–17 semanas; producto completo 6 meses. La alternativa GPL (fork de wirust
-+ copiar la UI de TransMule) ahorraría ~6 semanas y costaría la licencia (§16).
+**Esfuerzo:** MVP 13–15 semanas —una menos que el escenario MIT, que incluía reescribir los 17
+componentes `S*`—; producto completo ~6 meses. Lo que **no** se toma sigue siendo el fork de
+wirust: su motor no encaja por diseño, no por licencia (§3, §16).
 
 **Nombres:** `Talaia` queda descartado — es una empresa de analítica de tráfico de red
 adquirida por Auvik, exactamente nuestro sector. Candidatos verificados en §17.
@@ -67,11 +71,39 @@ adquirida por Auvik, exactamente nuestro sector. Candidatos verificados en §17.
 | **Configuración específica de nginx** | **Es nginx real**: textarea de snippet insertado en el `server{}`, validado con `nginx -t` y con el error exacto devuelto al panel | snippets que rompan el `if`/`location` se rechazan; hay que educar al usuario |
 | Ver en tiempo real las llamadas, **separadas por host** | El core etiqueta cada flujo con el `vhost_id` que le pasa nginx; SSE + lista filtrable por host | coste de memoria; límites por host |
 | Reglas sobre las llamadas con acciones (redirección, bloqueo, errores) | Motor propio: reglas por atributos + contadores tipo fail2ban, con acciones inmediatas y con TTL | falsos positivos → simulador y dry-run |
-| Licencia MIT | Core y panel escritos desde cero; solo se reutiliza lo MIT/BSD (plantillas de NPM, nginx, crates Apache/MIT) | hay que **no** copiar wirust ni TransMule |
-| Panel Vue 3 + Nuxt últimas versiones | Nuxt 3 SPA (`ssr: false`, como TransMule), componentes `S*` **reescritos** y temas tron/sark | 1–2 semanas de reescritura de UI (§15) |
+| Licencia GPL-3.0-only | Todo el producto bajo GPLv3; el panel porta el código GPL-3.0 de TransMule | nada **AGPL** (nginx-ui, pangolin) puede entrar (§16) |
+| Panel Vue 3 + Nuxt últimas versiones | Nuxt 3 SPA (`ssr: false`, como TransMule), componentes `S*` **portados** y temas tron/sark | ninguno: es el mismo código de UI (§15) |
 | Correr en cualquier entorno, p. ej. RouterOS | Contenedor único: nginx + core + UI estática; armv7/arm64/x86 | armv5 del hEX Refresh es el punto débil (§6) |
+| Lenguaje del backend | **Rust** en el core; TypeScript solo en el panel (§2.1) | nadie mantiene Rust hoy: se asume la curva |
 
 ---
+
+## 2.1 Stack y decisión de lenguaje
+
+**Core en Rust. Panel en TypeScript. Node no se ejecuta en producción.**
+
+| Criterio | Rust | Node/TS | Go (alternativa) |
+|---|---|---|---|
+| RSS en reposo (proxy + captura) | **12–25 MB** | 60–120 MB | 20–35 MB |
+| Arranque hasta servir | **< 50 ms** | 300–800 ms + calentamiento JIT | < 50 ms |
+| Imagen | **15–20 MB** (scratch/alpine) | ~130 MB de runtime + 50–100 MB de `node_modules` | 20–30 MB |
+| Multi-arch | estático musl, armv7/arm64 | armv7 pesado, armv5 imposible | estático |
+| Pausas de GC | ninguna | sí | sí |
+| Superficie de ataque | sin runtime ni dependencias dinámicas | runtime + árbol de dependencias | binario |
+
+El router tiene **256 MB–1 GB para todo**: RouterOS, nginx, el core y el store de flujos. Con
+Node, el runtime se come el presupuesto antes de procesar una petición. Docker no cambia nada
+de eso: el contenedor comparte la RAM del router, solo resuelve el empaquetado.
+
+TypeScript se queda donde aporta y donde vas a trabajar más: **el panel**. Nuxt compila a
+estáticos y en ejecución no hay Node.
+
+Si algún día el core lo tiene que mantener alguien que no escribe Rust, la alternativa es
+**Go** (+10–15 MB, mismo modelo de binario estático). Node no es una alternativa *para el core
+en este hardware*, y no por preferencia: no cabe.
+
+Stack del core: `tokio`, `hyper`/`axum`, `rustls` (solo hacia el upstream), `rusqlite`,
+`serde`, `liquid`, `arc-swap`, `instant-acme`, `tracing`, `prometheus`.
 
 ## 3. wirust: qué es y qué se puede tomar
 
@@ -80,8 +112,9 @@ vanilla. Es un proxy **directo** de depuración: `CONNECT`, MITM con CA local, f
 JA4/JA3, captura de flujos con presupuesto de memoria, reglas TOML, breakpoints, scripts Rhai,
 HAR, replay, WebSocket, gRPC, UI embebida.
 
-**Veredicto de reutilización (código):** ninguno, por licencia. **Veredicto de reutilización
-(diseño):** alto, y hay que aprovecharlo conscientemente:
+**Veredicto de reutilización (código):** legalmente posible —`GPL-3.0-only` es compatible con
+guaita—, pero **no se usa**: su motor está construido alrededor de `CONNECT` y no encaja.
+**Veredicto de reutilización (diseño):** alto, y hay que aprovecharlo conscientemente:
 
 | Idea de wirust | Cómo la usamos |
 |---|---|
@@ -91,9 +124,9 @@ HAR, replay, WebSocket, gRPC, UI embebida.
 | Reglas con match + acción única y recarga por cambio de fichero | mismo modelo de datos, pero en YAML y con contadores |
 | Plano de control con token, `Host`/`Origin` validados y CSP estricta | se hereda el diseño de seguridad, no el código |
 
-Lo que **no** se puede tomar: el motor, la UI y los textos son GPL. Y aunque la licencia no
-fuera un problema, su motor está construido alrededor del túnel `CONNECT` (un upstream por
-túnel, CA al vuelo, sin tabla de vhosts), así que servía como donante de ideas, no como base.
+Con licencia GPL-3.0 en guaita, copiar de wirust **sí** es compatible, pero su motor está
+construido alrededor del túnel `CONNECT` (un upstream por túnel, CA al vuelo, sin tabla de
+vhosts): sirve como donante de ideas y de piezas sueltas, no como base del core.
 
 ---
 
@@ -109,9 +142,9 @@ túnel, CA al vuelo, sin tabla de vhosts), así que servía como donante de idea
 | Stack (Node + Debian + s6 + certbot, ~250 MB RSS) | MIT | **No**: contradice "cualquier entorno" |
 | UI React | MIT | No: el panel va en Nuxt por coherencia con TransMule |
 
-Escribir las plantillas propias cuesta 3–4 días más que adaptar las suyas, y a cambio el
-proyecto es enteramente nuestro: sin atribuciones que arrastrar, sin herencia de decisiones
-ajenas y sin riesgo de que un campo del modelo de NPM se cuele en el nuestro.
+Escribir las plantillas propias cuesta 3–4 días más que adaptar las suyas, y a cambio no se
+hereda su modelo de campos ni sus decisiones. MIT es compatible con GPLv3, así que si algún día
+conviene copiar una plantilla suya, basta con mantener la atribución en `NOTICE`.
 
 ---
 
@@ -187,7 +220,7 @@ Alpine no publica imágenes `arm/v5`. Para el hEX Refresh hay que compilar nginx
                     │                                   ├─ reglas + acciones                 │
                     │                                   ├─ ban engine ──▶ nginx (geo map)     │
                     │                                   │              └─▶ RouterOS (REST)    │
-                    │                                   ├─ SQLite (/data/rewirust.db)        │
+                    │                                   ├─ SQLite (/data/guaita.db)        │
                     │                                   └─ API + SSE (/admin/api)            │
                     │ nginx config: /data/nginx/*.conf  (generada y validada por el core)   │
                     └───────────────────────────────────────────────────────────────────────┘
@@ -202,6 +235,27 @@ Alpine no publica imágenes `arm/v5`. Para el hEX Refresh hay que compilar nginx
 
 El modo apagado no es un adorno: es lo que permite poner un CDN de estáticos o un vídeo en el
 mismo proxy sin pagar el precio de la inspección.
+
+### 7.1.1 Varios destinos por host
+
+Un host puede tener hasta 16 destinos (`upstreams: [{url, weight, backup}]`) con estrategia
+`round_robin` (reparto suave por pesos), `least_conn` o `ip_hash`; `upstream` sigue siendo el
+atajo de un destino. **Con inspección apagada** reparte nginx: se renderiza
+`upstream guaita_<id> { … }` y `proxy_pass http://guaita_<id>`. **Con inspección encendida** el
+cliente es el core, así que reparte él (`balance.rs`): pesos, peticiones en vuelo, destinos
+`backup`, aparta 10 s el destino que falla y reintenta en otro las peticiones sin cuerpo, que es
+lo que hace `proxy_next_upstream` en nginx. Los health checks activos quedan fuera: son de
+NGINX Plus y aquí se usa el criterio pasivo.
+
+### 7.1.2 Certificados
+
+El almacén es `/data/certs/<id>/{fullchain,privkey}.pem` (0600). Un host nace con autofirmado
+(`rcgen`, CN = hostname, SAN = hostname + alias); `PUT /api/hosts/:id/certificate` acepta un par
+PEM propio y `POST /api/hosts/:id/acme` pide uno a una CA ACME. El reto HTTP-01 se resuelve en
+nginx desde `/data/acme/.well-known/acme-challenge/` —una `location` en cada `server{}`— de modo
+que la validación no depende de la aplicación de detrás ni de que la inspección esté encendida.
+La cuenta ACME vive en `/data/acme/account.json` y se renueva sola cada 6 h cuando faltan menos de
+30 días para caducar.
 
 ### 7.2 Una petición, paso a paso
 
@@ -286,7 +340,19 @@ Cuando cambia la imagen (nueva versión de nginx):
 Esto convierte "avísame de la versión" en "no te rompo nada al actualizar", que es lo que de
 verdad se necesita.
 
-### 8.4 Lo que no se hará
+### 8.4 Detalles que muerden
+
+| Detalle | Regla |
+|---|---|
+| `geo` solo existe en contexto `http` | el mapa de bans se incluye en `http` y los `server{}` lo consultan con `if ($blocked) { return 403; }` |
+| `include` con rutas relativas | todas las rutas se generan **absolutas**; el prefijo de nginx y el del core no tienen por qué coincidir |
+| `if` es peligroso | solo con `return` o `rewrite ... last`; nunca con `proxy_pass` |
+| Rotar certificado | certificado y config se sustituyen **en la misma transacción**: borrar el cert antes del reload es una caída |
+| Recarga | debounce 2 s para cambios de host, lote de 5–10 s para bans, tope de recargas por minuto |
+| Test de config | siempre `nginx -t -c /data/nginx/nginx.conf` (config completa), nunca el fichero suelto |
+| Conteo de bloques | tras renderizar, el número de `server{}` debe igualar el número de hosts activos |
+
+### 8.5 Lo que no se hará
 
 - **Un parser propio de nginx para validar semántica.** `nginx -t` es la verdad; cualquier
   parser que escribamos mentirá antes que nginx.
@@ -405,7 +471,7 @@ Dos familias en el mismo fichero y la misma UI, porque en la práctica son la mi
 | core | consulta de blocklist O(1), `403`/`444` | siempre |
 | nginx | `geo $rw_blocked { include /data/nginx/bans.map; }` + `if ($rw_blocked) { return 403; }`, recarga en lote | siempre (es nuestro nginx) |
 | RouterOS | `PUT /rest/ip/firewall/address-list` con `timeout`, regla `drop` en `input` | contenedor RouterOS |
-| nftables | set `rewirust_block` con `timeout` | host con `CAP_NET_ADMIN` |
+| nftables | set `guaita_block` con `timeout` | host con `CAP_NET_ADMIN` |
 | CrowdSec | push a LAPI / consumo de listas | interoperabilidad opcional |
 
 El bloqueo en nginx corta antes de llegar al core (más barato) y sobrevive a un reinicio del
@@ -429,9 +495,20 @@ vuelcan a HAR en `/data/flows`.
 ## 14. API
 
 ```
-POST   /api/setup                       token de un solo uso en el log
-POST   /api/auth/login                  2FA opcional
+GET    /api/health                       estado, versión, uptime, puertos de vhosts
+GET    /api/auth/status                 setup pendiente, sesión, correo, TOTP
+POST   /api/auth/setup                  primer acceso: correo + contraseña
+POST   /api/auth/login                  correo + contraseña + TOTP si está activo
+POST   /api/auth/logout                 cierra la sesión
+POST   /api/auth/recover                enlace de un solo uso por correo
+POST   /api/auth/reset                  nueva contraseña con ese enlace
 GET|POST|PATCH|DELETE /api/hosts[/:id]  + /enable /disable /validate
+GET    /api/hosts/:id/history           versiones del host (metadatos)
+GET    /api/hosts/:id/history/:v        host completo en esa versión
+POST   /api/hosts/:id/rollback/:v       restaura y aplica esa versión
+GET    /api/hosts/:id/certificate       CN, emisor, SAN y caducidad del certificado
+PUT    /api/hosts/:id/certificate       sube el par PEM (cert + clave)
+POST   /api/nginx/preflight             nginx -t por vhost, sin tocar la config
 GET    /api/hosts/:id/config            config nginx generada (solo lectura)
 GET    /api/certificates  POST /api/certificates  POST /api/certificates/:id/renew
 GET    /api/flows?host=&status=&q=&limit=&after=
@@ -459,21 +536,20 @@ GET    /metrics  /healthz  /readyz
   matrix, xp, spectrum, lumon, steam, starcraft).
 - Los componentes **no tienen dependencias de la app**: solo Vue. Son portables tal cual.
 
-### 15.2 El problema de licencia
+### 15.2 Licencia: se porta, no se reescribe
 
-`TransMule/LICENSE` es **GPL-3.0**. Copiar `components/s/*.vue`, `_themes.scss` o `useTheme.ts`
-a un proyecto MIT es crear una obra derivada: el panel (como mínimo) tendría que ser GPL-3.0.
-
-**Solución: reescribir, no copiar.** El coste es bajo y está acotado:
+`TransMule/LICENSE` es **GPL-3.0** y el producto entero de guaita también (ADR 0005), así que
+`components/s/*.vue`, `_themes.scss` y `useTheme.ts` se **copian tal cual** al panel: no hay
+obra derivada que evitar, es la misma licencia del mismo licenciante.
 
 | Pieza | LOC | Trabajo |
 |---|---|---|
-| 17 componentes `S*` | ~950 | 3–5 días reescribiéndolos con la misma API y clases |
-| Temas tron + sark | ~120 variables CSS | 1 día: los **valores de color no son código**, se replican; el SCSS se escribe de nuevo |
-| Layout, tablas, modales | patrón conocido | se diseña con los componentes nuevos |
+| 17 componentes `S*` | ~950 | 0: se copian; solo se ajustan las rutas de import |
+| Temas tron + sark | ~120 variables CSS | 0: `_themes.scss` se copia y se dejan los dos temas de la v1 |
+| Layout, tablas, modales | patrón conocido | se diseña con los mismos componentes |
 
-Se mantiene la misma API de componentes (`<SButton variant="primary" :loading>`), así que el
-conocimiento y los patrones de TransMule se conservan y el código es nuevo y MIT.
+Se mantiene la misma API (`<SButton variant="primary" :loading>`), con lo que el panel y
+TransMule comparten no solo el aspecto sino el código: un arreglo en un `S*` vale para los dos.
 
 ### 15.3 Cómo se sirve
 
@@ -491,57 +567,60 @@ conocimiento y los patrones de TransMule se conservan y el código es nuevo y MI
 
 | Componente | Licencia | Consecuencia |
 |---|---|---|
-| wirust (código) | GPL-3.0-only | copiarlo o enlazarlo ⇒ producto GPL-3.0 |
-| TransMule UI (código) | GPL-3.0 | copiarla ⇒ panel GPL-3.0 |
-| NPM (plantillas y modelo) | MIT | reutilizable con atribución |
-| nginx | BSD-2 | reutilizable |
-| hyper, rustls, tokio, protox, liquid, instant-acme | MIT/Apache-2.0 | reutilizables |
+| **guaita (todo el repo)** | **GPL-3.0-only** | lo que entre tiene que ser compatible con GPLv3 |
+| TransMule (código) | GPL-3.0 | misma licencia y mismo licenciante: se copia sin fricción |
+| wirust (código) | GPL-3.0-only | compatible: se puede copiar, pero su motor no encaja (§3) |
+| NPM (plantillas y modelo) | MIT | compatible con GPLv3; atribución en `NOTICE` |
+| nginx | BSD-2 | compatible |
+| hyper, rustls, tokio, protox, liquid, instant-acme | MIT/Apache-2.0 | compatibles |
+| nginx-ui, pangolin | **AGPL-3.0** | **prohibido**: obligaría a AGPL-3.0 todo el producto |
+| fail2ban | GPL-2.0-only | **incompatible** con GPLv3: solo ideas |
 | RouterOS (API REST) | propietario, pero la API es pública | uso permitido |
 
-### Las dos opciones reales
+### Qué implica elegir GPL-3.0
 
-| | **MIT desde cero** (recomendada) | **GPL con fork** |
+| | MIT + reescritura (descartado) | **GPL-3.0 + código portado** (elegido) |
 |---|---|---|
-| Motor de inspección | se escribe (4–5 meses) | se adapta de wirust (4–6 semanas de cirugía) |
-| UI | se reescribe (~1 semana) | se copia de TransMule |
+| UI | reescribir 17 componentes (~1 semana) | copiar de TransMule (0) |
+| Divergencia visual con TransMule | hay que vigilarla a mano | ninguna: es el mismo código |
+| Motor de inspección | propio | propio (la licencia no cambia el diseño, §3) |
 | Licencia del producto | MIT | GPL-3.0-only |
-| Tiempo hasta MVP | 14–16 semanas | 10–12 semanas |
-| Riesgo | motor propio que hay que depurar | divergencia con upstream + herencia de un diseño de proxy directo |
-| Edición comercial futura | posible | imposible sin reescribir |
+| Tiempo hasta MVP | 14–16 semanas | 13–15 semanas |
+| Distribución dentro de software propietario | posible | no |
+| Edición comercial futura | posible | posible solo siendo titular del copyright y relicenciando |
 
-**Recomendación: MIT desde cero.** La diferencia real es de ~6 semanas, no de meses, porque
-nginx absorbe TLS, ACME-servidor, estáticos, caché y límites, que era la mitad del trabajo de
-un proxy propio. Y el motor resultante está diseñado para ser upstream de nginx y para tener
-hosts, que es justo lo que wirust no tiene.
+**Elegido: GPL-3.0-only.** El producto es una herramienta de infraestructura que se entrega
+como imagen y binario, no una librería: la libertad de integrarlo en software propietario no
+aporta nada hoy, y a cambio se reutiliza el panel entero. Al ser el titular del copyright, la
+relicencia futura sigue siendo posible.
 
----
-
-## 17. Nombre
-
-`Talaia` queda **descartado**: Talaia Networks era una empresa de analítica de tráfico de red,
-adquirida por Auvik. Es exactamente nuestro sector y generaría confusión.
-
-Disponibilidad comprobada hoy en crates.io, npm, PyPI y GitHub (código 404 = libre):
-
-| Nombre | Significado | crates | npm | PyPI | GitHub |
-|---|---|---|---|---|---|
-| **Guaita** | "el que vigila" (cat./esp.) | libre | libre | libre | usuario ocupado |
-| **Farero** | farero, el que cuida el faro y avisa | libre | libre | libre | usuario ocupado |
-| **Celador** | vigilante, guardián | libre | libre | libre | usuario ocupado |
-| **Barbacana** | barbacana, la defensa delante de la puerta | libre | libre | libre | usuario ocupado |
-| **Almena** | almena, el borde que se vigila | libre | libre | libre | usuario ocupado |
-| **Atalayero** | el que cuida una atalaya | libre | libre | libre | **libre** |
-| Vigía | vigía | ocupado | libre | ocupado | ocupado |
-
-Ninguno tiene el paquete "oficial" en los cuatro registros salvo `Atalayero`, pero el nombre
-del repo y de la imagen Docker viven en tu cuenta (`jo3l/<nombre>`), así que lo que importa es
-que no haya colisión de producto.
-
-**Mi recomendación: `Guaita`** — corto, se pronuncia igual en español y en inglés, significa
-literalmente lo que hace el producto, y no arrastra el prefijo "nginx" ni el sufijo "-proxy".
-Segunda opción: `Farero`, por la metáfora del faro que avisa del peligro.
+Obligaciones que se asumen desde el primer commit: `LICENSE` en la raíz (hecho), cabecera SPDX
+en los ficheros nuevos y, en cada release, la fuente del binario exacto (la imagen publica el
+tag de commit).
 
 ---
+
+## 17. Nombre: Guaita
+
+**Decidido: `Guaita`.** Del catalán/valenciano *guaita*: "el que vigila, el vigilante". Corto,
+se pronuncia igual en español y en inglés (`/ˈɡwaj.ta/`), significa exactamente lo que hace el
+producto y no arrastra ni "nginx" ni "-proxy".
+
+Disponibilidad comprobada en crates.io, npm y PyPI (404 = libre): los tres libres. El usuario
+de GitHub `guaita` existe, pero el repositorio y la imagen viven en tu cuenta
+(`github.com/jo3l/guaita`, `ghcr.io/jo3l/guaita`), así que no hay colisión de producto.
+
+Nombres descartados y por qué, para que no se revisite la discusión:
+
+| Nombre | Motivo del descarte |
+|---|---|
+| Talaia | Talaia Networks, analítica de tráfico de red, **adquirida por Auvik**: mismo sector |
+| Portcullis | rechazado por el usuario |
+| Vigía | ocupado en crates.io y PyPI, y "vigia" ya significa otra cosa en náutica inglesa |
+| Barbican / Redoubt / Umbral / Mirador | ocupados en los registros principales |
+| Farero, Celador, Barbacana, Atalayero | válidos; quedan como alternativas si algún día hay que renombrar |
+
+El directorio del proyecto se ha renombrado a `/home/jo3l/www/guaita`.
 
 ## 18. Streams L4: qué son y por qué v1.5
 
@@ -575,7 +654,7 @@ RouterOS, secuencia:
 /ip/address/add address=172.18.0.1/24 interface=containers
 /interface/bridge/port/add bridge=containers interface=veth-rw
 /ip/firewall/nat/add chain=srcnat action=masquerade src-address=172.18.0.0/24
-/container/mounts/add list=MOUNT_RW src=disk1/rewirust dst=/data
+/container/mounts/add list=MOUNT_RW src=disk1/guaita dst=/data
 /container/add remote-image=ghcr.io/jo3l/<nombre>:latest interface=veth-rw \
     root-dir=disk1/images/rw mountlists=MOUNT_RW name=rw \
     start-on-boot=yes logging=yes memory-high=160M
@@ -611,14 +690,14 @@ Son criterios de aceptación, no promesas: se publican con el hardware y la vers
 | **F0 Spikes** | nginx + core mínimo por socket Unix con captura; nginx en RouterOS con dos procesos y RAM medida; build armv7; recarga con 100 vhosts | 2 sem | números reales o cambio de arquitectura |
 | **F1 Núcleo** | proxy HTTP/1.1 + h2c + WS + gRPC, vhosts, `Tee`, FlowStore, SSE | 3 sem | 3 hosts sirviendo con captura en vivo |
 | **F2 Config nginx** | plantillas propias, validación, reload, rollback, hosts/redirect/dead, editor CodeMirror con validación en vivo, historial/diff, preflight de actualización | 4 sem | crear/editar/borrar hosts sin tocar ficheros y con el snippet validado contra el binario real |
-| **F3 Panel** | Nuxt SPA, componentes `S*` reescritos, temas tron/sark, auth+2FA, logs, auditoría, backup | 4 sem | alta de 3 vhosts con TLS en <10 min |
+| **F3 Panel** | Nuxt SPA, componentes `S*` portados, temas tron/sark, auth+2FA, logs, auditoría, backup | 3 sem | alta de 3 vhosts con TLS en <10 min |
 | **F4 ACME** | HTTP-01 + DNS-01 (Cloudflare, deSEC), renovación, avisos | 2 sem | 3 dominios renovando solos |
 | **F5 Reglas** | motor + acciones + simulador + dry-run | 2 sem | reglas probadas contra tráfico real |
 | **F6 Anti-abuso** | contadores, escalado, evidencias, nginx geo map, RouterOS, nftables, CrowdSec | 3 sem | nikto/nuclei bloqueados con evidencia |
 | **F7 Empaquetado** | imagen multi-arch, tar RouterOS, systemd, `install.rsc`, bench | 2 sem | instalación reproducible en 3 entornos |
 | **F8 Extras** | streams L4, HAR, replay, WS/gRPC en el visor | 3 sem | paridad con wirust en el visor |
 
-Total: **~25 semanas** de trabajo efectivo; con margen, 6–7 meses.
+Total: **~24 semanas** de trabajo efectivo; con margen, 6–7 meses.
 
 ---
 
@@ -632,7 +711,7 @@ Total: **~25 semanas** de trabajo efectivo; con margen, 6–7 meses.
 | R4 | Recargas frecuentes por bans | media | medio | lote cada 5–10 s, máximo 1 recarga por ventana, y `nftables`/RouterOS cuando existan |
 | R5 | Falsos positivos de las reglas | media | alto | simulador contra flujos reales, dry-run, allowlist, evidencia |
 | R6 | Se pierde JA3/JA4 | cierta | bajo | documentarlo como límite del modo nginx |
-| R7 | La UI reescrita se desvía del diseño de TransMule | media | bajo | mismos tokens y API de componentes; comparar pantallas lado a lado |
+| R7 | El código de UI portado diverge de TransMule al evolucionar | media | bajo | se toca primero en TransMule y se copia; comparar pantallas lado a lado |
 | R8 | Doble fuente de verdad (nginx a mano) | media | medio | `/data/nginx` gestionado solo por el core; edición manual bloqueada por defecto |
 | R9 | DNS-01 con proveedores sin API estable | media | medio | empezar por Cloudflare y deSEC; interfaz para el resto |
 | R10 | Panel expuesto por error | media | alto | puerto propio, allowlist, sin credenciales por defecto, 2FA, auditoría |
@@ -643,7 +722,7 @@ Total: **~25 semanas** de trabajo efectivo; con margen, 6–7 meses.
 
 | # | Decisión | Opciones | Recomendación |
 |---|---|---|---|
-| D1 | Licencia | **MIT desde cero** — *decidido* | cerrado |
+| D1 | Licencia | **GPL-3.0-only**, panel portado de TransMule — *decidido* | cerrado |
 | D2 | Nombre | Guaita / Farero / Celador / Barbacana / Atalayero | **Guaita** |
 | D3 | Inspección por defecto | on / off en hosts nuevos | on, con aviso de coste; off para estáticos |
 | D7 | Editor de snippets | CodeMirror 6 / Monaco / textarea | CodeMirror 6 (ligero y con modo nginx MIT) |
@@ -679,3 +758,24 @@ Total: **~25 semanas** de trabajo efectivo; con margen, 6–7 meses.
 | Nuxt / Vue en TransMule | 3.21.1 / 3.5.29 | `node_modules` |
 | TransMule, wirust | GPL-3.0 / GPL-3.0-only | `LICENSE` de cada repo |
 | Presupuesto RouterOS | 30–50 MB RSS, 2 procesos | diseño, a validar en F0 |
+
+### 24.3 Proyectos de referencia clonados en `research/`
+
+Se clonan para estudiar **lógica**. La licencia decide qué se puede copiar (guaita es
+GPL-3.0-only):
+
+| Proyecto | Licencia | Qué miramos | ¿Se puede copiar código? |
+|---|---|---|---|
+| `nginx-proxy-manager` | MIT | modelo de dominio, plantillas como referencia, UX de formularios | sí, con atribución en `NOTICE` |
+| `wirust` | GPL-3.0-only | captura con `Tee`, presupuesto de memoria, esquema de flujo, reglas, UI | sí (compatible); no se usa, ver §3 |
+| `nginx-ui` | **AGPL-3.0** | sandbox de `nginx -t`, parseo de `nginx -V`, índice de directivas, conteo de `server{}`, categorización de errores | **no** (AGPL) |
+| `crowdsec` | MIT | modelo de decisión: `scenario`, `scope`, `origin`, `duration`, `simulated` | sí |
+| `fail2ban` | GPL-2.0 | semántica `findtime`/`maxretry`/`bantime`, y `bantime.increment` (valida nuestro escalado) | no (GPL-2.0-only, incompatible) |
+| `cs-routeros-bouncer` | MIT | reconciliación de address-list, lote (`script` vs `api`), timeouts de conexión y comando | sí |
+| `lego` | MIT | interfaz de proveedores DNS-01 y comprobación de propagación | sí |
+| `acme.sh` | GPL-3.0 | casos raros de proveedores DNS | sí (compatible) |
+| `pangolin` | Fossorial (AGPL + comercial) | UI de proxy moderno: organización de pantallas | no (AGPL) |
+
+Lo que se adopta de cada uno está resumido en §3 (wirust), §4 (NPM) y §8 (nginx-ui), y en el
+diseño del motor de bans (§11–12: vocabulario de CrowdSec, escalado de fail2ban, reconciliación
+del bouncer de RouterOS).

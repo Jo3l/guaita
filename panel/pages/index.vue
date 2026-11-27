@@ -1,0 +1,323 @@
+<script setup lang="ts">
+// SPDX-License-Identifier: GPL-3.0-only
+import type { DiagramHost, NginxStatus } from "~/types/hosts";
+import type { NetworkSnapshot } from "~/types/network";
+import { useGeo } from "~/composables/useGeo";
+
+type Health = {
+  status: string;
+  name: string;
+  version: string;
+  uptime_s: number;
+  license: string;
+  hosts_port: number;
+  https_port: number;
+};
+
+type FlowEvent = {
+  kind: string;
+  flow: {
+    id: number;
+    host_id: string;
+    client_ip?: string;
+    status: number | null;
+    error: string | null;
+  };
+};
+
+type IpEntry = {
+  ip: string;
+  count: number;
+  errors: number;
+  last: number;
+  host: string;
+};
+
+const { t } = useI18n();
+const { resolve, flag } = useGeo();
+
+const health = ref<Health | null>(null);
+const hosts = ref<DiagramHost[]>([]);
+const nginx = ref<NginxStatus | null>(null);
+const network = ref<NetworkSnapshot | null>(null);
+const error = ref<string | null>(null);
+const loading = ref(true);
+
+// ─── Estadísticas acumuladas en este navegador desde que se abre el dashboard ───
+const total = ref(0);
+const errors = ref(0);
+const beganAt = ref(Date.now());
+const ipMap = reactive(new Map<string, IpEntry>());
+const flowIp = new Map<number, string>();
+const begins: number[] = [];
+const nowTick = ref(Date.now());
+
+const rate = computed(() => {
+  const since = nowTick.value - 60_000;
+  return begins.filter((ms) => ms >= since).length;
+});
+
+const uniqueIps = computed(() => ipMap.size);
+
+const errorRate = computed(() =>
+  total.value === 0 ? "0%" : `${((errors.value / total.value) * 100).toFixed(1)}%`,
+);
+
+const ipRows = computed(() =>
+  [...ipMap.values()].sort((a, b) => b.count - a.count).slice(0, 12),
+);
+
+const maxIp = computed(() => ipRows.value[0]?.count ?? 1);
+
+function share(count: number) {
+  return total.value ? Math.round((count / total.value) * 100) : 0;
+}
+
+function relative(ms: number) {
+  const seconds = Math.max(0, Math.round((nowTick.value - ms) / 1000));
+  if (seconds < 5) return "now";
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h`;
+}
+
+function account(flow: FlowEvent["flow"], kind: string) {
+  const ip = flow.client_ip && flow.client_ip.trim() ? flow.client_ip : t("dashboard.unknownIp");
+  const known = flowIp.get(flow.id);
+  flowIp.set(flow.id, known ?? ip);
+  const key = known ?? ip;
+
+  if (kind === "begin") {
+    if (known) return;
+    total.value += 1;
+    begins.push(Date.now());
+    if (begins.length > 2000) begins.splice(0, begins.length - 2000);
+    const entry = ipMap.get(key);
+    if (entry) {
+      entry.count += 1;
+      entry.last = Date.now();
+      entry.host = flow.host_id;
+    } else {
+      ipMap.set(key, { ip: key, count: 1, errors: 0, last: Date.now(), host: flow.host_id });
+      void resolve(key);
+    }
+    return;
+  }
+
+  if (kind === "finish" || kind === "fail") {
+    const failed = kind === "fail" || Boolean(flow.error) || (flow.status ?? 0) >= 500;
+    if (failed) {
+      errors.value += 1;
+      const entry = ipMap.get(key);
+      if (entry) entry.errors += 1;
+    }
+  }
+}
+
+let source: EventSource | null = null;
+
+function connect() {
+  source?.close();
+  source = new EventSource("/admin/api/events");
+  for (const kind of ["begin", "finish", "fail"]) {
+    source.addEventListener(kind, (event) => {
+      try {
+        const data = JSON.parse((event as MessageEvent).data) as FlowEvent;
+        if (data.flow) account(data.flow, kind);
+      } catch {
+        // evento mal formado: se ignora
+      }
+    });
+  }
+  source.onerror = () => {
+    // EventSource reconecta solo.
+  };
+}
+
+function disconnect() {
+  source?.close();
+  source = null;
+}
+
+async function get<T>(path: string): Promise<T> {
+  const res = await apiFetch(path, { headers: { accept: "application/json" } });
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText} en ${path}`);
+  return (await res.json()) as T;
+}
+
+async function refresh(quiet = false) {
+  if (!quiet) loading.value = true;
+  try {
+    const [h, hs, st, net] = await Promise.all([
+      get<Health>("/admin/api/health"),
+      get<{ hosts: DiagramHost[] }>("/admin/api/hosts"),
+      get<NginxStatus>("/admin/api/nginx/status"),
+      get<NetworkSnapshot>("/admin/api/system/network"),
+    ]);
+    health.value = h;
+    hosts.value = hs.hosts;
+    nginx.value = st;
+    network.value = net;
+    error.value = null;
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    if (!quiet) loading.value = false;
+  }
+}
+
+const columns = computed(() => [
+  { key: "ip", label: t("dashboard.colIp") },
+  { prop: "count", label: t("dashboard.colRequests"), width: 140 },
+  { key: "share", label: t("dashboard.colShare"), width: 160 },
+  { key: "last", label: t("dashboard.colLast"), width: 120 },
+  { key: "state", label: t("dashboard.colStatus"), width: 110 },
+]);
+
+let poll: ReturnType<typeof setInterval> | null = null;
+let clock: ReturnType<typeof setInterval> | null = null;
+
+onMounted(() => {
+  void refresh();
+  connect();
+  poll = setInterval(() => void refresh(true), 30_000);
+  clock = setInterval(() => (nowTick.value = Date.now()), 5_000);
+});
+
+onBeforeUnmount(() => {
+  disconnect();
+  if (poll) clearInterval(poll);
+  if (clock) clearInterval(clock);
+});
+</script>
+
+<template>
+  <div class="page">
+    <AppPageHeader :title="$t('dashboard.title')" :subtitle="$t('dashboard.subtitle')">
+      <STag :variant="health?.status === 'ok' ? 'success' : 'danger'">
+        {{ health ? health.status : $t("environment.noCore") }}
+      </STag>
+      <span v-if="health" class="muted small">{{ health.name }} v{{ health.version }}</span>
+    </AppPageHeader>
+
+    <SAlert v-if="error" variant="error" closable class="block-alert">
+      {{ $t("environment.noConnection", { error }) }}
+    </SAlert>
+
+    <section class="stats">
+      <AppStat
+        :label="$t('dashboard.statRequests')"
+        :value="total"
+        icon="mdi-swap-horizontal"
+        tone="accent"
+        :hint="$t('dashboard.sinceLoad')"
+      />
+      <AppStat
+        :label="$t('dashboard.statRate')"
+        :value="rate"
+        icon="mdi-speedometer"
+        tone="info"
+        :hint="$t('dashboard.lastMinute')"
+      />
+      <AppStat
+        :label="$t('dashboard.statIps')"
+        :value="uniqueIps"
+        icon="mdi-ip-network-outline"
+        tone="success"
+        :hint="$t('dashboard.sinceLoad')"
+      />
+      <AppStat
+        :label="$t('dashboard.statErrors')"
+        :value="errorRate"
+        icon="mdi-alert-circle-outline"
+        :tone="errors > 0 ? 'danger' : 'muted'"
+        :hint="$t('dashboard.lastMinute')"
+      />
+    </section>
+
+    <TopologyCanvas
+      :hosts="hosts"
+      :nginx="nginx"
+      :hosts-port="health?.hosts_port ?? 80"
+      :https-port="health?.https_port ?? 443"
+      :networks="network?.interfaces ?? []"
+      :has-tailscale="network?.has_tailscale ?? false"
+      :tailscale="network?.tailscale ?? []"
+      @open="navigateTo('/hosts')"
+    />
+
+    <AppPanel :title="$t('dashboard.trafficTitle')" :subtitle="$t('dashboard.trafficSub')" flush>
+      <template #actions>
+        <STag size="sm" variant="success" class="live-tag">{{ $t("flows.live") }}</STag>
+      </template>
+      <STable
+        :data="ipRows"
+        :columns="columns"
+        row-key="ip"
+        :loading="loading && ipRows.length === 0"
+      >
+        <template #cell-ip="{ row }">
+          <span class="ip-cell">
+            <span class="flag">{{ flag(row.ip) }}</span>
+            <span class="mono">{{ row.ip }}</span>
+          </span>
+        </template>
+        <template #cell-count="{ row }">
+          <span class="count">{{ row.count }}</span>
+          <span class="muted small"> · {{ share(row.count) }}%</span>
+        </template>
+        <template #cell-share="{ row }">
+          <span class="share">
+            <span class="share-bar">
+              <span class="share-fill" :style="{ width: `${(row.count / maxIp) * 100}%` }" />
+            </span>
+          </span>
+        </template>
+        <template #cell-last="{ row }">
+          <span class="muted">{{ relative(row.last) }}</span>
+        </template>
+        <template #cell-state="{ row }">
+          <STag :variant="row.errors > 0 ? 'danger' : 'success'" size="sm">
+            {{ row.errors > 0 ? $t("dashboard.errors", { n: row.errors }) : "ok" }}
+          </STag>
+        </template>
+        <template #empty>
+          <span class="muted">{{ $t("dashboard.noTraffic") }}</span>
+        </template>
+      </STable>
+    </AppPanel>
+  </div>
+</template>
+
+<style scoped>
+.page { display: grid; gap: 16px; }
+.block-alert { margin: 0; }
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+}
+.muted { color: var(--s-text-secondary); }
+.small { font-size: 12px; }
+.mono { font-family: var(--s-font-mono, ui-monospace, monospace); }
+.ip-cell { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.flag { font-size: 15px; line-height: 1; width: 18px; text-align: center; }
+.count { font-weight: 600; font-variant-numeric: tabular-nums; }
+.share { display: flex; align-items: center; width: 100%; }
+.share-bar {
+  display: block;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--s-bg-hover);
+  overflow: hidden;
+}
+.share-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--s-accent), var(--s-accent-hover));
+}
+.live-tag { letter-spacing: 0.04em; }
+</style>

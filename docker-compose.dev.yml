@@ -1,0 +1,49 @@
+name: guaita-dev
+
+services:
+  guaita:
+    build:
+      context: .
+      dockerfile: docker/dev/Dockerfile
+    image: guaita-dev:local
+    init: true
+    stop_grace_period: 5s
+    # Host networking: el core ve las interfaces reales (enp1s0) y no hay que publicar puertos.
+    network_mode: host
+    working_dir: /src
+    environment:
+      GUAITA_DATA_DIR: /data
+      GUAITA_API_ADDR: 127.0.0.1:3080
+      GUAITA_SOCK: /data/guaita.sock
+      GUAITA_ADMIN_PORT: "${ADMIN_PORT:-8090}"
+      ADMIN_PORT: "${ADMIN_PORT:-8090}"
+      API_PORT: "${API_PORT:-3080}"
+      PANEL_PORT: "${PANEL_PORT:-3000}"
+      GUAITA_HOSTS_PORT: "${HOSTS_PORT:-8091}"
+      GUAITA_PANEL_PORT: "${PANEL_PORT:-3000}"
+      GUAITA_HTTPS_PORT: "${HTTPS_PORT:-8443}"
+      GUAITA_HOSTS: /data/hosts.json
+      GUAITA_NGINX_CONF: /data/nginx/nginx.conf
+      GUAITA_ACME_DIR: /data/acme
+      # Por defecto Let's Encrypt; ACME_DIRECTORY/ACME_CA permiten Pebble en pruebas.
+      GUAITA_ACME_DIRECTORY: "${ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}"
+      GUAITA_ACME_CA: "${ACME_CA:-}"
+      RUST_LOG: guaita=debug,info
+    volumes:
+      - ./core:/src
+      - ./data/dev:/data
+      - ./docker/dev/nginx.conf.tmpl:/etc/nginx/guaita-dev.conf.tmpl:ro
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-git:/usr/local/cargo/git
+      - core-target:/src/target
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3080/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 60s
+
+volumes:
+  cargo-registry:
+  cargo-git:
+  core-target:

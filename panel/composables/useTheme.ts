@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Temas de la v1: tron y sark. La preferencia es local (localStorage), sin servidor.
+const THEMES = ["tron", "sark"] as const;
+export type ThemeId = (typeof THEMES)[number];
+
+export const THEME_META: Record<
+  ThemeId,
+  { name: string; description: string; bg: string; accent: string }
+> = {
+  tron: { name: "Tron", description: "Neón azul sobre negro", bg: "#080810", accent: "#00d4ff" },
+  sark: { name: "Sark", description: "Neón rojo/púrpura", bg: "#0d080d", accent: "#cc0077" },
+};
+
+const STORAGE_KEY = "guaita-theme";
+
+export function useTheme() {
+  const currentTheme = useState<ThemeId>("theme", () => "tron");
+
+  function setTheme(id: ThemeId) {
+    currentTheme.value = id;
+    if (import.meta.client) {
+      document.documentElement.setAttribute("data-theme", id);
+      localStorage.setItem(STORAGE_KEY, id);
+    }
+  }
+
+  function loadTheme() {
+    if (!import.meta.client) return;
+    const saved = localStorage.getItem(STORAGE_KEY) as ThemeId | null;
+    setTheme(saved && THEMES.includes(saved) ? saved : "tron");
+  }
+
+  return { currentTheme, setTheme, loadTheme, themes: THEMES, THEME_META };
+}

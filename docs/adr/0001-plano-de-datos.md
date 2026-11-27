@@ -2,13 +2,13 @@
 
 - **Estado:** **sustituido** por `0002-nginx-en-el-camino.md` (2026-11-25)
 - **Fecha:** 2026-11-25
-- **Contexto:** rewirust debe correr en RouterOS (ARM, 128 MB–1 GB), Docker y systemd, y a la
+- **Contexto:** guaita debe correr en RouterOS (ARM, 128 MB–1 GB), Docker y systemd, y a la
   vez ofrecer inspección de tráfico, reescritura y anti-abuso.
 
 ## Decisión
 
 El plano de datos es un **proceso Rust propio** (fork de wirust + módulo `gateway/`). nginx
-es **opcional como frontal** en hosts con recursos, mediante `proxy_pass` a rewirust y
+es **opcional como frontal** en hosts con recursos, mediante `proxy_pass` a guaita y
 confianza en `X-Forwarded-*` solo desde CIDR declarados.
 
 ## Motivos

@@ -1,0 +1,12 @@
+{
+  "hosts": [
+    {
+      "id": "dev",
+      "hostname": "dev.guaita.local",
+      "aliases": ["localhost"],
+      "upstream": "http://127.0.0.1:3000",
+      "inspect": true,
+      "enabled": true
+    }
+  ]
+}
