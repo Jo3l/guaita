@@ -74,13 +74,7 @@ pub fn decode(
     let mut error: Option<String> = None;
 
     for (index, enc) in encs.iter().rev().enumerate() {
-        let limit = max_bytes.min(
-            current
-                .len()
-                .saturating_mul(MAX_RATIO)
-                .max(4 * 1024)
-                .max(1),
-        );
+        let limit = max_bytes.min(current.len().saturating_mul(MAX_RATIO).max(4 * 1024).max(1));
         let Some(stage) = decode_one(enc, &current, limit) else {
             return Decoded::empty(Some(format!("codificación no soportada: {enc}")));
         };
@@ -230,7 +224,8 @@ mod tests {
     }
 
     fn deflate(data: &[u8]) -> Vec<u8> {
-        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut enc =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
         enc.write_all(data).unwrap();
         enc.finish().unwrap()
     }

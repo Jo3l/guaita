@@ -4,6 +4,7 @@
 //! El binario (`main.rs`) solo lee el entorno y llama a [`server::run`]. Los módulos se exponen
 //! como biblioteca para poder probar el plano de datos sin arrancar el proceso entero.
 
+pub mod access;
 pub mod acme;
 pub mod auth;
 pub mod balance;
@@ -16,5 +17,7 @@ pub mod mail;
 pub mod net;
 pub mod nginx;
 pub mod proxy;
+pub mod rules;
 pub mod server;
 pub mod snippet;
+pub mod streams;

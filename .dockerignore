@@ -1,0 +1,14 @@
+# Contexto mínimo: el build solo necesita core/, panel/ y docker/.
+.git
+.github
+data
+research
+docs
+core/target
+panel/node_modules
+panel/.nuxt
+panel/.output
+panel/.cache
+dev.sh
+docker-compose.dev.yml
+*.md

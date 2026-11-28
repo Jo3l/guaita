@@ -3,12 +3,15 @@
 Proxy inverso gestionado con panel web, inspección de tráfico por host y anti-abuso.
 nginx en el camino de datos; núcleo propio en Rust. Todo el producto es **GPL-3.0-only**.
 
-> Estado: **propuesta**. Todavía no hay código; el análisis y el plan están en `docs/`.
+> Estado: **MVP funcional**. Proxy, panel, certificados con ACME, reglas, bans, listas de
+> acceso y proxies TCP/UDP. Para producción hay imagen multi-arquitectura; ver
+> [`docs/despliegue.md`](docs/despliegue.md).
 
 ## Documentos
 
 | Documento | Contenido |
 |---|---|
+| [`docs/despliegue.md`](docs/despliegue.md) | Imagen, RouterOS (ARM 32 bits), variables, `/data` y actualización |
 | [`docs/INFORME.md`](docs/INFORME.md) | Informe v2: requisitos, análisis de wirust/NPM/TransMule, arquitectura, licencia, nombres, riesgos |
 | [`docs/plans/2026-11-25-mvp.md`](docs/plans/2026-11-25-mvp.md) | Plan de implementación (fases 0–3 en detalle) |
 | [`docs/adr/0002-nginx-en-el-camino.md`](docs/adr/0002-nginx-en-el-camino.md) | Decisión vigente: nginx delante, core propio, UI portada de TransMule |
@@ -24,7 +27,7 @@ nginx en el camino de datos; núcleo propio en Rust. Todo el producto es **GPL-3
    módulos a la vista, historial con rollback y preflight antes de actualizar la imagen.
 2. **core** (Rust) va detrás por socket Unix: ve el HTTP completo, guarda flujos por host,
    aplica reglas y bloquea.
-3. **panel** Nuxt 3 SPA, con los componentes `S*` y los temas tron/sark portados de TransMule.
+3. **panel** Nuxt 3 SPA, con los componentes `S*` y los temas tron/sark/florida portados de TransMule.
 4. **bans** en el core, en nginx (`geo` + recarga en lote) y, en RouterOS, en el firewall del
    router por address-list.
 

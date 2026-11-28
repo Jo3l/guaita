@@ -38,6 +38,10 @@ const { resolve, flag } = useGeo();
 
 const health = ref<Health | null>(null);
 const hosts = ref<DiagramHost[]>([]);
+// El diagrama solo pinta hosts que reenvían; el default y los 404/444 no tienen destino.
+const diagramHosts = computed(() =>
+  hosts.value.filter((host) => (host.response ?? "proxy") === "proxy" && host.upstream.trim()),
+);
 const nginx = ref<NginxStatus | null>(null);
 const network = ref<NetworkSnapshot | null>(null);
 const error = ref<string | null>(null);
@@ -237,7 +241,7 @@ onBeforeUnmount(() => {
     </section>
 
     <TopologyCanvas
-      :hosts="hosts"
+      :hosts="diagramHosts"
       :nginx="nginx"
       :hosts-port="health?.hosts_port ?? 80"
       :https-port="health?.https_port ?? 443"

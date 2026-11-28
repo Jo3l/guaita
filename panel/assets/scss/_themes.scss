@@ -483,3 +483,102 @@
   --s-btn-shadow: #1a2117;
   --s-btn-outline: var(--s-accent);
 }
+
+/* ── THEME: Florida (PortWatch VI / Miami sunset) ──────────────────────────
+   Paleta oscura de portwatch-vi.xyz: azul noche, violeta→rosa→naranja.
+   El botón conserva su forma y bisel; el degradado va en el borde y en la
+   variante primaria (ver _florida.scss).
+   ─────────────────────────────────────────────────────────────────────────── */
+[data-theme="florida"] {
+  --s-bg: #0b0c12;
+  --s-bg-surface: #12131c;
+  --s-bg-surface-alt: #161722;
+  --s-bg-overlay: rgba(11, 12, 18, 0.82);
+  --s-bg-input: #0f1018;
+  --s-bg-sidebar: #0a0b11;
+  --s-bg-topbar: #0d0e15;
+  --s-bg-hover: #1d1f2c;
+  --s-border: #262838;
+  --s-border-light: #1b1d2a;
+  --s-border-focus: #7a5cff;
+  --s-text: #eceef3;
+  --s-text-secondary: #9297a7;
+  --s-text-muted: #6d7283;
+  --s-text-inverse: #0d0e14;
+  --s-accent: #7a5cff;
+  --s-accent-hover: #ff2e7e;
+  --s-accent-subtle: rgba(122, 92, 255, 0.14);
+  --s-success: #16a36a;
+  --s-success-subtle: rgba(22, 163, 106, 0.12);
+  --s-warning: #ffc24d;
+  --s-warning-subtle: rgba(255, 194, 77, 0.12);
+  --s-danger: #e5484d;
+  --s-danger-subtle: rgba(229, 72, 77, 0.12);
+  --s-info: #6cb6ff;
+  --s-info-subtle: rgba(108, 182, 255, 0.12);
+  --s-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
+  --s-shadow-lg: 0 2px 4px rgba(0, 0, 0, 0.3), 0 24px 60px rgba(0, 0, 0, 0.5);
+  --s-radius: 14px;
+  --s-radius-lg: 22px;
+  --s-sidebar-text: #9297a7;
+  --s-sidebar-text-hover: #eceef3;
+  --s-sidebar-active-bg: #7a5cff;
+  --s-sidebar-active-text: #ffffff;
+  --s-sidebar-section-text: #6d7283;
+  --s-sidebar-border: #1b1d2a;
+  --s-topbar-border: #262838;
+  --s-table-header-bg: #12131c;
+  --s-table-stripe-bg: rgba(122, 92, 255, 0.035);
+  --s-table-hover-bg: rgba(255, 46, 126, 0.06);
+  --s-table-border: #262838;
+  --s-scrollbar-thumb: #34374a;
+  --s-scrollbar-track: #0b0c12;
+  --s-glow: 0 0 24px rgba(255, 46, 126, 0.32);
+  --s-btn-shadow: #06070b;
+  --s-btn-outline: var(--s-accent);
+
+  /* Degradados de marca del sitio (no son tokens S*, solo de este tema). */
+  --florida-grad: linear-gradient(90deg, #7a5cff 0%, #ff2e7e 55%, #ff8a3d 100%);
+  --florida-grad-soft: linear-gradient(
+    90deg,
+    rgba(122, 92, 255, 0.14),
+    rgba(255, 46, 126, 0.14),
+    rgba(255, 138, 61, 0.14)
+  );
+}
+
+/* ── Logo: giro de tono por tema ──────────────────────────────────────────
+   El logo original es cian/azul (≈185°). Cada rotación lleva ese tono al
+   acento del tema; el filtro se aplica al logo del sidebar y del login.
+   ───────────────────────────────────────────────────────────────────────── */
+:root,
+[data-theme="tron"] {
+  --logo-filter: hue-rotate(5deg) saturate(1.05);
+}
+[data-theme="sark"] {
+  --logo-filter: hue-rotate(140deg) saturate(1.1);
+}
+[data-theme="light"] {
+  --logo-filter: hue-rotate(25deg) saturate(1.05);
+}
+[data-theme="matrix"] {
+  --logo-filter: hue-rotate(-50deg) saturate(1.1);
+}
+[data-theme="xp"] {
+  --logo-filter: hue-rotate(35deg) saturate(1.05);
+}
+[data-theme="lumon"] {
+  --logo-filter: hue-rotate(-1deg) saturate(1.05);
+}
+[data-theme="spectrum"] {
+  --logo-filter: hue-rotate(-5deg) saturate(1.1);
+}
+[data-theme="starcraft"] {
+  --logo-filter: hue-rotate(-148deg) saturate(1.1);
+}
+[data-theme="steam"] {
+  --logo-filter: hue-rotate(-140deg) saturate(1.05);
+}
+[data-theme="florida"] {
+  --logo-filter: hue-rotate(70deg) saturate(1.15) brightness(1.05);
+}

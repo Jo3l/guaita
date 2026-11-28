@@ -227,7 +227,8 @@ fn same_directory(raw: &[u8], directory: &str) -> bool {
 }
 
 fn write_public(path: &std::path::Path, body: &[u8]) -> Result<(), String> {
-    std::fs::write(path, body).map_err(|err| format!("ACME: no se pudo escribir el reto: {err}"))?;
+    std::fs::write(path, body)
+        .map_err(|err| format!("ACME: no se pudo escribir el reto: {err}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -268,19 +269,33 @@ mod tests {
             acme: false,
             enabled: true,
             snippet: String::new(),
+            response: crate::hosts::ResponseMode::Proxy,
+            redirect_to: String::new(),
+            redirect_code: 302,
+            html: String::new(),
+            is_default: false,
+            ..Host::default()
         }
     }
 
     #[test]
     fn los_nombres_incluyen_alias_sin_repetir_ni_mayusculas() {
-        let names = host_names(&host("Web.Ejemplo.com", &["www.ejemplo.com", "web.ejemplo.com"]));
+        let names = host_names(&host(
+            "Web.Ejemplo.com",
+            &["www.ejemplo.com", "web.ejemplo.com"],
+        ));
         assert_eq!(names, vec!["web.ejemplo.com", "www.ejemplo.com"]);
     }
 
     #[test]
     fn el_directorio_de_retos_cuelga_del_dato() {
         let certs = Arc::new(CertStore::new(PathBuf::from("/tmp/certs")));
-        let acme = Acme::new(std::path::Path::new("/data/acme"), LETSENCRYPT.into(), None, certs);
+        let acme = Acme::new(
+            std::path::Path::new("/data/acme"),
+            LETSENCRYPT.into(),
+            None,
+            certs,
+        );
         assert_eq!(
             acme.challenge_dir(),
             PathBuf::from("/data/acme/.well-known/acme-challenge")

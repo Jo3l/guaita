@@ -47,6 +47,10 @@ pub struct NetworkSnapshot {
     pub interfaces: Vec<InterfaceInfo>,
     pub suggested: Option<Suggestion>,
     pub admin_port: u16,
+    /// Puerto público HTTP efectivo (preferencia guardada o variable de entorno).
+    pub hosts_port: u16,
+    /// Puerto público HTTPS efectivo.
+    pub https_port: u16,
     pub prefs: NetworkPrefs,
     /// IPs de Tailscale activas (interfaz detectada + manuales).
     pub tailscale: Vec<String>,
@@ -62,6 +66,12 @@ pub struct NetworkPrefs {
     /// IPs de Tailscale dadas de alta a mano (por si la interfaz no está en el host).
     #[serde(default)]
     pub tailscale: Vec<String>,
+    /// Puerto público HTTP elegido en el panel. 0 = usar el valor inicial del entorno.
+    #[serde(default)]
+    pub hosts_port: u16,
+    /// Puerto público HTTPS elegido en el panel. 0 = usar el valor inicial del entorno.
+    #[serde(default)]
+    pub https_port: u16,
 }
 
 /// Preferencias persistidas en JSON junto al resto del estado del core.
@@ -100,6 +110,8 @@ impl NetworkStore {
         let prefs = NetworkPrefs {
             disabled: normalize(prefs.disabled),
             tailscale: normalize(prefs.tailscale),
+            hosts_port: prefs.hosts_port,
+            https_port: prefs.https_port,
         };
         let raw = serde_json::to_vec_pretty(&prefs).map_err(|e| e.to_string())?;
         if let Some(dir) = self.path.parent() {
@@ -179,7 +191,12 @@ fn sysfs(name: &str, leaf: &str) -> Option<String> {
 }
 
 /// Enumera las interfaces y sugiere por cual se puede acceder desde la LAN.
-pub fn snapshot(admin_port: u16, prefs: &NetworkPrefs) -> NetworkSnapshot {
+pub fn snapshot(
+    admin_port: u16,
+    hosts_port: u16,
+    https_port: u16,
+    prefs: &NetworkPrefs,
+) -> NetworkSnapshot {
     let mut interfaces: Vec<InterfaceInfo> = Vec::new();
 
     match if_addrs::get_if_addrs() {
@@ -282,7 +299,10 @@ pub fn snapshot(admin_port: u16, prefs: &NetworkPrefs) -> NetworkSnapshot {
                 address: ip.clone(),
                 prefix: 32,
                 netmask: None,
-                scope: scope_of(ip.parse::<IpAddr>().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))),
+                scope: scope_of(
+                    ip.parse::<IpAddr>()
+                        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+                ),
             })
             .collect();
         if let Some(existing) = interfaces.iter_mut().find(|i| i.name == "tailscale") {
@@ -346,6 +366,8 @@ pub fn snapshot(admin_port: u16, prefs: &NetworkPrefs) -> NetworkSnapshot {
         interfaces,
         suggested,
         admin_port,
+        hosts_port,
+        https_port,
         prefs: prefs.clone(),
         has_tailscale: !tailscale.is_empty(),
         tailscale,

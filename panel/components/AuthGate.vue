@@ -251,6 +251,8 @@ async function copySecret() {
   max-width: 180px;
   border-radius: 9px;
   object-fit: contain;
+  filter: var(--logo-filter, none);
+  transition: filter 0.3s;
 }
 h1 { margin: 0 0 2px; font-size: 18px; }
 .form { display: grid; gap: 12px; }

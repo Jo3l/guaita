@@ -185,7 +185,7 @@
       background-color 0.15s;
   }
 
-  // ── Hover: animated fill on inner span
+  // ── Hover: relleno animado original de tron
   &:hover:not(:disabled),
   &:focus-visible {
     .button-inside {
@@ -211,24 +211,11 @@
     }
   }
 
-  // ── Text + character animation
+  // ── Texto
   .button-text {
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
-  }
-  .button-text-characters-container {
-    display: inline-block;
-    transform: skewX(-6deg);
-  }
-  .button-text-character {
-    display: inline-block;
-  }
-  &:hover:not(:active):not(:disabled),
-  &:focus-visible:not(:active) {
-    .button-text-character {
-      animation: s-btn-jump 4s cubic-bezier(0.75, 0.25, 1, 2) var(--delay, 0s) infinite;
-    }
   }
 
   // ── Spinner
@@ -257,15 +244,6 @@
       0,
       -6px,
       -3px;
-  }
-}
-
-@keyframes s-btn-jump {
-  5% {
-    transform: translateY(-0.125em);
-  }
-  10% {
-    transform: translateY(0);
   }
 }
 

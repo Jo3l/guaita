@@ -15,16 +15,35 @@ nginx en el plano de datos; core propio en Rust; panel Nuxt 3.
 - **nginx es el único componente de terceros en ejecución.** No añadir Node, Python, certbot ni
   s6 al contenedor.
 
+## Imagen y CI
+
+- `docker/Dockerfile` es la imagen de producción (multi-etapa: panel con Node → core Rust →
+  runtime nginx 1.29). **Node no se ejecuta en producción**: `nuxt generate` deja estáticos en
+  `/usr/share/guaita/panel` y nginx los sirve con `alias` (`GUAITA_PANEL_DIR`); sin esa variable
+  el render vuelve a proxyar al servidor de desarrollo.
+- La imagen se publica **multi-arquitectura** (`linux/amd64`, `linux/arm64`, `linux/arm/v7`) desde
+  `.github/workflows/image.yml`. El arm/v7 es obligatorio: RouterOS de 32 bits solo acepta esa.
+  `rust:1-slim-bookworm` y `nginx:1.29-bookworm` publican arm/v7, así que el core es glibc normal.
+- `tests.yml` instala el nginx del repositorio oficial antes de `cargo test`: el de Ubuntu no
+  tiene `http2 on;` y los tests aplican el render con `nginx -t` de verdad. `cargo fmt --check` es
+  puerta de calidad.
+- El contexto del build lo recorta `.dockerignore` (research/, data/, core/target, node_modules).
+
 ## Entorno
 
 - **`./dev.sh` es el punto de entrada para desarrollar.** Arranca nginx + core en un contenedor
   y el panel con HMR; no se levantan las piezas a mano (ADR 0006).
 - El desarrollo usa `network_mode: host` para ver las interfaces reales; producción sigue siendo
   bridge + veth.
+- Los **puertos públicos** (HTTP/HTTPS) viven en `/data/network.json` y se editan en Networking;
+  `GUAITA_HOSTS_PORT` y `GUAITA_HTTPS_PORT` solo son el valor inicial (0 en la preferencia = usar
+  el entorno). Cambiarlos pasa por el mismo pipeline de nginx (render → `-t` → reload) y se
+  revierten si falla. Si el contenedor publica puertos con Docker, el mapeo del host se cambia
+  fuera del panel; el puerto de administración sigue siendo de arranque.
 - Los cambios en `core/` se recompilan al guardar; los del panel recargan solos.
 - `core/target` es un volumen escrito por root: `cargo` en el host falla con *Permission denied*.
   Los tests y el clippy se lanzan dentro del contenedor:
-  `docker exec -e PATH=/usr/local/cargo/bin:/usr/bin:/bin -e CARGO_HOME=/usr/local/cargo -e RUSTUP_HOME=/usr/local/rustup -w /src guaita-dev-guaita-1 cargo test`.
+  `docker exec -e PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin -e CARGO_HOME=/usr/local/cargo -e RUSTUP_HOME=/usr/local/rustup -w /src guaita-dev-guaita-1 cargo test`.
 - El entrypoint corre `cargo watch` en segundo plano y hace `wait`: con el hijo en primer plano el
   trap no se ejecuta y el contenedor se come los 10 s de gracia de Docker antes del SIGKILL.
 - `Ctrl-C` deja todo parado en ~1 s (panel por `lsof`, contenedor por `compose stop`) y conserva
@@ -43,6 +62,19 @@ nginx en el plano de datos; core propio en Rust; panel Nuxt 3.
 - Certificado y config se sustituyen en la misma transacción.
 - `geo` va en `http`; includes con ruta absoluta; `if` solo con `return`/`rewrite ... last`.
 - Bans: lote cada 5–10 s, tope de recargas por minuto.
+- TLS por host: `force_https` genera **dos** bloques (HTTP que responde 301 y HTTPS con la app) y
+  el reto ACME se queda en el HTTP; `hsts` añade `Strict-Transport-Security` y `ocsp` enciende
+  `ssl_stapling` con un `resolver` en el bloque `http`. El conteo de `server{}` del apply cuenta
+  ese bloque extra.
+- Ubicaciones propias (`locations`): `location ^~ <ruta>` (o `= <ruta>`) antes del `location /`,
+  con su `proxy_pass` y cabeceras de WebSocket. No pasan por el core, así que no se inspeccionan.
+- Listas de acceso: `allow`/`deny` en el `server{}` y `auth_basic` con
+  `<conf_dir>/access/<host_id>.htpasswd`, que el core escribe antes de `nginx -t`. Con IPs
+  permitidas y usuarios se emite `satisfy any`: la IP permitida no teclea contraseña. El reto
+  ACME lleva `auth_basic off; allow all;` porque Let's Encrypt no sabe autenticarse, y los hosts
+  que responden con `return` (HTML, redirección, 404, 444) cortan antes de la fase de acceso: ahí
+  la lista no se aplica.
+- Bans: lote cada 5–10 s, tope de recargas por minuto.
 - Versión de nginx y módulos visibles en la UI; preflight de todos los vhosts antes de cambiar
   de imagen.
 
@@ -54,11 +86,46 @@ nginx en el plano de datos; core propio en Rust; panel Nuxt 3.
 - Captura con `Tee` acotado: el cuerpo se reenvía íntegro aunque solo se guarden N bytes.
 - Store en memoria con doble tope (`max_flows`, `max_memory`); nada de cuerpos en SQLite.
 - Inspección opcional por host (`inspect: on/off`); apagada = nginx va directo al app.
+- Un upstream `https://` se habla desde el core con las raíces del sistema (verificación de
+  nombre incluida); el upgrade de WebSocket hacia https exige inspección apagada, porque el túnel
+  del core es TCP pelado.
+- Certificados en `/data/certs/<host_id>`: activar TLS genera un autofirmado; `acme` añade
+  HTTP-01 (el reto se sirve desde `/data/acme` en cada vhost, antes del upstream). La renovación
+  corre cada 6 h y emite cuando quedan menos de 30 días; la primera pasada al arrancar es
+  inmediata y los hosts desactivados no se reintentan, porque sin vhost no hay reto.
+
+## Capa 4 (streams)
+
+- Página **Streams**: un puerto de escucha y destinos `host:puerto` (TCP o UDP, varios destinos con
+  round robin o least_conn, `PROXY protocol` opcional). Vive en `/data/streams.json` y se sirve
+  desde un bloque `stream{}` en el **mismo** `nginx.conf`, así que entra en el mismo `-t` y la
+  misma recarga; el conteo de `server{}` del apply solo mira la parte `http{}`.
+- El `access_log` de `stream` necesita su propio `log_format` (el `combined` de http no existe
+  ahí). Los puertos por debajo de 1024 y los del panel/API/hosts/HTTPS están vetados.
+- No pasan por el core: ni inspección, ni reglas, ni bans, ni flujos. Es un proxy de bytes.
+
+## Acceso
+
+- Página **Acceso** (menú principal): usuarios y listas. Un usuario es nombre + contraseña; la
+  contraseña se guarda como hash `$apr1$` (el que valida `auth_basic`, no argon2) y nunca se
+  escribe en claro. Las listas agrupan usuarios y llevan IPs/redes permitidas y denegadas.
+- Un host vincula listas enteras y usuarios sueltos en su pestaña **Acceso**; la unión es lo que
+  pide nginx. Sin usuarios no hay `auth_basic`; la regla de IP sigue viva.
+- `/data/access.json` es la verdad; el panel nunca ve hashes en la lista (solo nombre). Borrar un
+  usuario o una lista limpia las referencias de todos los hosts.
 
 ## Panel
 
+- El **puerto de administración va en claro a propósito**: un TLS mal configurado ahí deja al
+  operador fuera de su propio panel. Para servirlo con HTTPS, ACME y hasta una lista de acceso, se
+  crea un host normal apuntando a `http://127.0.0.1:<puerto de administración>` con `inspect:
+  off`; nginx se proxyaría a sí mismo y el `listen` de administración se queda como red de
+  seguridad.
+- El panel no se bloquea nunca por bans (`if ($guaita_blocked)` va solo en los hosts), y esa misma
+  regla es la que justifica lo anterior.
+
 - Componentes `S*` **portados tal cual** desde TransMule (mismo código GPL-3.0, misma API
-  visual y mismas clases). Temas tron y sark primero.
+  visual y mismas clases). Temas tron y sark primero; `florida` es propio (PortWatch VI).
 - Sin SSR: `nuxt generate`. API en el mismo origen, sin CORS.
 - Formularios con "añadir" en modal, tablas con acciones, menús contextuales.
 - `SButton` renderiza `type="button"` por defecto (`nativeType`): dentro de un `<form>` hay que
@@ -68,11 +135,55 @@ nginx en el plano de datos; core propio en Rust; panel Nuxt 3.
   etiquetas muy largas) pierde el ámbito del bucle y `nuxi typecheck` falla con «Cannot find name».
   Si una fila lleva varios controles, extráela a un componente hijo y pásale el elemento como
   prop; el `v-for` queda con una etiqueta corta.
+- **vue-tsc**: el bloque `<script setup>` va **antes** del `<template>`. Con el script detrás,
+  `nuxi typecheck` genera `binding.value` sobre las refs y falla con «Property 'value' does not
+  exist» en cada uso del template.
+- **STable** usa `table-layout: fixed` y celdas `nowrap`: `minWidth` no reparte nada, hay que dar
+  `width` explícito (o porcentaje) por columna; si una celda necesita dos líneas, el hijo debe
+  poner `white-space: normal` y su propio truncado.
+
+## Acciones (reglas)
+
+- El motor vive en `core/src/rules.rs`: reglas por atributos (se evalúan al recibir la petición),
+  por comportamiento (se evalúan al recibir la respuesta y cuentan por IP, tipo fail2ban) y por
+  DOM (reescriben el cuerpo de la respuesta).
+- Se siembran reglas de serie en `/data/rules.json`: exploits comunes (el equivalente al «block
+  common exploits» de Nginx Proxy Manager), fuerza bruta en login (3 fallos / 30 min → 1 h, con
+  escalado) y escáneres conocidos en `dry_run`. Se editan y se desactivan; las de serie no se
+  borran.
+- Nombre y descripción de una regla son datos, no i18n: no se traducen en el panel y van en el
+  idioma de quien la crea. Las de serie sí son texto de producto y se escriben en **inglés**;
+  `BUILTIN_REV` hace que las instalaciones existentes adopten el texto nuevo al arrancar.
+- Solo ven tráfico de hosts con `inspect: on`; en el resto nginx va directo al app.
+- `dry_run` por regla; la allowlist (loopback y rangos privados) siempre gana; los bans viven en
+  `/data/bans.json` con TTL escalado y tope diario.
+- La página Acciones es una **biblioteca**. Una regla global (`host_id` vacío) no actúa hasta que
+  el host la vincula: la pestaña Acciones del host edita sus `bindings` (en `/data/rules.json`),
+  con parámetros propios sin poder cambiar el tipo de acción. Los hosts nuevos heredan las
+  reglas de serie como vínculos activos; un host con la lista vacía ya se configuró a mano.
+- Las reglas **DOM** (`ActionKind::Dom`) buscan una regex (`find`) en el cuerpo de la respuesta y
+  sustituyen (`replace`, admite `$1`). Solo se aplican a respuestas de texto (`text/*`,
+  `application/xhtml+xml`, javascript), sin comprimir y con tope de 1 MiB (8 MiB máximo); si el
+  cuerpo lo supera se reenvía sin tocar. El `status` de una regla DOM es un filtro de respuestas,
+  no la fase fail2ban. La reescritura ocurre en el core, así que el host necesita `inspect: on`.
+- El editor de reglas va en dos pasos: primero **qué hace** (bloquear, responder, redirigir,
+  banear, registrar o reescribir DOM) y después **cuándo**, con las condiciones a la vista y
+  combinadas con AND. No son tipos excluyentes: «cierto User-Agent y status 200 → reescribir el
+  DOM» se monta en el mismo formulario. Todas las opciones se ofrecen en el paso 1, sin menús
+  de «más tipos». Los status solo aparecen donde el motor los lee: ban/log (fase respuesta,
+  fail2ban) y DOM (filtro de qué respuestas se reescriben); bloquear, responder y redirigir no
+  admiten regla de respuesta. En DOM la ruta es `when.path` y hace falta ruta o query: limita
+  qué respuestas se reescriben (`.*` para todas).
+- El simulador prueba una regla contra los flujos recientes sin tocar contadores ni bans.
 
 ## Bans
 
-- Capas: core (siempre), nginx (`geo` + recarga en lote), RouterOS address-list (REST con
-  `timeout`), nftables opcional.
+- Capas: core (siempre), nginx (`geo $guaita_blocked` + `/data/nginx/bans.map`, volcado en
+  lote cada 5 s con tope de 8 recargas/min y `nginx -t` antes del `rename`), RouterOS
+  address-list (REST con `timeout`), nftables opcional. Core y nginx están implementados;
+  RouterOS y nftables, pendientes.
+- El `if ($guaita_blocked) { return 403; }` va en cada `server{}` de host, **no** en el del
+  panel: un ban no puede dejar sin administración al operador.
 - `dry_run` por regla y global; evidencia por bloqueo (regla, puntuación, 5 peticiones).
 - Allowlist siempre gana. Un ban manual cancela el automático.
 - Reintentos acotados; nunca bucles infinitos de bloqueo.

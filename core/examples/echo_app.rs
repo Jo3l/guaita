@@ -14,7 +14,9 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-async fn handle(mut req: Request<Incoming>) -> Result<Response<http_body_util::combinators::BoxBody<Bytes, Infallible>>, Infallible> {
+async fn handle(
+    mut req: Request<Incoming>,
+) -> Result<Response<http_body_util::combinators::BoxBody<Bytes, Infallible>>, Infallible> {
     let is_grpc = req
         .headers()
         .get("content-type")
@@ -30,24 +32,18 @@ async fn handle(mut req: Request<Incoming>) -> Result<Response<http_body_util::c
             hyper::header::HeaderValue::from_static("ok"),
         );
         let frames = stream::iter(vec![
-            Ok::<_, Infallible>(Frame::data(Bytes::from(format!(
-                "eco-grpc:{}",
-                body.len()
-            )))),
+            Ok::<_, Infallible>(Frame::data(Bytes::from(format!("eco-grpc:{}", body.len())))),
             Ok(Frame::trailers(trailers)),
         ]);
         return Ok(Response::new(StreamBody::new(frames).boxed()));
     }
 
-    let wants_upgrade = req
-        .headers()
-        .get("upgrade")
-        .is_some_and(|_| {
-            req.headers()
-                .get("connection")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.to_ascii_lowercase().contains("upgrade"))
-        });
+    let wants_upgrade = req.headers().get("upgrade").is_some_and(|_| {
+        req.headers()
+            .get("connection")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().contains("upgrade"))
+    });
     if wants_upgrade {
         let upgraded = hyper::upgrade::on(&mut req);
         tokio::spawn(async move {

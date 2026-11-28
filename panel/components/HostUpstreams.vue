@@ -1,6 +1,12 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <template>
   <div class="targets">
+    <div class="target-head">
+      <span>{{ $t("hosts.upstreamUrl") }}</span>
+      <span>{{ $t("hosts.upstreamWeight") }}</span>
+      <span>{{ $t("hosts.upstreamBackup") }}</span>
+      <span />
+    </div>
     <UpstreamRow
       v-for="(fila, idx) in modelValue"
       :key="idx"
@@ -19,6 +25,7 @@
         @update:model-value="emit('update:balance', $event as Balance)"
       />
     </div>
+    <p class="help">{{ $t("hosts.upstreamsHelp") }}</p>
   </div>
 </template>
 
@@ -68,10 +75,27 @@ function remove(index: number) {
   display: grid;
   gap: 8px;
 }
+.target-head {
+  display: grid;
+  grid-template-columns: 1fr 92px auto 32px;
+  gap: 8px;
+  padding: 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--s-text-muted);
+}
 .target-actions {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+.help {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--s-text-secondary);
 }
 .target-actions .balance {
   max-width: 220px;

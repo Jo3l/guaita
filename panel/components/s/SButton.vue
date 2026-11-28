@@ -11,16 +11,7 @@
           <span v-if="loading" class="mdi mdi-loading mdi-spin s-btn__spinner" />
           <span v-else-if="icon" class="mdi s-btn__icon" :class="icon" />
           <span class="button-text">
-            <!-- label prop → per-character jump animation -->
-            <span v-if="label" class="button-text-characters-container">
-              <span
-                v-for="(char, i) in labelChars"
-                :key="i"
-                class="button-text-character"
-                :style="{ '--delay': `${i * 0.05}s` }"
-                >{{ char === " " ? "\u00a0" : char }}</span
-              >
-            </span>
+            <template v-if="label">{{ label }}</template>
             <!-- slot → icons, formatted content, etc. -->
             <slot v-else />
           </span>
@@ -35,7 +26,7 @@ const props = withDefaults(
   defineProps<{
     variant?: "default" | "primary" | "success" | "warning" | "danger" | "info" | "text" | "secondary";
     size?: "mini" | "sm" | "md" | "lg";
-    /** Optional plain-text label. When provided each character gets a staggered jump animation on hover. */
+    /** Optional plain-text label. Kept for the common case; use the slot for rich content. */
     label?: string;
     /** Optional mdi icon class (e.g. "mdi-refresh"). Replaced by spinner during loading. */
     icon?: string;
@@ -65,5 +56,4 @@ const classes = computed(() => [
   props.block && "s-btn--block",
 ]);
 
-const labelChars = computed(() => (props.label ? [...props.label] : []));
 </script>

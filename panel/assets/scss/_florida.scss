@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Tema Florida: los botones usan el SButton original de tron (bisel, borde de acento,
+// sombra y hover animado). Aquí solo quedan los degradados fuera de los botones.
+
+// El violeta de Florida es más oscuro que el cian de tron: el primario usa texto blanco.
+[data-theme="florida"] .s-btn--primary {
+  --btn-text: #ffffff;
+}
+[data-theme="florida"] .s-btn--primary:hover:not(:disabled) .button-inside,
+[data-theme="florida"] .s-btn--primary:focus-visible .button-inside {
+  color: #ffffff;
+}
+
+// Línea fina bajo la barra superior.
+html[data-theme="florida"] .topbar {
+  border-image: var(--florida-grad) 1;
+}
+
+// Raíl y fondo del elemento activo del menú lateral.
+html[data-theme="florida"] .nav-item.is-active {
+  background: var(--florida-grad-soft);
+}
+html[data-theme="florida"] .nav-item.is-active::before {
+  background: var(--florida-grad);
+}
+
+// Subrayado de la pestaña activa.
+html[data-theme="florida"] .s-tabs__tab.is-active {
+  position: relative;
+  border-bottom-color: transparent;
+}
+html[data-theme="florida"] .s-tabs__tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 2px;
+  background: var(--florida-grad);
+}

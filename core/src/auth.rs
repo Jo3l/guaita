@@ -383,7 +383,8 @@ impl Auth {
                 .map_err(|err| AuthError::Internal(format!("auth.json: {err}")))?;
         }
         let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, raw).map_err(|err| AuthError::Internal(format!("auth.json: {err}")))?;
+        std::fs::write(&tmp, raw)
+            .map_err(|err| AuthError::Internal(format!("auth.json: {err}")))?;
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
@@ -525,13 +526,19 @@ mod tests {
         assert!(!status.setup_required && status.authenticated);
         assert_eq!(status.email.as_deref(), Some(EMAIL));
         // Ya no se puede volver a configurar.
-        assert!(auth.setup("1.1.1.1", "otro@ejemplo.com", PASSWORD, false).is_err());
+        assert!(
+            auth.setup("1.1.1.1", "otro@ejemplo.com", PASSWORD, false)
+                .is_err()
+        );
     }
 
     #[test]
     fn el_correo_se_valida_y_se_normaliza() {
         let (auth, _dir) = temp_auth();
-        assert!(auth.setup("1.1.1.1", "sin-arroba", PASSWORD, false).is_err());
+        assert!(
+            auth.setup("1.1.1.1", "sin-arroba", PASSWORD, false)
+                .is_err()
+        );
         assert!(auth.setup("1.1.1.1", "a@b", PASSWORD, false).is_err());
         let (_, _) = auth
             .setup("1.1.1.1", "  JO3L@Ejemplo.COM ", PASSWORD, false)
@@ -565,11 +572,17 @@ mod tests {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         // Correo ajeno con la contraseña buena: no entra.
-        assert!(auth.login("4.4.4.4", "otro@ejemplo.com", PASSWORD, None).is_err());
+        assert!(
+            auth.login("4.4.4.4", "otro@ejemplo.com", PASSWORD, None)
+                .is_err()
+        );
         // Sin correo tampoco.
         assert!(auth.login("4.4.4.4", "", PASSWORD, None).is_err());
         // El correo se compara sin distinguir mayúsculas ni espacios.
-        assert!(auth.login("4.4.4.4", "  JO3L@EJEMPLO.COM ", PASSWORD, None).is_ok());
+        assert!(
+            auth.login("4.4.4.4", "  JO3L@EJEMPLO.COM ", PASSWORD, None)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -577,7 +590,10 @@ mod tests {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         for _ in 0..MAX_ATTEMPTS {
-            assert!(auth.login("2.2.2.2", EMAIL, "nope-nope-nope", None).is_err());
+            assert!(
+                auth.login("2.2.2.2", EMAIL, "nope-nope-nope", None)
+                    .is_err()
+            );
         }
         match auth.login("2.2.2.2", EMAIL, PASSWORD, None) {
             Err(AuthError::RateLimited(secs)) => assert!(secs > 0),
@@ -595,7 +611,10 @@ mod tests {
         assert!(auth.status(Some(&session)).totp_enabled);
 
         assert!(auth.login("1.1.1.1", EMAIL, PASSWORD, None).is_err());
-        assert!(auth.login("1.1.1.1", EMAIL, PASSWORD, Some("000000")).is_err());
+        assert!(
+            auth.login("1.1.1.1", EMAIL, PASSWORD, Some("000000"))
+                .is_err()
+        );
 
         let totp = build_totp(&enrollment.secret).unwrap();
         let code = totp.generate_current().to_string();
@@ -617,7 +636,11 @@ mod tests {
     fn recuperar_con_correo_ajeno_no_da_enlace() {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
-        assert!(auth.request_reset("1.1.1.1", "otro@ejemplo.com").unwrap().is_none());
+        assert!(
+            auth.request_reset("1.1.1.1", "otro@ejemplo.com")
+                .unwrap()
+                .is_none()
+        );
         assert!(auth.request_reset("1.1.1.1", EMAIL).unwrap().is_some());
     }
 
@@ -625,14 +648,20 @@ mod tests {
     fn el_enlace_cambia_la_contrasena_y_cierra_sesiones() {
         let (auth, _dir) = temp_auth();
         let (session, _) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
-        let token = auth.request_reset("1.1.1.1", EMAIL).unwrap().expect("token");
+        let token = auth
+            .request_reset("1.1.1.1", EMAIL)
+            .unwrap()
+            .expect("token");
 
         assert!(auth.reset_password(&token, "otra-contraseña-456").is_ok());
         assert!(!auth.valid(&session), "las sesiones deben caer");
         assert!(auth.login("1.1.1.1", EMAIL, PASSWORD, None).is_err());
         assert!(auth.login("1.1.1.1", EMAIL, PASSWORD_NEW, None).is_ok());
         // Un enlace solo sirve una vez.
-        assert!(auth.reset_password(&token, "tercera-contraseña-789").is_err());
+        assert!(
+            auth.reset_password(&token, "tercera-contraseña-789")
+                .is_err()
+        );
     }
 
     const PASSWORD_NEW: &str = "otra-contraseña-456";
@@ -641,7 +670,10 @@ mod tests {
     fn el_enlace_caduca() {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
-        let token = auth.request_reset("1.1.1.1", EMAIL).unwrap().expect("token");
+        let token = auth
+            .request_reset("1.1.1.1", EMAIL)
+            .unwrap()
+            .expect("token");
         {
             let mut state = auth.state.lock().unwrap();
             if let Some(reset) = state.resets.get_mut(&token) {

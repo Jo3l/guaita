@@ -18,6 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use guaita::hosts::Host;
+use guaita::rules::{Binding, Decision, RequestInfo};
 use guaita::server::{App, Config, serve_api, serve_data_connection};
 
 fn host(id: &str, upstream: &str, grpc: bool) -> Host {
@@ -34,6 +35,12 @@ fn host(id: &str, upstream: &str, grpc: bool) -> Host {
         acme: false,
         enabled: true,
         snippet: String::new(),
+        response: guaita::hosts::ResponseMode::Proxy,
+        redirect_to: String::new(),
+        redirect_code: 302,
+        html: String::new(),
+        is_default: false,
+        ..Host::default()
     }
 }
 
@@ -47,16 +54,25 @@ async fn start_core(hosts: Vec<Host>) -> (SocketAddr, SocketAddr, Arc<App>, temp
     )
     .expect("hosts.json");
 
+    // Se enlazan antes de crear la App: nginx necesita el puerto real de la API (proxy_pass).
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let api_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind api");
+    let api = api_listener.local_addr().expect("addr api");
+
     let config = Config {
-        api_addr: "127.0.0.1:0".to_string(),
+        api_addr: api.to_string(),
         sock_path: dir.path().join("guaita.sock"),
-        admin_port: 0,
-        hosts_port: 0,
-        panel_port: 0,
+        admin_port: 18090,
+        hosts_port: 18091,
+        panel_port: 13000,
+        panel_dir: None,
         hosts_path,
         conf_path: dir.path().join("nginx.conf"),
         auth_path: dir.path().join("auth.json"),
         network_path: dir.path().join("network.json"),
+        rules_path: dir.path().join("rules.json"),
+        bans_path: dir.path().join("bans.json"),
         history_dir: dir.path().join("history"),
         certs_dir: dir.path().join("certs"),
         acme_dir: dir.path().join("acme"),
@@ -70,10 +86,6 @@ async fn start_core(hosts: Vec<Host>) -> (SocketAddr, SocketAddr, Arc<App>, temp
         max_decode: 1024 * 1024,
     };
     let app = App::create(&config);
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let api_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind api");
-    let api = api_listener.local_addr().expect("addr api");
 
     let data_app = app.clone();
     tokio::spawn(async move {
@@ -91,7 +103,9 @@ async fn start_core(hosts: Vec<Host>) -> (SocketAddr, SocketAddr, Arc<App>, temp
 
 /// Upstream HTTP/1.1 que cuenta conexiones aceptadas.
 async fn upstream_h1(count: Arc<AtomicUsize>) -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind upstream");
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind upstream");
     let addr = listener.local_addr().expect("addr upstream");
     tokio::spawn(async move {
         loop {
@@ -114,7 +128,9 @@ async fn upstream_h1(count: Arc<AtomicUsize>) -> SocketAddr {
 
 /// Upstream mínimo que responde con su propio nombre: sirve para ver a quién fue la petición.
 async fn upstream_named(tag: &'static str) -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind upstream");
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind upstream");
     let addr = listener.local_addr().expect("addr upstream");
     tokio::spawn(async move {
         loop {
@@ -136,18 +152,47 @@ async fn upstream_named(tag: &'static str) -> SocketAddr {
     addr
 }
 
+/// Upstream HTML mínimo: el cuerpo que las reglas dom reescriben.
+async fn upstream_html() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind upstream");
+    let addr = listener.local_addr().expect("addr upstream");
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let service = service_fn(|_req: Request<Incoming>| async {
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .header("content-type", "text/html; charset=utf-8")
+                            .body(Full::new(Bytes::from_static(
+                                b"<html><body>hola</body></html>",
+                            )))
+                            .expect("respuesta html"),
+                    )
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    addr
+}
+
 #[tokio::test]
 async fn el_login_exige_el_correo_correcto() {
     let (_addr, api, _app, _dir) = start_core(vec![]).await;
     setup_session(api, "clave-de-prueba-1234").await;
 
-    let (mut sender, conn) = hyper::client::conn::http1::handshake::<_, Full<Bytes>>(
-        TokioIo::new(
-            tokio::net::TcpStream::connect(api)
-                .await
-                .expect("conexión api"),
-        ),
-    )
+    let (mut sender, conn) = hyper::client::conn::http1::handshake::<_, Full<Bytes>>(TokioIo::new(
+        tokio::net::TcpStream::connect(api)
+            .await
+            .expect("conexión api"),
+    ))
     .await
     .expect("handshake api");
     tokio::spawn(conn);
@@ -307,7 +352,9 @@ async fn grpc_llega_por_h2c_y_devuelve_trailers() {
 
 /// Upstream HTTP/1.1 que acepta el upgrade y hace eco de los bytes.
 async fn upstream_upgrade() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind upgrade");
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind upgrade");
     let addr = listener.local_addr().expect("addr upgrade");
     tokio::spawn(async move {
         loop {
@@ -390,7 +437,8 @@ async fn setup_session(api: SocketAddr, password: &str) -> String {
         .await
         .expect("handshake api");
     tokio::spawn(conn);
-    let payload = serde_json::json!({ "email": "test@ejemplo.com", "password": password }).to_string();
+    let payload =
+        serde_json::json!({ "email": "test@ejemplo.com", "password": password }).to_string();
     let req = Request::builder()
         .method(Method::POST)
         .uri(format!("http://{api}/api/auth/setup"))
@@ -442,6 +490,18 @@ async fn api_json(
     (status, value)
 }
 
+/// El panel enlaza cada host con su URL: el estado de nginx publica los puertos del borde.
+#[tokio::test]
+async fn el_estado_de_nginx_publica_los_puertos_del_borde() {
+    let (_addr, api, _app, _dir) = start_core(vec![]).await;
+    let cookie = setup_session(api, "contraseña-larga-123").await;
+
+    let (status, body) = api_json(api, Method::GET, "/api/nginx/status", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["hosts_port"], 18091);
+    assert_eq!(body["https_port"], 8443);
+}
+
 #[tokio::test]
 async fn el_historial_guarda_cada_guardado_y_permite_volver() {
     let count = Arc::new(AtomicUsize::new(0));
@@ -465,7 +525,8 @@ async fn el_historial_guarda_cada_guardado_y_permite_volver() {
     let (status, _) = api_json(api, Method::PATCH, "/api/hosts/nuevo", &cookie, Some(patch)).await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, history) = api_json(api, Method::GET, "/api/hosts/nuevo/history", &cookie, None).await;
+    let (status, history) =
+        api_json(api, Method::GET, "/api/hosts/nuevo/history", &cookie, None).await;
     assert_eq!(status, StatusCode::OK);
     let entries = history["entries"].as_array().expect("entries");
     assert_eq!(entries.len(), 2);
@@ -475,13 +536,26 @@ async fn el_historial_guarda_cada_guardado_y_permite_volver() {
     assert_eq!(entries[1]["action"], "create");
 
     // La versión 1 tiene el snippet vacío.
-    let (status, entry) = api_json(api, Method::GET, "/api/hosts/nuevo/history/1", &cookie, None).await;
+    let (status, entry) = api_json(
+        api,
+        Method::GET,
+        "/api/hosts/nuevo/history/1",
+        &cookie,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(entry["host"]["snippet"], "");
 
     // Volver a la 1 deshace el snippet.
-    let (status, payload) =
-        api_json(api, Method::POST, "/api/hosts/nuevo/rollback/1", &cookie, None).await;
+    let (status, payload) = api_json(
+        api,
+        Method::POST,
+        "/api/hosts/nuevo/rollback/1",
+        &cookie,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{payload}");
     assert_eq!(payload["restored"], 1);
 
@@ -500,13 +574,21 @@ async fn el_historial_guarda_cada_guardado_y_permite_volver() {
     assert_eq!(entries[0]["action"], "rollback");
 
     // Una versión que no existe no rompe nada.
-    let (status, _) = api_json(api, Method::POST, "/api/hosts/nuevo/rollback/99", &cookie, None).await;
+    let (status, _) = api_json(
+        api,
+        Method::POST,
+        "/api/hosts/nuevo/rollback/99",
+        &cookie,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     // Al borrar el host, su historial desaparece con él.
     let (status, _) = api_json(api, Method::DELETE, "/api/hosts/nuevo", &cookie, None).await;
     assert_eq!(status, StatusCode::OK);
-    let (status, history) = api_json(api, Method::GET, "/api/hosts/nuevo/history", &cookie, None).await;
+    let (status, history) =
+        api_json(api, Method::GET, "/api/hosts/nuevo/history", &cookie, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(history["entries"].as_array().expect("entries").len(), 0);
 }
@@ -574,7 +656,11 @@ async fn el_host_con_tls_recibe_certificado_autofirmado() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(std::fs::read_to_string(&cert).unwrap().contains("BEGIN CERTIFICATE"));
+    assert!(
+        std::fs::read_to_string(&cert)
+            .unwrap()
+            .contains("BEGIN CERTIFICATE")
+    );
 
     // Al borrar el host se va el certificado.
     let (status, _) = api_json(api, Method::DELETE, "/api/hosts/seguro", &cookie, None).await;
@@ -603,11 +689,21 @@ async fn el_preflight_prueba_los_vhosts_sin_tocar_la_config() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(result["checked"], 1);
+    // El host default se crea solo y también pasa por el preflight.
+    assert_eq!(result["checked"], 2);
     let failures = result["failures"].as_array().expect("failures");
-    assert_eq!(failures.len(), 1);
-    assert_eq!(failures[0]["host_id"], "app");
-    assert!(!failures[0]["error"].as_str().unwrap_or("").is_empty());
+    assert_eq!(failures.len(), 2);
+    assert!(failures.iter().any(|failure| failure["host_id"] == "app"));
+    assert!(
+        failures
+            .iter()
+            .any(|failure| failure["host_id"] == "default")
+    );
+    assert!(
+        failures
+            .iter()
+            .all(|failure| !failure["error"].as_str().unwrap_or("").is_empty())
+    );
 
     // /bin/true los acepta todos.
     let (status, result) = api_json(
@@ -765,7 +861,9 @@ async fn sse_publica_el_inicio_y_el_fin_del_flujo() {
     // Una petición normal por el plano de datos debe generar begin + finish.
     let mut front = TcpStream::connect(addr).await.expect("front");
     front
-        .write_all(b"GET /x HTTP/1.1\r\nHost: app.local\r\nX-Host-Id: app\r\nConnection: close\r\n\r\n")
+        .write_all(
+            b"GET /x HTTP/1.1\r\nHost: app.local\r\nX-Host-Id: app\r\nConnection: close\r\n\r\n",
+        )
         .await
         .expect("peticion");
     let mut _drain = Vec::new();
@@ -783,4 +881,661 @@ async fn sse_publica_el_inicio_y_el_fin_del_flujo() {
         events.push_str(&String::from_utf8_lossy(&buf[..n]));
     }
     assert!(events.contains("\"host_id\":\"app\""), "{events}");
+}
+
+/// Upstream que siempre responde con un status concreto (para probar contadores por respuesta).
+async fn upstream_status(status: StatusCode) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind upstream status");
+    let addr = listener.local_addr().expect("addr upstream status");
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let service = service_fn(move |_req: Request<Incoming>| async move {
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .status(status)
+                            .body(Full::new(Bytes::from_static(b"denegado")))
+                            .expect("respuesta"),
+                    )
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    addr
+}
+
+/// Una petición por el plano de datos con IP de cliente pública (las privadas van en allowlist).
+async fn data_request(
+    addr: SocketAddr,
+    method: Method,
+    path: &str,
+    ip: &str,
+) -> (StatusCode, String) {
+    let stream = TcpStream::connect(addr).await.expect("front");
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .expect("handshake");
+    tokio::spawn(conn);
+    let req = Request::builder()
+        .method(method)
+        .uri(format!("http://app.local{path}"))
+        .header("x-host-id", "app")
+        .header("x-forwarded-for", ip)
+        .body(Full::new(Bytes::new()))
+        .expect("peticion");
+    let resp = sender.send_request(req).await.expect("respuesta");
+    let status = resp.status();
+    let body = resp.into_body().collect().await.expect("cuerpo").to_bytes();
+    (status, String::from_utf8_lossy(&body).to_string())
+}
+
+#[tokio::test]
+async fn las_reglas_bloquean_antes_de_llegar_al_upstream() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let upstream = upstream_h1(count.clone()).await;
+    let (addr, _api, app, _dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+
+    let (status, _) = data_request(addr, Method::GET, "/.git/config", "203.0.113.40").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        0,
+        "el upstream no debe recibir la petición"
+    );
+
+    // El flujo queda registrado como evidencia, con la regla que actuó.
+    let (flows, _) = app.flows().list(10, None, None);
+    let blocked = flows
+        .iter()
+        .find(|flow| flow.path == "/.git/config")
+        .expect("flujo del bloqueo");
+    assert_eq!(blocked.status, Some(404));
+    assert_eq!(blocked.upstream, "regla:exploits-paths");
+
+    // Una ruta normal sí llega.
+    let (status, body) = data_request(addr, Method::GET, "/ok", "203.0.113.40").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "ok");
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn tres_fallos_de_login_banean_la_ip() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let _ = count;
+    let upstream = upstream_status(StatusCode::UNAUTHORIZED).await;
+    let (addr, _api, app, _dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let ip = "203.0.113.50";
+
+    for attempt in 0..3 {
+        let (status, _) = data_request(addr, Method::POST, "/login", ip).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        if attempt < 2 {
+            assert!(app.rules().is_banned(ip).is_none(), "ban antes de tiempo");
+        }
+    }
+    let ban = app.rules().is_banned(ip).expect("ban tras tres fallos");
+    assert_eq!(ban.rule_id, "login-bruteforce");
+
+    // El cuarto intento ni llega al upstream: 403 del core.
+    let (status, body) = data_request(addr, Method::POST, "/login", ip).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("IP bloqueada"), "{body}");
+
+    // Las IPs privadas siguen pasando: la allowlist siempre gana.
+    for _ in 0..5 {
+        let (status, _) = data_request(addr, Method::POST, "/login", "192.168.1.7").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    assert!(app.rules().is_banned("192.168.1.7").is_none());
+}
+
+#[tokio::test]
+async fn la_api_de_acciones_gestiona_reglas_y_bans() {
+    let (_addr, api, _app, _dir) = start_core(vec![]).await;
+    let cookie = setup_session(api, "contraseña-larga-123").await;
+
+    // Las reglas de ejemplo vienen sembradas.
+    let (status, body) = api_json(api, Method::GET, "/api/rules", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let rules = body["rules"].as_array().expect("rules");
+    assert!(rules.iter().any(|rule| rule["id"] == "login-bruteforce"));
+    assert!(rules.iter().any(|rule| rule["id"] == "exploits-paths"));
+
+    // Un PATCH parcial desactiva sin exigir la regla entera.
+    let (status, _) = api_json(
+        api,
+        Method::PATCH,
+        "/api/rules/login-bruteforce",
+        &cookie,
+        Some(serde_json::json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = api_json(api, Method::GET, "/api/rules", &cookie, None).await;
+    let rule = body["rules"]
+        .as_array()
+        .expect("rules")
+        .iter()
+        .find(|rule| rule["id"] == "login-bruteforce")
+        .expect("login-bruteforce");
+    assert_eq!(rule["enabled"], false);
+
+    // Crear una regla propia: el id se deriva del nombre.
+    let created = serde_json::json!({
+        "name": "Probar solo mi ruta",
+        "when": { "path": "^/privado", "query": "", "method": "GET", "agent": "", "status": [] },
+        "threshold": 0,
+        "window_s": 0,
+        "action": {
+            "kind": "status", "status": 418, "body": "teapot", "to": "",
+            "ttl_s": 3600, "escalate": [], "max_per_day": 0
+        }
+    });
+    let (status, body) = api_json(api, Method::POST, "/api/rules", &cookie, Some(created)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["rule"]["id"].as_str().expect("id").to_string();
+    assert_eq!(id, "probar-solo-mi-ruta");
+
+    // La propia se borra; la de ejemplo no.
+    let (status, _) = api_json(
+        api,
+        Method::DELETE,
+        &format!("/api/rules/{id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = api_json(
+        api,
+        Method::DELETE,
+        "/api/rules/exploits-paths",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Ban manual y levantarlo.
+    let (status, body) = api_json(
+        api,
+        Method::POST,
+        "/api/bans",
+        &cookie,
+        Some(serde_json::json!({ "ip": "198.51.100.9", "ttl_s": 3600, "reason": "prueba" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (_, body) = api_json(api, Method::GET, "/api/bans", &cookie, None).await;
+    assert_eq!(body["count"], 1);
+    let (status, _) = api_json(api, Method::DELETE, "/api/bans/198.51.100.9", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = api_json(api, Method::GET, "/api/bans", &cookie, None).await;
+    assert_eq!(body["count"], 0);
+
+    // Simulación: sin flujos todavía, pero responde.
+    let (status, body) = api_json(
+        api,
+        Method::POST,
+        "/api/rules/login-bruteforce/simulate",
+        &cookie,
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["matches"], 0);
+}
+
+#[tokio::test]
+async fn una_regla_dom_reescribe_el_cuerpo_solo_donde_esta_vinculada() {
+    let upstream = upstream_html().await;
+    let (addr, _api, app, _dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+
+    let created = app
+        .rules()
+        .create(
+            serde_json::from_value(serde_json::json!({
+                "name": "Banner",
+                "when": { "path": "^/$", "query": "", "method": "", "agent": "", "status": [] },
+                "threshold": 0,
+                "window_s": 0,
+                "action": {
+                    "kind": "dom", "status": 0, "body": "", "to": "",
+                    "find": "</body>", "replace": "<script src=\"/guaita.js\"></script></body>",
+                    "max_bytes": 0, "ttl_s": 3600, "escalate": [], "max_per_day": 0
+                }
+            }))
+            .expect("regla válida"),
+        )
+        .expect("crear regla dom");
+
+    // La biblioteca sola no actúa: sin vínculo el cuerpo llega intacto.
+    let (status, body) = data_request(addr, Method::GET, "/", "203.0.113.60").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "<html><body>hola</body></html>");
+
+    // Con el vínculo del host, se reescribe el cuerpo.
+    app.rules()
+        .upsert_binding(
+            "app",
+            Binding {
+                rule_id: created.id.clone(),
+                enabled: true,
+                dry_run: None,
+                action: None,
+            },
+        )
+        .expect("vínculo");
+    let (status, body) = data_request(addr, Method::GET, "/", "203.0.113.61").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("guaita.js"), "{body}");
+    assert!(
+        body.contains("hola"),
+        "el resto del cuerpo se conserva: {body}"
+    );
+
+    // El impacto queda en la actividad como reescritura.
+    let overview = app.rules().overview();
+    assert!(
+        overview["recent"]
+            .as_array()
+            .expect("recent")
+            .iter()
+            .any(|hit| hit["rule_id"] == created.id && hit["action"] == "rewrite"),
+        "{overview}"
+    );
+
+    // Una ruta que no casa sigue intacta.
+    let (status, body) = data_request(addr, Method::GET, "/otra", "203.0.113.62").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "<html><body>hola</body></html>");
+}
+
+#[tokio::test]
+async fn la_api_gestiona_las_acciones_por_host() {
+    let (_addr, api, app, _dir) = start_core(vec![host("app", "http://127.0.0.1:9", false)]).await;
+    let cookie = setup_session(api, "clave-de-prueba-1234").await;
+
+    // Al arrancar, el host adopta las reglas de serie como vínculos.
+    let (status, body) = api_json(api, Method::GET, "/api/hosts/app/actions", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["inspect"], true);
+    let bindings = body["bindings"].as_array().expect("bindings");
+    assert!(
+        bindings
+            .iter()
+            .any(|binding| binding["rule_id"] == "exploits-paths")
+    );
+    assert!(!body["rules"].as_array().expect("rules").is_empty());
+
+    // Desactivarla aquí no la desactiva en la biblioteca ni en otro host.
+    let (status, body) = api_json(
+        api,
+        Method::PUT,
+        "/api/hosts/app/actions/exploits-paths",
+        &cookie,
+        Some(serde_json::json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let info = RequestInfo {
+        host_id: "app",
+        method: "GET",
+        path: "/.git/config",
+        query: "",
+        client_ip: "203.0.113.70",
+        user_agent: "curl/8",
+    };
+    assert_eq!(app.rules().check_request(&info), Decision::Pass);
+
+    // Parámetros propios del host: un 410 en vez del 404 de la biblioteca.
+    let (status, body) = api_json(
+        api,
+        Method::PUT,
+        "/api/hosts/app/actions/exploits-paths",
+        &cookie,
+        Some(serde_json::json!({
+            "enabled": true,
+            "action": {
+                "kind": "status", "status": 410, "body": "gone", "to": "",
+                "find": "", "replace": "", "max_bytes": 0,
+                "ttl_s": 3600, "escalate": [], "max_per_day": 0
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(app.rules().check_request(&info).status(), Some(410));
+
+    // Quitarla del host la saca de su lista pero no de la biblioteca.
+    let (status, _) = api_json(
+        api,
+        Method::DELETE,
+        "/api/hosts/app/actions/exploits-paths",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(app.rules().check_request(&info), Decision::Pass);
+    assert!(app.rules().get("exploits-paths").is_some());
+}
+
+#[tokio::test]
+async fn la_api_de_red_valida_los_puertos_publicos() {
+    let (_addr, api, _app, _dir) = start_core(vec![]).await;
+    let cookie = setup_session(api, "clave-de-prueba-1234").await;
+
+    // El snapshot expone los puertos efectivos (0 en pruebas: lo que diga el entorno).
+    let (status, body) = api_json(api, Method::GET, "/api/system/network", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hosts_port"], 18091);
+    assert_eq!(body["https_port"], 8443);
+
+    // Fuera de rango y repetidos se rechazan sin tocar nginx.
+    let (status, _) = api_json(
+        api,
+        Method::PUT,
+        "/api/system/network",
+        &cookie,
+        Some(serde_json::json!({ "hosts_port": 70000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = api_json(
+        api,
+        Method::PUT,
+        "/api/system/network",
+        &cookie,
+        Some(serde_json::json!({ "hosts_port": 8080, "https_port": 8080 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Guardar otras preferencias no pisa los puertos.
+    let (status, body) = api_json(
+        api,
+        Method::PUT,
+        "/api/system/network",
+        &cookie,
+        Some(serde_json::json!({ "disabled": [], "tailscale": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hosts_port"], 18091);
+    assert_eq!(body["https_port"], 8443);
+}
+
+#[tokio::test]
+async fn cambiar_el_puerto_publico_reaplica_nginx_y_lo_persiste() {
+    // Sin binario de nginx no hay nada que aplicar; el resto de la suite no lo necesita.
+    if std::process::Command::new("nginx")
+        .arg("-v")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let (_addr, api, _app, dir) = start_core(vec![]).await;
+    let cookie = setup_session(api, "clave-de-prueba-1234").await;
+
+    let (status, body) = api_json(
+        api,
+        Method::PUT,
+        "/api/system/network",
+        &cookie,
+        Some(serde_json::json!({ "hosts_port": 8080, "https_port": 8443 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hosts_port"], 8080);
+
+    // El estado de nginx y la configuración renderizada llevan el puerto nuevo.
+    let (_, state) = api_json(api, Method::GET, "/api/nginx/status", &cookie, None).await;
+    assert_eq!(state["hosts_port"], 8080);
+    let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).expect("nginx.conf");
+    assert!(conf.contains("listen 8080"), "{conf}");
+
+    // La preferencia queda guardada para el próximo arranque.
+    let prefs = std::fs::read_to_string(dir.path().join("network.json")).expect("network.json");
+    let prefs: serde_json::Value = serde_json::from_str(&prefs).expect("json");
+    assert_eq!(prefs["hosts_port"], 8080);
+}
+
+#[tokio::test]
+async fn la_api_gestiona_usuarios_y_listas_de_acceso() {
+    let (_addr, api, _app, dir) = start_core(vec![host("app", "http://127.0.0.1:1", false)]).await;
+    let cookie = setup_session(api, "contraseña-larga-123").await;
+
+    // Usuario con contraseña: se guarda el hash, nunca la clave.
+    let (status, payload) = api_json(
+        api,
+        Method::POST,
+        "/api/access/users",
+        &cookie,
+        Some(serde_json::json!({ "name": "ana", "password": "clave-larga" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{payload}");
+    let hash = payload["user"]["hash"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(hash.starts_with("$apr1$"), "{payload}");
+    assert!(!hash.contains("clave-larga"), "{payload}");
+    let user_id = payload["user"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // Lista con usuarios y una red permitida.
+    let (status, payload) = api_json(
+        api,
+        Method::POST,
+        "/api/access/lists",
+        &cookie,
+        Some(serde_json::json!({
+            "name": "internos",
+            "users": [user_id],
+            "allow": ["10.0.0.0/8"],
+            "deny": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{payload}");
+    let list_id = payload["list"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // Vincular la lista al host: nginx recibe auth_basic y el htpasswd aparece.
+    let (status, payload) = api_json(
+        api,
+        Method::PATCH,
+        "/api/hosts/app",
+        &cookie,
+        Some(serde_json::json!({ "access_lists": [list_id] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    let htpasswd = dir.path().join("access/app.htpasswd");
+    assert!(htpasswd.exists(), "falta el htpasswd");
+    let body = std::fs::read_to_string(&htpasswd).unwrap();
+    assert!(body.starts_with("ana:$apr1$"), "{body}");
+    let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).unwrap();
+    assert!(conf.contains("auth_basic \"guaita\";"), "{conf}");
+    assert!(conf.contains("allow 10.0.0.0/8;"), "{conf}");
+    assert!(
+        conf.contains("auth_basic off;"),
+        "el reto ACME no se autentica"
+    );
+
+    // Borrar el usuario lo quita de la lista y deja el host sin contraseña.
+    let (status, _) = api_json(
+        api,
+        Method::DELETE,
+        &format!("/api/access/users/{user_id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!htpasswd.exists(), "el htpasswd del host debe desaparecer");
+    let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).unwrap();
+    assert!(!conf.contains("auth_basic \"guaita\";"), "{conf}");
+    // La regla de IP de la lista sigue vigente.
+    assert!(conf.contains("allow 10.0.0.0/8;"), "{conf}");
+}
+
+#[tokio::test]
+async fn forzar_https_activa_tls_y_redirige() {
+    let (_addr, api, _app, dir) = start_core(vec![host("app", "http://127.0.0.1:1", false)]).await;
+    let cookie = setup_session(api, "contraseña-larga-123").await;
+
+    let (status, payload) = api_json(
+        api,
+        Method::PATCH,
+        "/api/hosts/app",
+        &cookie,
+        Some(serde_json::json!({
+            "force_https": true,
+            "hsts": true,
+            "locations": [
+                { "path": "/api", "upstream": "http://127.0.0.1:9" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    assert_eq!(payload["host"]["tls"], true, "forzar HTTPS enciende TLS");
+
+    let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).unwrap();
+    assert!(
+        conf.contains("return 301 https://$host$request_uri;"),
+        "{conf}"
+    );
+    assert!(
+        conf.contains("add_header Strict-Transport-Security"),
+        "falta HSTS: {conf}"
+    );
+    assert!(
+        conf.contains("location ^~ /api {"),
+        "falta la ubicación propia"
+    );
+    assert!(
+        dir.path().join("certs/app/fullchain.pem").exists(),
+        "sin TLS no hay certificado"
+    );
+}
+
+#[tokio::test]
+async fn la_api_gestiona_proxies_de_capa_4() {
+    let (_addr, api, _app, dir) = start_core(vec![host("app", "http://127.0.0.1:1", false)]).await;
+    let cookie = setup_session(api, "contraseña-larga-123").await;
+
+    let (status, payload) = api_json(
+        api,
+        Method::POST,
+        "/api/streams",
+        &cookie,
+        Some(serde_json::json!({
+            "name": "Postgres",
+            "listen_port": 15432,
+            "protocol": "tcp",
+            "targets": ["127.0.0.1:5432", "127.0.0.1:5433"],
+            "balance": "least_conn",
+            "proxy_protocol": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{payload}");
+    assert_eq!(
+        payload["ok"], true,
+        "nginx rechazó el bloque stream: {payload}"
+    );
+    let id = payload["stream"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // El config que valida `nginx -t` lleva el bloque stream con su upstream.
+    let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).unwrap();
+    assert!(conf.contains("\nstream {"), "{conf}");
+    assert!(conf.contains("upstream guaita_stream_"), "{conf}");
+    assert!(conf.contains("listen 15432;"), "{conf}");
+    assert!(conf.contains("least_conn;"), "{conf}");
+
+    // Un puerto del panel no se puede ocupar.
+    let (status, payload) = api_json(
+        api,
+        Method::POST,
+        "/api/streams",
+        &cookie,
+        Some(serde_json::json!({
+            "name": "Choca",
+            "listen_port": 18090,
+            "protocol": "tcp",
+            "targets": ["127.0.0.1:5432"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+
+    // Cambiar el destino y borrar.
+    let (status, payload) = api_json(
+        api,
+        Method::PATCH,
+        &format!("/api/streams/{id}"),
+        &cookie,
+        Some(serde_json::json!({ "targets": ["127.0.0.1:6432"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).unwrap();
+    assert!(conf.contains("127.0.0.1:6432"), "{conf}");
+
+    let (status, _) = api_json(
+        api,
+        Method::DELETE,
+        &format!("/api/streams/{id}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).unwrap();
+    assert!(!conf.contains("listen 15432;"), "{conf}");
+}
+
+#[tokio::test]
+async fn un_upstream_https_con_inspeccion_negocia_tls() {
+    let count = Arc::new(AtomicUsize::new(0));
+    // Un puerto en claro: si el core hablase HTTP a pelo, la petición pasaría.
+    let upstream = upstream_h1(count.clone()).await;
+    let (addr, _api, _app, _dir) =
+        start_core(vec![host("app", &format!("https://{upstream}"), false)]).await;
+
+    let (status, body) = data_request(addr, Method::GET, "/ok", "203.0.113.60").await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_GATEWAY,
+        "el handshake TLS contra un puerto en claro tiene que fallar"
+    );
+    // El upstream acepta el TCP (eso es el intento de handshake), pero no sirve HTTP.
+    assert_ne!(
+        body, "ok",
+        "el core no puede hablar en claro con un upstream https"
+    );
 }

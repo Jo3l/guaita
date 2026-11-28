@@ -24,7 +24,7 @@ usage() {
   cat <<EOF
 ${BOLD}guaita — entorno de desarrollo${NC}
 
-  ./dev.sh              levanta nginx + core y el panel en :${PANEL_PORT}
+  ./dev.sh              levanta nginx + core y el panel en :${ADMIN_PORT}
   ./dev.sh down         para y elimina el contenedor (conserva data/)
   ./dev.sh stop         para el contenedor sin eliminarlo
   ./dev.sh logs [svc]   sigue los logs del contenedor
@@ -33,7 +33,7 @@ ${BOLD}guaita — entorno de desarrollo${NC}
   ./dev.sh status       estado del contenedor y salud del core
   ./dev.sh reset        borra contenedor, volúmenes de cargo y data/dev
 
-Puertos: ${ADMIN_PORT} panel por nginx · ${HOSTS_PORT} vhosts gestionados · ${API_PORT} API · ${PANEL_PORT} HMR
+Puertos: ${ADMIN_PORT} panel por nginx (entrada) · ${HOSTS_PORT} vhosts gestionados · ${API_PORT} API · ${PANEL_PORT} HMR interno
 EOF
 }
 
@@ -144,9 +144,10 @@ start() {
   echo
   cmd_net
   echo
-  say "panel con HMR en :${PANEL_PORT}  (Ctrl-C para parar todo)"
+  say "panel en http://127.0.0.1:${ADMIN_PORT}/admin/  (HMR en :${PANEL_PORT}, solo local · Ctrl-C para parar todo)"
   echo
-  ( cd "$ROOT/panel" && exec env NUXT_TELEMETRY_DISABLED=1 npm run dev -- --host 0.0.0.0 --port "$PANEL_PORT" ) &
+  # El punto de entrada es nginx (:8090); el servidor de HMR solo escucha en local.
+  ( cd "$ROOT/panel" && exec env NUXT_TELEMETRY_DISABLED=1 npm run dev -- --host 127.0.0.1 --port "$PANEL_PORT" ) &
   PANEL_PID=$!
   wait "$PANEL_PID"
 }

@@ -6,7 +6,6 @@ import { APP_VERSION } from "~/utils/constants";
 
 const route = useRoute();
 const { state, logout } = useAuth();
-const { currentTheme, setTheme, themes } = useTheme();
 
 const collapsed = ref(false);
 const mobileOpen = ref(false);
@@ -19,7 +18,11 @@ const groups = [
       { to: "/", key: "nav.dashboard", icon: "mdi-view-dashboard-outline" },
       { to: "/networking", key: "nav.networking", icon: "mdi-lan" },
       { to: "/hosts", key: "nav.hosts", icon: "mdi-server-network" },
+      { to: "/access", key: "nav.access", icon: "mdi-shield-account-outline" },
       { to: "/flows", key: "nav.flows", icon: "mdi-swap-horizontal" },
+      { to: "/streams", key: "nav.streams", icon: "mdi-transit-connection-variant" },
+      { to: "/actions", key: "nav.actions", icon: "mdi-shield-bug-outline" },
+      { to: "/blocked", key: "nav.blocked", icon: "mdi-account-cancel-outline" },
     ],
   },
   {
@@ -59,11 +62,6 @@ function toggleSidebar() {
 
 function closeMobile() {
   mobileOpen.value = false;
-}
-
-function cycleTheme() {
-  const index = themes.indexOf(currentTheme.value);
-  setTheme(themes[(index + 1) % themes.length]);
 }
 
 async function signOut() {
@@ -158,9 +156,6 @@ watch(() => route.path, closeMobile);
             <span class="dot" />
             {{ coreUp === false ? $t("app.coreDown") : $t("app.coreOk") }}
           </span>
-          <button type="button" class="icon-btn" :title="$t('app.theme')" @click="cycleTheme">
-            <span class="mdi mdi-palette-outline" />
-          </button>
           <NuxtLink to="/settings" class="icon-btn" :title="$t('app.openSettings')">
             <span class="mdi mdi-cog-outline" />
           </NuxtLink>
@@ -212,6 +207,8 @@ watch(() => route.path, closeMobile);
   height: 36px;
   width: auto;
   border-radius: 7px;
+  filter: var(--logo-filter, none);
+  transition: filter 0.3s;
 }
 .brand-version {
   padding: 2px 6px;

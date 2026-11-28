@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
 import { useGeo } from "~/composables/useGeo";
+import type { ResponseMode } from "~/types/hosts";
 
 type FlowSummary = {
   id: number;
@@ -42,7 +43,9 @@ type FlowDetail = FlowSummary & {
 const { t, locale } = useI18n();
 const { resolve, flag } = useGeo();
 
-const hosts = ref<{ id: string; hostname: string }[]>([]);
+const hosts = ref<
+  { id: string; hostname: string; response?: ResponseMode; upstream?: string }[]
+>([]);
 const hostId = ref("");
 const selectedIp = ref("");
 const flows = ref<FlowSummary[]>([]);
@@ -59,8 +62,11 @@ const detailPanes = computed(() => [
   { name: "response", label: t("flows.responseBody") },
 ]);
 
+const proxyHosts = computed(() =>
+  hosts.value.filter((host) => (host.response ?? "proxy") === "proxy" && (host.upstream ?? "").trim()),
+);
 const hostOptions = computed(() =>
-  hosts.value.map((h) => ({ label: h.hostname, value: h.id })),
+  proxyHosts.value.map((h) => ({ label: h.hostname, value: h.id })),
 );
 
 function ipOf(flow: FlowSummary): string {
@@ -153,12 +159,14 @@ async function load() {
   loading.value = true;
   try {
     const [list, data] = await Promise.all([
-      api<{ hosts: { id: string; hostname: string }[] }>("/admin/api/hosts"),
+      api<{ hosts: { id: string; hostname: string; response?: ResponseMode; upstream?: string }[] }>(
+        "/admin/api/hosts",
+      ),
       api<{ flows: FlowSummary[] }>("/admin/api/flows?limit=300"),
     ]);
     hosts.value = list.hosts;
     flows.value = data.flows;
-    if (!hostId.value && hosts.value[0]) hostId.value = hosts.value[0].id;
+    if (!hostId.value && proxyHosts.value[0]) hostId.value = proxyHosts.value[0].id;
     if (!selectedIp.value) selectedIp.value = firstIpFor(hostId.value);
     error.value = null;
   } catch (err) {

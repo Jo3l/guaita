@@ -20,7 +20,6 @@ use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::header::{CONNECTION, HOST, HeaderValue, UPGRADE};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -30,12 +29,16 @@ use tokio::sync::mpsc;
 use crate::balance::{Balancer, Inflight};
 use crate::flows::FlowStore;
 use crate::hosts::Host;
+use crate::rules::{RewriteEvent, RewritePlan, RuleStore};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type ProxyBody = BoxBody<Bytes, BoxError>;
 /// Cuerpo de las peticiones salientes: se envuelve para copiar lo que pasa (Tee).
 pub type RequestBody = BoxBody<Bytes, BoxError>;
-type UpstreamClient = Client<HttpConnector, RequestBody>;
+type UpstreamClient = Client<
+    hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
+    RequestBody,
+>;
 
 /// Conexiones que se dejan abiertas por origen. Sin pool, cada petición pagaría un handshake TCP.
 const POOL_IDLE: Duration = Duration::from_secs(60);
@@ -71,15 +74,25 @@ impl Default for Pool {
 
 impl Pool {
     pub fn new() -> Self {
+        // Un upstream `https://` se habla con las raíces del sistema: el certificado se verifica
+        // contra el nombre del destino, igual que haría nginx con `proxy_ssl_verify on`.
+        // El mismo conector sirve para h2c (gRPC en claro) y para ALPN en https.
+        let connector = hyper_rustls::HttpsConnectorBuilder::new()
+            .with_native_roots()
+            .expect("raíces TLS del sistema")
+            .https_or_http()
+            .enable_http1()
+            .enable_http2()
+            .build();
         let h1 = Client::builder(TokioExecutor::new())
             .pool_idle_timeout(POOL_IDLE)
             .pool_max_idle_per_host(POOL_MAX_IDLE_PER_HOST)
-            .build_http::<RequestBody>();
+            .build::<_, RequestBody>(connector.clone());
         let h2 = Client::builder(TokioExecutor::new())
             .http2_only(true)
             .pool_idle_timeout(POOL_IDLE)
             .pool_max_idle_per_host(POOL_MAX_IDLE_PER_HOST)
-            .build_http::<RequestBody>();
+            .build::<_, RequestBody>(connector);
         Self { h1, h2 }
     }
 
@@ -134,7 +147,8 @@ fn should_forward(name: &str, upgrade: bool, grpc: bool) -> bool {
     if !is_hop_by_hop(name) {
         return true;
     }
-    if upgrade && (name.eq_ignore_ascii_case("connection") || name.eq_ignore_ascii_case("upgrade")) {
+    if upgrade && (name.eq_ignore_ascii_case("connection") || name.eq_ignore_ascii_case("upgrade"))
+    {
         return true;
     }
     grpc && name.eq_ignore_ascii_case("te")
@@ -230,6 +244,7 @@ where
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn forward(
     pool: &Pool,
     balancer: &std::sync::Arc<Balancer>,
@@ -237,6 +252,8 @@ pub async fn forward(
     req: Request<Incoming>,
     store: Arc<FlowStore>,
     client_ip: &str,
+    rewrite: Option<RewritePlan>,
+    rules: Option<Arc<RuleStore>>,
 ) -> Response<ProxyBody> {
     let method = req.method().clone();
     let path = req
@@ -259,18 +276,16 @@ pub async fn forward(
         let (index, guard) = balancer.pick(vhost, &targets, client_ip);
         let target = targets[index].url.clone();
         let uri = format!("{}{}", target.trim_end_matches('/'), path);
-        let flow_id = vhost
-            .inspect
-            .then(|| {
-                store.begin_with_client(
-                    &vhost.id,
-                    method.as_str(),
-                    &path,
-                    &target,
-                    request_headers,
-                    client_ip,
-                )
-            });
+        let flow_id = vhost.inspect.then(|| {
+            store.begin_with_client(
+                &vhost.id,
+                method.as_str(),
+                &path,
+                &target,
+                request_headers,
+                client_ip,
+            )
+        });
         let response =
             forward_upgrade(vhost, &target, req, store, client_ip, flow_id, &uri, guard).await;
         if response.status() == StatusCode::BAD_GATEWAY {
@@ -319,7 +334,9 @@ pub async fn forward(
     };
 
     match pool.pick(vhost).request(out).await {
-        Ok(upstream) => return relay(upstream, store, flow_id, false, Some(guard)),
+        Ok(upstream) => {
+            return relay(upstream, store, flow_id, false, Some(guard), rewrite, rules);
+        }
         Err(err) => {
             drop(guard);
             balancer.mark_down(&vhost.id, index);
@@ -327,10 +344,7 @@ pub async fn forward(
                 store.fail(id, err.to_string());
             }
             if !retryable {
-                return json_error(
-                    StatusCode::BAD_GATEWAY,
-                    &format!("upstream {uri}: {err}"),
-                );
+                return json_error(StatusCode::BAD_GATEWAY, &format!("upstream {uri}: {err}"));
             }
             tracing::debug!(error = %err, destino = %uri, "reintento en otro destino");
         }
@@ -368,7 +382,7 @@ pub async fn forward(
     };
 
     match pool.pick(vhost).request(out).await {
-        Ok(upstream) => relay(upstream, store, flow_id, false, Some(guard)),
+        Ok(upstream) => relay(upstream, store, flow_id, false, Some(guard), rewrite, rules),
         Err(err) => {
             drop(guard);
             balancer.mark_down(&vhost.id, index);
@@ -418,11 +432,26 @@ fn relay(
     flow_id: Option<u64>,
     preserve_upgrade: bool,
     guard: Option<Inflight>,
+    rewrite: Option<RewritePlan>,
+    rules: Option<Arc<RuleStore>>,
 ) -> Response<ProxyBody> {
     let status = upstream.status();
     let status_code = status.as_u16();
     let headers = upstream.headers().clone();
     let response_headers = capture_headers(&headers);
+
+    // Solo se reescribe lo que tiene sentido: texto, sin comprimir y dentro del tope. El
+    // resto sigue el camino de streaming de siempre.
+    let too_big = headers
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok())
+        .zip(rewrite.as_ref().map(RewritePlan::cap))
+        .is_some_and(|(len, cap)| len > cap);
+    let rewrite = rewrite.filter(|plan| {
+        !plan.rewrites.is_empty() && !preserve_upgrade && !too_big && can_rewrite(&headers)
+    });
+    let rewriting = rewrite.is_some();
 
     let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, BoxError>>(4);
     let task_store = store.clone();
@@ -432,6 +461,11 @@ fn relay(
         let _guard = guard;
         let mut body = upstream.into_body();
         let mut total: u64 = 0;
+        let cap = rewrite.as_ref().map(RewritePlan::cap).unwrap_or(0);
+        let mut buffered: Option<Vec<u8>> = rewrite
+            .as_ref()
+            .map(|_| Vec::with_capacity(cap.min(64 * 1024)));
+        let mut trailers: Vec<Frame<Bytes>> = Vec::new();
         while let Some(frame) = body.frame().await {
             match frame {
                 Ok(frame) => {
@@ -443,6 +477,36 @@ fn relay(
                         task_store.append_body(id, data);
                     }
                     total += len as u64;
+
+                    if let Some(buffer) = buffered.as_mut() {
+                        match frame.data_ref() {
+                            Some(data) if buffer.len() + data.len() <= cap => {
+                                buffer.extend_from_slice(data);
+                                continue;
+                            }
+                            Some(_) => {
+                                // Se pasa del tope: se entrega lo bufferizado y se sigue en
+                                // streaming para no cortar la respuesta.
+                                let out = std::mem::take(buffer);
+                                buffered = None;
+                                if !out.is_empty()
+                                    && tx.send(Ok(Frame::data(Bytes::from(out)))).await.is_err()
+                                {
+                                    return;
+                                }
+                                if tx.send(Ok(frame)).await.is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
+                            None => {
+                                // Trailers (gRPC): se reservan para después del cuerpo.
+                                trailers.push(frame);
+                                continue;
+                            }
+                        }
+                    }
+
                     if tx.send(Ok(frame)).await.is_err() {
                         break;
                     }
@@ -456,6 +520,22 @@ fn relay(
                 }
             }
         }
+
+        if let Some(buffer) = buffered {
+            let out = match rewrite.as_ref() {
+                Some(plan) => apply_rewrites(plan, rules.as_deref(), status_code, buffer),
+                None => buffer,
+            };
+            if tx.send(Ok(Frame::data(Bytes::from(out)))).await.is_err() {
+                return;
+            }
+            for trailer in trailers {
+                if tx.send(Ok(trailer)).await.is_err() {
+                    return;
+                }
+            }
+        }
+
         if let Some(id) = flow_id {
             task_store.finish(id, status_code, headers_for_task, total);
         }
@@ -467,11 +547,78 @@ fn relay(
         if !preserve_upgrade && is_hop_by_hop(name.as_str()) {
             continue;
         }
+        // Si se reescribe, el cuerpo puede cambiar de tamaño: hyper troceará la respuesta.
+        if rewriting && name == "content-length" {
+            continue;
+        }
         response = response.header(name, value);
     }
     response
         .body(BoxBody::new(stream))
         .unwrap_or_else(|_| json_error(StatusCode::BAD_GATEWAY, "respuesta no convertible"))
+}
+
+/// ¿Merece la pena bufferizar esta respuesta para reescribirla?
+fn can_rewrite(headers: &hyper::HeaderMap) -> bool {
+    let content_type = headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let textual = content_type.starts_with("text/")
+        || content_type.contains("application/xhtml+xml")
+        || content_type.contains("javascript");
+    let compressed = headers
+        .get("content-encoding")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| !value.eq_ignore_ascii_case("identity"))
+        .unwrap_or(false);
+    textual && !compressed && !content_type.contains("text/event-stream")
+}
+
+/// Aplica las reescrituras que casan con el status y el cuerpo. Cada regla cuenta un impacto.
+fn apply_rewrites(
+    plan: &RewritePlan,
+    rules: Option<&RuleStore>,
+    status: u16,
+    body: Vec<u8>,
+) -> Vec<u8> {
+    let mut current = body;
+    for rewrite in &plan.rewrites {
+        if !rewrite.statuses.is_empty() && !rewrite.statuses.contains(&status) {
+            continue;
+        }
+        if !rewrite.find.is_match(&current) {
+            continue;
+        }
+        if rewrite.dry_run {
+            if let Some(rules) = rules {
+                rules.note_rewrite(&RewriteEvent {
+                    rule_id: &rewrite.rule_id,
+                    host_id: &plan.host_id,
+                    ip: &plan.client_ip,
+                    method: &plan.method,
+                    path: &plan.path,
+                    status,
+                    simulated: true,
+                });
+            }
+            continue;
+        }
+        current = rewrite.apply(&current);
+        if let Some(rules) = rules {
+            rules.note_rewrite(&RewriteEvent {
+                rule_id: &rewrite.rule_id,
+                host_id: &plan.host_id,
+                ip: &plan.client_ip,
+                method: &plan.method,
+                path: &plan.path,
+                status,
+                simulated: false,
+            });
+        }
+    }
+    current
 }
 
 /// Upgrade (WebSocket y similares): conexión dedicada, handshake a mano y túnel de bytes.
@@ -559,7 +706,7 @@ async fn forward_upgrade(
 
     if upstream.status() != StatusCode::SWITCHING_PROTOCOLS {
         // El upstream rechazó el upgrade: se devuelve su respuesta tal cual.
-        return relay(upstream, store, flow_id, false, None);
+        return relay(upstream, store, flow_id, false, None, None, None);
     }
 
     let upstream_upgrade = hyper::upgrade::on(&mut upstream);

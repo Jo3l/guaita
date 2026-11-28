@@ -35,9 +35,14 @@ const themeOptions = computed(() =>
   themes.map((id) => ({ label: THEME_META[id].name, value: id })),
 );
 
-const themeDescription = computed(() =>
-  currentTheme.value === "sark" ? t("settings.themeSarkDesc") : t("settings.themeTronDesc"),
-);
+const themeDescription = computed(() => {
+  const keys: Record<string, string> = {
+    tron: "settings.themeTronDesc",
+    sark: "settings.themeSarkDesc",
+    florida: "settings.themeFloridaDesc",
+  };
+  return t(keys[currentTheme.value] ?? "settings.themeTronDesc");
+});
 
 const languageOptions = computed(() =>
   locales.map((l) => ({ label: l.name, value: l.code })),

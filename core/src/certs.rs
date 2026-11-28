@@ -128,8 +128,8 @@ impl CertStore {
         params
             .distinguished_name
             .push(rcgen::DnType::CommonName, host.hostname.clone());
-        let key_pair = rcgen::KeyPair::generate()
-            .map_err(|err| format!("certificado autofirmado: {err}"))?;
+        let key_pair =
+            rcgen::KeyPair::generate().map_err(|err| format!("certificado autofirmado: {err}"))?;
         let certified = params
             .self_signed(&key_pair)
             .map_err(|err| format!("certificado autofirmado: {err}"))?;
@@ -208,6 +208,12 @@ mod tests {
             acme: false,
             enabled: true,
             snippet: String::new(),
+            response: crate::hosts::ResponseMode::Proxy,
+            redirect_to: String::new(),
+            redirect_code: 302,
+            html: String::new(),
+            is_default: false,
+            ..Host::default()
         }
     }
 
@@ -232,7 +238,9 @@ mod tests {
     fn la_info_del_autofirmado_da_cn_san_y_caducidad() {
         let dir = tempfile::tempdir().unwrap();
         let store = CertStore::new(dir.path().to_path_buf());
-        store.ensure_self_signed(&host("app", "app.ejemplo.com")).unwrap();
+        store
+            .ensure_self_signed(&host("app", "app.ejemplo.com"))
+            .unwrap();
         let info = store.info("app").expect("info");
         assert_eq!(info.subject, "app.ejemplo.com");
         assert!(info.self_signed);
@@ -264,7 +272,9 @@ mod tests {
     fn borrar_el_host_borra_su_certificado() {
         let dir = tempfile::tempdir().unwrap();
         let store = CertStore::new(dir.path().to_path_buf());
-        store.ensure_self_signed(&host("app", "app.ejemplo.com")).unwrap();
+        store
+            .ensure_self_signed(&host("app", "app.ejemplo.com"))
+            .unwrap();
         store.remove("app");
         assert!(!store.has("app"));
         assert!(!dir.path().join("app").exists());
@@ -275,7 +285,11 @@ mod tests {
     fn ids_peligrosos_no_escriben_fuera() {
         let dir = tempfile::tempdir().unwrap();
         let store = CertStore::new(dir.path().to_path_buf());
-        assert!(store.ensure_self_signed(&host("../x", "x.ejemplo.com")).is_err());
+        assert!(
+            store
+                .ensure_self_signed(&host("../x", "x.ejemplo.com"))
+                .is_err()
+        );
         assert!(store.save("a/b", "x", "y").is_err());
     }
 }

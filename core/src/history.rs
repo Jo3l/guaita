@@ -177,6 +177,12 @@ mod tests {
             acme: false,
             enabled: true,
             snippet: snippet.to_string(),
+            response: crate::hosts::ResponseMode::Proxy,
+            redirect_to: String::new(),
+            redirect_code: 302,
+            html: String::new(),
+            is_default: false,
+            ..Host::default()
         }
     }
 
@@ -184,8 +190,24 @@ mod tests {
     fn guarda_versiones_correlativas() {
         let dir = tempfile::tempdir().unwrap();
         let history = History::new(dir.path().to_path_buf());
-        assert_eq!(history.record(&host("a", ""), None, "create").unwrap().version, 1);
-        assert_eq!(history.record(&host("a", "add_header X 1;"), Some("jo3l@ejemplo.com"), "save").unwrap().version, 2);
+        assert_eq!(
+            history
+                .record(&host("a", ""), None, "create")
+                .unwrap()
+                .version,
+            1
+        );
+        assert_eq!(
+            history
+                .record(
+                    &host("a", "add_header X 1;"),
+                    Some("jo3l@ejemplo.com"),
+                    "save"
+                )
+                .unwrap()
+                .version,
+            2
+        );
         let list = history.list("a");
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].version, 2);
@@ -223,7 +245,11 @@ mod tests {
     fn rechaza_ids_peligrosos() {
         let dir = tempfile::tempdir().unwrap();
         let history = History::new(dir.path().to_path_buf());
-        assert!(history.record(&host("../../etc", ""), None, "create").is_none());
+        assert!(
+            history
+                .record(&host("../../etc", ""), None, "create")
+                .is_none()
+        );
         assert!(history.get("../x", 1).is_none());
     }
 

@@ -25,10 +25,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         admin_port: env_or("GUAITA_ADMIN_PORT", "8090").parse().unwrap_or(8090),
         hosts_port: env_or("GUAITA_HOSTS_PORT", "8091").parse().unwrap_or(8091),
         panel_port: env_or("GUAITA_PANEL_PORT", "3000").parse().unwrap_or(3000),
+        // En producción el panel es estático (Nuxt genera): se sirve del disco, sin Node.
+        panel_dir: std::env::var("GUAITA_PANEL_DIR")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(PathBuf::from),
         hosts_path: PathBuf::from(env_or("GUAITA_HOSTS", "/data/hosts.json")),
         conf_path: PathBuf::from(env_or("GUAITA_NGINX_CONF", "/data/nginx/nginx.conf")),
         auth_path: PathBuf::from(env_or("GUAITA_AUTH", "/data/auth.json")),
         network_path: PathBuf::from(env_or("GUAITA_NETWORK", "/data/network.json")),
+        rules_path: PathBuf::from(env_or("GUAITA_RULES", "/data/rules.json")),
+        bans_path: PathBuf::from(env_or("GUAITA_BANS", "/data/bans.json")),
         history_dir: PathBuf::from(env_or("GUAITA_HISTORY", "/data/history")),
         certs_dir: PathBuf::from(env_or("GUAITA_CERTS", "/data/certs")),
         acme_dir: PathBuf::from(env_or("GUAITA_ACME_DIR", "/data/acme")),
@@ -37,9 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok()
             .filter(|value| !value.trim().is_empty())
             .map(PathBuf::from),
-        https_port: env_or("GUAITA_HTTPS_PORT", "8443")
-            .parse()
-            .unwrap_or(8443),
+        https_port: env_or("GUAITA_HTTPS_PORT", "8443").parse().unwrap_or(8443),
         public_url: std::env::var("GUAITA_PUBLIC_URL").ok(),
         capture: env_or("GUAITA_CAPTURE_BYTES", "4096")
             .parse()

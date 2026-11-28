@@ -462,6 +462,26 @@ Dos familias en el mismo fichero y la misma UI, porque en la práctica son la mi
 - Un ban manual cancela el automático para esa IP hasta que expire o se borre.
 - Límite duro de IPs en seguimiento (LRU, 100k por defecto ≈ 12 MB).
 
+### 11.5 Reglas de serie
+
+El motor arranca con seis reglas de ejemplo cargadas (`/data/rules.json`), que son a la vez la
+respuesta a «¿qué se puede hacer con esto?» y el sustituto del checkbox *block common exploits*
+de Nginx Proxy Manager:
+
+| Regla | Cuándo | Acción |
+|---|---|---|
+| `exploits-paths` | `.git`, `.env`, `.htaccess`, backups, phpMyAdmin | `404` |
+| `exploits-sqli` | `union select`, `concat(` en la query | `403` |
+| `exploits-injection` | XSS en query, `GLOBALS`, `proc/self/environ`, `base64_decode(` | `403` |
+| `exploits-traversal` | `../` en la ruta y SSRF en parámetros | `403` |
+| `login-bruteforce` | 3 fallos 401/403/429 en 30 min por IP | ban 1 h → 6 h → 24 h → 7 d |
+| `scanner-agents` | User-Agent de nikto, nuclei, sqlmap, gobuster, nmap… | ban 24 h, **en simulación** |
+
+Las de serie se pueden editar y desactivar, pero no borrar: son documentación viva del motor.
+`scanner-agents` viene en `dry_run` a propósito — primero cuenta y muestra qué habría bloqueado,
+y solo después se activa. El panel tiene un simulador que prueba cualquier regla contra los
+flujos recientes sin tocar contadores ni bans.
+
 ---
 
 ## 12. Aplicación de bloqueos
@@ -477,6 +497,12 @@ Dos familias en el mismo fichero y la misma UI, porque en la práctica son la mi
 El bloqueo en nginx corta antes de llegar al core (más barato) y sobrevive a un reinicio del
 core. El de RouterOS corta en el firewall del router, a velocidad de línea. Los tres se pueden
 usar a la vez.
+
+Implementado en v1: core y nginx. El core responde `403` al instante; un bucle cada 5 s vuelca
+los bans activos a `/data/nginx/bans.map`, valida con `nginx -t` y recarga (tope de 8
+recargas por minuto, sin recarga si el mapa no cambió). El bloqueo del borde no se aplica al
+`server{}` del panel: un ban no puede dejar sin administración al operador. RouterOS y
+nftables quedan para F6.
 
 ---
 

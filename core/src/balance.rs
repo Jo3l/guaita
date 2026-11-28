@@ -139,8 +139,12 @@ impl Balancer {
             let state = hosts.entry(host_id.to_string()).or_default();
             // Crecer sin reiniciar los contadores: `fit` solo se usa al elegir destino.
             state.current.resize(state.current.len().max(index + 1), 0);
-            state.inflight.resize(state.inflight.len().max(index + 1), 0);
-            state.down_until.resize(state.down_until.len().max(index + 1), None);
+            state
+                .inflight
+                .resize(state.inflight.len().max(index + 1), 0);
+            state
+                .down_until
+                .resize(state.down_until.len().max(index + 1), None);
             if let Some(slot) = state.down_until.get_mut(index) {
                 *slot = Some(Instant::now() + DOWN_FOR);
             }
@@ -178,6 +182,12 @@ mod tests {
             acme: false,
             enabled: true,
             snippet: String::new(),
+            response: crate::hosts::ResponseMode::Proxy,
+            redirect_to: String::new(),
+            redirect_code: 302,
+            html: String::new(),
+            is_default: false,
+            ..Host::default()
         }
     }
 

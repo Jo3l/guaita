@@ -23,6 +23,8 @@ export function useNetwork() {
     const body = {
       disabled: patch.disabled ?? current?.disabled ?? [],
       tailscale: patch.tailscale ?? current?.tailscale ?? [],
+      hosts_port: patch.hosts_port ?? current?.hosts_port ?? 0,
+      https_port: patch.https_port ?? current?.https_port ?? 0,
     };
     const res = await apiFetch("/admin/api/system/network", {
       method: "PUT",

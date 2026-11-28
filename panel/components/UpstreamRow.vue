@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <template>
   <div class="target-row">
-    <SInput :model-value="fila.url" placeholder="http://10.0.0.5:3000" @update:model-value="patch({ url: String($event) })" />
-    <SInputNumber :model-value="fila.weight" :min="1" :max="100" @update:model-value="patch({ weight: Number($event) || 1 })" />
-    <SCheckbox :model-value="fila.backup" :label="$t('hosts.backup')" @update:model-value="patch({ backup: Boolean($event) })" />
+    <SInput :model-value="fila.url" placeholder="http://10.0.0.5:3000" :title="$t('hosts.upstreamUrlHelp')" @update:model-value="patch({ url: String($event) })" />
+    <SInput type="number" :model-value="fila.weight" :title="$t('hosts.upstreamWeightHelp')" @update:model-value="patch({ weight: Math.min(100, Math.max(1, Number($event) || 1)) })" />
+    <SCheckbox :model-value="fila.backup" :label="$t('hosts.backup')" :title="$t('hosts.upstreamBackupHelp')" @update:model-value="patch({ backup: Boolean($event) })" />
     <button class="target-del mdi mdi-trash-can-outline" type="button" :title="$t('hosts.removeServer')" :disabled="disabled" @click="emit('remove')"></button>
   </div>
 </template>

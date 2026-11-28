@@ -9,6 +9,21 @@ const error = ref<string | null>(null);
 const saving = ref(false);
 const ipInput = ref("");
 
+const portsSaving = ref(false);
+const portsSaved = ref(false);
+const portsError = ref<string | null>(null);
+const portForm = ref({ http: 80, https: 443 });
+
+watch(
+  () => state.value,
+  (snapshot) => {
+    if (!snapshot) return;
+    portForm.value.http = snapshot.hosts_port;
+    portForm.value.https = snapshot.https_port;
+  },
+  { immediate: true },
+);
+
 const interfaces = computed(() => state.value?.interfaces ?? []);
 const enabledCount = computed(() => interfaces.value.filter((i) => !i.disabled).length);
 
@@ -84,7 +99,39 @@ function addressLabel(addr: NetworkAddress) {
   return `${addr.address}/${addr.prefix}`;
 }
 
-onMounted(load);
+async function savePorts() {
+  const http = Number(portForm.value.http);
+  const https = Number(portForm.value.https);
+  portsError.value = null;
+  portsSaved.value = false;
+  if (
+    !Number.isInteger(http) ||
+    !Number.isInteger(https) ||
+    http < 1 ||
+    http > 65535 ||
+    https < 1 ||
+    https > 65535 ||
+    http === https
+  ) {
+    portsError.value = t("networking.portsInvalid");
+    return;
+  }
+  portsSaving.value = true;
+  try {
+    await save({ hosts_port: http, https_port: https });
+    portsSaved.value = true;
+  } catch (err) {
+    portsError.value = t("networking.saveError", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    portsSaving.value = false;
+  }
+}
+
+onMounted(() => {
+  void load();
+});
 </script>
 
 <template>
@@ -167,6 +214,36 @@ onMounted(load);
       </STable>
     </AppPanel>
 
+    <AppPanel :title="$t('networking.portsTitle')" :subtitle="$t('networking.portsSub')">
+      <div class="ports">
+        <div class="port">
+          <span class="muted small">{{ $t("networking.portHttp") }}</span>
+          <SInputNumber v-model="portForm.http" :min="1" :max="65535" />
+        </div>
+        <div class="port">
+          <span class="muted small">{{ $t("networking.portHttps") }}</span>
+          <SInputNumber v-model="portForm.https" :min="1" :max="65535" />
+        </div>
+        <div class="port">
+          <span class="muted small">{{ $t("networking.portAdmin") }}</span>
+          <span class="mono port-value">{{ state?.admin_port ?? "—" }}</span>
+        </div>
+      </div>
+      <div class="ports-actions">
+        <SButton
+          size="sm"
+          variant="primary"
+          :label="$t('networking.portsSave')"
+          :loading="portsSaving"
+          @click="savePorts"
+        />
+        <span v-if="portsSaved" class="ok small">{{ $t("networking.portsSaved") }}</span>
+        <span v-if="portsError" class="err small">{{ portsError }}</span>
+      </div>
+      <p class="muted small">{{ $t("networking.portsHelp") }}</p>
+      <p class="muted small">{{ $t("networking.portsDocker") }}</p>
+    </AppPanel>
+
     <AppPanel :title="$t('networking.tailscaleTitle')" :subtitle="$t('networking.tailscaleSub')">
       <div class="ts-head">
         <STag :variant="state?.has_tailscale ? 'success' : 'default'">
@@ -246,4 +323,16 @@ onMounted(load);
 }
 .ts-remove:hover { background: var(--s-bg-hover); color: var(--s-danger); }
 .ts-add { display: flex; align-items: center; gap: 8px; max-width: 360px; margin-bottom: 10px; }
+.ports { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.ports-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.err { color: var(--s-danger); }
+.port {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--s-border);
+  border-radius: 10px;
+  background: var(--s-bg-surface-alt);
+}
+.port-value { font-size: 18px; font-weight: 600; }
 </style>
