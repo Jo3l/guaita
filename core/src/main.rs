@@ -19,9 +19,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .compact()
         .init();
 
+    // Todo el estado cuelga de una raíz: mover `GUAITA_DATA_DIR` mueve hosts, certs, logs y
+    // temporales a la vez. Cada ruta suelta sigue teniendo su propia variable si hace falta.
+    let data = PathBuf::from(env_or("GUAITA_DATA_DIR", "/data"));
+    let under = |name: &str| data.join(name);
+
     let config = Config {
         api_addr: env_or("GUAITA_API_ADDR", "127.0.0.1:3080"),
-        sock_path: PathBuf::from(env_or("GUAITA_SOCK", "/data/guaita.sock")),
+        sock_path: std::env::var("GUAITA_SOCK")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| under("guaita.sock")),
+        data_dir: data.clone(),
         admin_port: env_or("GUAITA_ADMIN_PORT", "8090").parse().unwrap_or(8090),
         hosts_port: env_or("GUAITA_HOSTS_PORT", "8091").parse().unwrap_or(8091),
         panel_port: env_or("GUAITA_PANEL_PORT", "3000").parse().unwrap_or(3000),
@@ -30,15 +38,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok()
             .filter(|value| !value.trim().is_empty())
             .map(PathBuf::from),
-        hosts_path: PathBuf::from(env_or("GUAITA_HOSTS", "/data/hosts.json")),
-        conf_path: PathBuf::from(env_or("GUAITA_NGINX_CONF", "/data/nginx/nginx.conf")),
-        auth_path: PathBuf::from(env_or("GUAITA_AUTH", "/data/auth.json")),
-        network_path: PathBuf::from(env_or("GUAITA_NETWORK", "/data/network.json")),
-        rules_path: PathBuf::from(env_or("GUAITA_RULES", "/data/rules.json")),
-        bans_path: PathBuf::from(env_or("GUAITA_BANS", "/data/bans.json")),
-        history_dir: PathBuf::from(env_or("GUAITA_HISTORY", "/data/history")),
-        certs_dir: PathBuf::from(env_or("GUAITA_CERTS", "/data/certs")),
-        acme_dir: PathBuf::from(env_or("GUAITA_ACME_DIR", "/data/acme")),
+        hosts_path: std::env::var("GUAITA_HOSTS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| under("hosts.json")),
+        conf_path: std::env::var("GUAITA_NGINX_CONF")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| under("nginx/nginx.conf")),
+        auth_path: std::env::var("GUAITA_AUTH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| under("auth.json")),
+        network_path: std::env::var("GUAITA_NETWORK")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| under("network.json")),
+        rules_path: std::env::var("GUAITA_RULES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| under("rules.json")),
+        bans_path: std::env::var("GUAITA_BANS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| under("bans.json")),
+        history_dir: std::env::var("GUAITA_HISTORY")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| under("history")),
+        certs_dir: std::env::var("GUAITA_CERTS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| under("certs")),
+        acme_dir: std::env::var("GUAITA_ACME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| under("acme")),
         acme_directory: env_or("GUAITA_ACME_DIRECTORY", guaita::acme::LETSENCRYPT),
         acme_ca: std::env::var("GUAITA_ACME_CA")
             .ok()

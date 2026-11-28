@@ -53,6 +53,9 @@ pub struct NginxConfig {
     pub panel_port: u16,
     /// Panel estático ya generado. `None` = proxy al servidor de desarrollo de Nuxt.
     panel_dir: Option<PathBuf>,
+    /// Raíz de los datos: de aquí cuelgan `logs/` y `nginx/tmp/`. Sin esto, el render no puede
+    /// apuntar a otro sitio (`GUAITA_DATA_DIR`) ni validarse fuera de una instalación real.
+    data_dir: PathBuf,
     /// Puertos públicos mutables en caliente desde Networking.
     hosts_port: AtomicU16,
     https_port: AtomicU16,
@@ -83,6 +86,7 @@ impl NginxConfig {
         api_port: u16,
         panel_port: u16,
         panel_dir: Option<PathBuf>,
+        data_dir: PathBuf,
         hosts_port: u16,
         https_port: u16,
         certs_dir: PathBuf,
@@ -94,6 +98,7 @@ impl NginxConfig {
             api_port,
             panel_port,
             panel_dir,
+            data_dir,
             hosts_port: AtomicU16::new(hosts_port),
             https_port: AtomicU16::new(https_port),
             certs_dir,
@@ -168,6 +173,16 @@ impl NginxConfig {
     }
 
     /// Carpeta de los `htpasswd` que nginx lee para `auth_basic`.
+    /// `logs/` de la raíz de datos: ahí van los access_log y el error_log.
+    pub fn log_dir(&self) -> PathBuf {
+        self.data_dir.join("logs")
+    }
+
+    /// `nginx/tmp/`: los temp_path de nginx. Tienen que existir antes de `nginx -t`.
+    fn tmp_dir(&self) -> PathBuf {
+        self.data_dir.join("nginx").join("tmp")
+    }
+
     pub fn access_dir(&self) -> PathBuf {
         self.conf_path
             .parent()
@@ -199,7 +214,10 @@ impl NginxConfig {
 
         line!("# generado por guaita — no editar a mano");
         line!("worker_processes 1;");
-        line!("error_log /data/logs/nginx-error.log warn;");
+        line!(
+            "error_log {} warn;",
+            self.log_dir().join("nginx-error.log").display()
+        );
         line!("pid {pid};");
         line!("");
         line!("events {{ worker_connections 1024; }}");
@@ -207,7 +225,10 @@ impl NginxConfig {
         line!("http {{");
         line!("    include /etc/nginx/mime.types;");
         line!("    default_type application/octet-stream;");
-        line!("    access_log /data/logs/nginx-access.log;");
+        line!(
+            "    access_log {};",
+            self.log_dir().join("nginx-access.log").display()
+        );
         line!("    server_tokens off;");
         if grpc_any {
             line!("    http2 on;");
@@ -226,11 +247,13 @@ impl NginxConfig {
             line!("    resolver_timeout 5s;");
         }
         line!("    sendfile on;");
-        line!("    client_body_temp_path /data/nginx/tmp/client_body;");
-        line!("    proxy_temp_path /data/nginx/tmp/proxy;");
-        line!("    fastcgi_temp_path /data/nginx/tmp/fastcgi;");
-        line!("    uwsgi_temp_path /data/nginx/tmp/uwsgi;");
-        line!("    scgi_temp_path /data/nginx/tmp/scgi;");
+        for name in ["client_body", "proxy", "fastcgi", "uwsgi", "scgi"] {
+            line!(
+                "    {}_temp_path {};",
+                name,
+                self.tmp_dir().join(name).display()
+            );
+        }
         line!("");
         line!("    map $http_upgrade $connection_upgrade {{");
         line!("        default upgrade;");
@@ -620,7 +643,10 @@ impl NginxConfig {
             line!(
                 "    log_format guaita_stream '$remote_addr [$time_local] $protocol $status $bytes_sent/$bytes_received $session_time';"
             );
-            line!("    access_log /data/logs/stream-access.log guaita_stream;");
+            line!(
+                "    access_log {} guaita_stream;",
+                self.log_dir().join("stream-access.log").display()
+            );
             for item in &live {
                 if item.targets.len() > 1 {
                     line!("    upstream guaita_stream_{} {{", item.id);
@@ -699,7 +725,10 @@ impl NginxConfig {
             for sub in ["client_body", "proxy", "fastcgi", "uwsgi", "scgi"] {
                 std::fs::create_dir_all(dir.join("tmp").join(sub)).ok();
             }
-            std::fs::create_dir_all("/data/logs").ok();
+            std::fs::create_dir_all(self.log_dir()).ok();
+            for name in ["client_body", "proxy", "fastcgi", "uwsgi", "scgi"] {
+                std::fs::create_dir_all(self.tmp_dir().join(name)).ok();
+            }
         }
 
         let tmp = self.conf_path.with_extension("conf.tmp");
@@ -1011,6 +1040,7 @@ mod tests {
             3080,
             3000,
             None,
+            PathBuf::from("/tmp/guaita-test"),
             8091,
             8443,
             PathBuf::from("/tmp/guaita-test/certs"),
@@ -1199,6 +1229,9 @@ mod tests {
             .render_with(&[host("web", "web.local", "")], None, &streams)
             .0;
         assert!(text.contains("\nstream {"), "{text}");
+        // Ni una ruta fija fuera de la raíz de datos: el render tiene que validar en cualquier
+        // máquina, no solo donde existe /data (fue el fallo del primer CI).
+        assert!(!text.contains("/data/"), "ruta fija en el render:\n{text}");
         assert!(text.contains("upstream guaita_stream_pg {"), "{text}");
         assert!(text.contains("least_conn;"), "{text}");
         assert!(text.contains("proxy_pass guaita_stream_pg;"), "{text}");
@@ -1221,6 +1254,7 @@ mod tests {
             3080,
             3000,
             Some(PathBuf::from("/usr/share/guaita/panel")),
+            PathBuf::from("/tmp/guaita-test"),
             8091,
             8443,
             PathBuf::from("/tmp/guaita-test/certs"),
@@ -1268,6 +1302,7 @@ mod tests {
             3080,
             3000,
             None,
+            dir.path().to_path_buf(),
             8091,
             8443,
             dir.path().join("certs"),

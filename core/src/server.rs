@@ -49,6 +49,8 @@ pub struct Config {
     pub panel_port: u16,
     /// Panel estático ya generado (`nuxt generate`). Si viene, nginx lo sirve del disco.
     pub panel_dir: Option<PathBuf>,
+    /// Raíz del estado (`/data`): logs y temporales de nginx salen de aquí.
+    pub data_dir: PathBuf,
     pub hosts_path: PathBuf,
     pub conf_path: PathBuf,
     pub auth_path: PathBuf,
@@ -139,6 +141,7 @@ impl App {
             config.api_port(),
             config.panel_port,
             config.panel_dir.clone(),
+            config.data_dir.clone(),
             hosts_port,
             https_port,
             config.certs_dir.clone(),

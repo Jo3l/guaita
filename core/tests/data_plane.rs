@@ -67,6 +67,7 @@ async fn start_core(hosts: Vec<Host>) -> (SocketAddr, SocketAddr, Arc<App>, temp
         hosts_port: 18091,
         panel_port: 13000,
         panel_dir: None,
+        data_dir: dir.path().to_path_buf(),
         hosts_path,
         conf_path: dir.path().join("nginx.conf"),
         auth_path: dir.path().join("auth.json"),
