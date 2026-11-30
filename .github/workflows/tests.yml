@@ -12,6 +12,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Cargo.toml, Cargo.lock, package.json, package-lock.json and constants.ts
+      # must carry the same number: the image tag and the panel read it.
+      - name: Versions
+        run: ./scripts/release.sh check
+
       # The tests apply the render with a real `nginx -t` and use `http2 on;` (>= 1.25.1),
       # so Ubuntu's nginx will not do: the one from the official repo is installed.
       - name: nginx 1.29

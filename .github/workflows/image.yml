@@ -5,7 +5,6 @@ name: image
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
     paths:
       - "core/**"
@@ -27,6 +26,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The product version travels in the files, not in the git tag: one build per
+      # push produces `<version>`, `latest` and `sha-<commit>`. Tags are just markers.
+      - name: Product version
+        id: version
+        run: |
+          version="$(sed -n 's/^export const APP_VERSION = "\(.*\)";$/\1/p' panel/utils/constants.ts)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       # QEMU to build the core for arm64 and arm/v7 on an amd64 runner.
       - uses: docker/setup-qemu-action@v3
         with:
@@ -47,9 +55,8 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
+            type=raw,value=${{ steps.version.outputs.version }},enable={{is_default_branch}}
             type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
             type=sha,prefix=,format=short
             type=raw,value=latest,enable={{is_default_branch}}
 
