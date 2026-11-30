@@ -14,7 +14,85 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-use crate::hosts::{Host, ResponseMode};
+use crate::hosts::{Header, Host, ResponseMode, UpstreamOptions};
+
+/// System CA bundle inside the runtime image (Debian bookworm). nginx needs an explicit
+/// trust store to verify an `https://` upstream.
+const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
+
+/// Timeouts and TLS handling for one upstream, ready to indent into a location.
+fn upstream_option_lines(options: &UpstreamOptions, target: &str, indent: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if options.connect_timeout_ms > 0 {
+        out.push(format!(
+            "{indent}proxy_connect_timeout {}ms;",
+            options.connect_timeout_ms
+        ));
+    }
+    // WebSockets need a long read timeout; 0 means the 1 h default Guaita has always used.
+    let read = if options.read_timeout_ms > 0 {
+        options.read_timeout_ms
+    } else {
+        3_600_000
+    };
+    out.push(format!("{indent}proxy_read_timeout {read}ms;"));
+    if options.send_timeout_ms > 0 {
+        out.push(format!(
+            "{indent}proxy_send_timeout {}ms;",
+            options.send_timeout_ms
+        ));
+    }
+    if target.trim().starts_with("https://") {
+        out.push(format!("{indent}proxy_ssl_server_name on;"));
+        if options.verify_tls {
+            out.push(format!("{indent}proxy_ssl_verify on;"));
+            out.push(format!(
+                "{indent}proxy_ssl_trusted_certificate {CA_BUNDLE};"
+            ));
+        } else {
+            out.push(format!("{indent}proxy_ssl_verify off;"));
+        }
+        if !options.sni.is_empty() {
+            out.push(format!("{indent}proxy_ssl_name {};", options.sni));
+        }
+    }
+    out
+}
+
+/// `client_max_body_size` for a host or a location; 0 keeps nginx's own default.
+fn body_limit_lines(options: &UpstreamOptions, indent: &str) -> Vec<String> {
+    if options.max_body_kib == 0 {
+        Vec::new()
+    } else {
+        vec![format!(
+            "{indent}client_max_body_size {}k;",
+            options.max_body_kib
+        )]
+    }
+}
+
+/// Extra request headers (proxy_set_header / grpc_set_header). Values are quoted so spaces work.
+fn request_header_lines(headers: &[Header], directive: &str, indent: &str) -> Vec<String> {
+    headers
+        .iter()
+        .filter(|header| !header.response)
+        .map(|header| format!("{indent}{directive} {} \"{}\";", header.name, header.value))
+        .collect()
+}
+
+/// Extra response headers. `always` makes them apply to errors as well.
+fn response_header_lines(headers: &[Header], indent: &str) -> Vec<String> {
+    headers
+        .iter()
+        .filter(|header| header.response)
+        .map(|header| {
+            format!(
+                "{indent}add_header {} \"{}\" always;",
+                header.name, header.value
+            )
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct State {
@@ -225,9 +303,15 @@ impl NginxConfig {
         line!("http {{");
         line!("    include /etc/nginx/mime.types;");
         line!("    default_type application/octet-stream;");
+        line!("    log_format guaita '$host $status $body_bytes_sent';");
         line!(
             "    access_log {};",
             self.log_dir().join("nginx-access.log").display()
+        );
+        // Second log for the traffic history: one compact line per request, no bodies.
+        line!(
+            "    access_log {} guaita;",
+            self.log_dir().join("nginx-traffic.log").display()
         );
         line!("    server_tokens off;");
         if grpc_any {
@@ -426,6 +510,12 @@ impl NginxConfig {
                 line!("        listen {hosts_port};");
             }
             line!("        server_name {names_line};");
+            for extra in body_limit_lines(&host.upstream_options, "        ") {
+                line!("{extra}");
+            }
+            for extra in response_header_lines(&host.headers, "        ") {
+                line!("{extra}");
+            }
             if host.tls {
                 let cert = self.certs_dir.join(&host.id).join("fullchain.pem");
                 let key = self.certs_dir.join(&host.id).join("privkey.pem");
@@ -511,11 +601,14 @@ impl NginxConfig {
                     line!("        location ^~ {path} {{");
                 }
                 let target = location.upstream.trim();
-                if target.starts_with("unix:") {
-                    line!("            proxy_pass http://{target}:/;");
+                let pass = if target.starts_with("unix:") {
+                    format!("http://{target}:/")
+                } else if location.strip_prefix {
+                    format!("{}/", target.trim_end_matches('/'))
                 } else {
-                    line!("            proxy_pass {target};");
-                }
+                    target.to_string()
+                };
+                line!("            proxy_pass {pass};");
                 line!("            proxy_http_version 1.1;");
                 line!("            proxy_set_header Host              $host;");
                 line!("            proxy_set_header X-Real-IP         $remote_addr;");
@@ -524,6 +617,16 @@ impl NginxConfig {
                 line!("            proxy_set_header Upgrade           $http_upgrade;");
                 line!("            proxy_set_header Connection        $connection_upgrade;");
                 line!("            proxy_buffering off;");
+                for extra in body_limit_lines(&location.options, "            ") {
+                    line!("{extra}");
+                }
+                for extra in upstream_option_lines(&location.options, target, "            ") {
+                    line!("{extra}");
+                }
+                for extra in request_header_lines(&host.headers, "proxy_set_header", "            ")
+                {
+                    line!("{extra}");
+                }
                 line!("        }}");
                 line!("");
             }
@@ -552,8 +655,23 @@ impl NginxConfig {
                                 .unwrap_or_else(|| host.upstream.clone());
                             line!("            grpc_pass {target};");
                         }
-                        line!("            grpc_read_timeout 3600s;");
-                        line!("            grpc_send_timeout 3600s;");
+                        let read = if host.upstream_options.read_timeout_ms > 0 {
+                            format!("{}ms", host.upstream_options.read_timeout_ms)
+                        } else {
+                            "3600s".to_string()
+                        };
+                        let send = if host.upstream_options.send_timeout_ms > 0 {
+                            format!("{}ms", host.upstream_options.send_timeout_ms)
+                        } else {
+                            "3600s".to_string()
+                        };
+                        line!("            grpc_read_timeout {read};");
+                        line!("            grpc_send_timeout {send};");
+                        for extra in
+                            request_header_lines(&host.headers, "grpc_set_header", "            ")
+                        {
+                            line!("{extra}");
+                        }
                     } else if host.inspect {
                         line!("            proxy_pass http://unix:{socket}:/;");
                         line!("            proxy_http_version 1.1;");
@@ -572,6 +690,11 @@ impl NginxConfig {
                             "            proxy_set_header Connection        $connection_upgrade;"
                         );
                         line!("            proxy_buffering off;");
+                        for extra in
+                            request_header_lines(&host.headers, "proxy_set_header", "            ")
+                        {
+                            line!("{extra}");
+                        }
                     } else {
                         let pass = if host.balanced() {
                             format!("http://{}", host.pool_name())
@@ -590,6 +713,26 @@ impl NginxConfig {
                         line!(
                             "            proxy_set_header Connection        $connection_upgrade;"
                         );
+                        let target = host
+                            .targets()
+                            .first()
+                            .map(|target| target.url.clone())
+                            .unwrap_or_else(|| host.upstream.clone());
+                        for extra in
+                            upstream_option_lines(&host.upstream_options, &target, "            ")
+                        {
+                            line!("{extra}");
+                        }
+                        if host.upstream_options.retry_next && host.balanced() {
+                            line!(
+                                "            proxy_next_upstream error timeout http_502 http_503 http_504;"
+                            );
+                        }
+                        for extra in
+                            request_header_lines(&host.headers, "proxy_set_header", "            ")
+                        {
+                            line!("{extra}");
+                        }
                     }
                 }
                 ResponseMode::NotFound => line!("            return 404;"),
@@ -1048,6 +1191,105 @@ mod tests {
     }
 
     #[test]
+    fn el_log_de_trafico_va_en_formato_compacto() {
+        let text = config().render_config(&[host("web", "web.local", "")]);
+        assert!(
+            text.contains("log_format guaita '$host $status $body_bytes_sent';"),
+            "{text}"
+        );
+        assert!(text.contains("nginx-traffic.log guaita;"), "{text}");
+    }
+
+    #[test]
+    fn las_opciones_de_upstream_y_las_cabeceras_se_renderizan() {
+        let mut web = host("web", "web.local", "");
+        web.inspect = false;
+        web.upstream = "https://10.0.0.5:8443".to_string();
+        web.upstream_options = UpstreamOptions {
+            connect_timeout_ms: 2_500,
+            read_timeout_ms: 30_000,
+            send_timeout_ms: 10_000,
+            max_body_kib: 51_200,
+            verify_tls: false,
+            sni: "app.internal".to_string(),
+            retry_next: true,
+        };
+        web.headers = vec![
+            Header {
+                name: "X-Api-Key".into(),
+                value: "secret".into(),
+                response: false,
+            },
+            Header {
+                name: "X-Frame-Options".into(),
+                value: "DENY".into(),
+                response: true,
+            },
+        ];
+        let text = config().render_config(&[web]);
+        assert!(text.contains("client_max_body_size 51200k;"), "{text}");
+        assert!(text.contains("proxy_connect_timeout 2500ms;"), "{text}");
+        assert!(text.contains("proxy_read_timeout 30000ms;"), "{text}");
+        assert!(text.contains("proxy_send_timeout 10000ms;"), "{text}");
+        assert!(text.contains("proxy_ssl_server_name on;"), "{text}");
+        assert!(text.contains("proxy_ssl_verify off;"), "{text}");
+        assert!(text.contains("proxy_ssl_name app.internal;"), "{text}");
+        assert!(
+            text.contains("proxy_set_header X-Api-Key \"secret\";"),
+            "{text}"
+        );
+        assert!(
+            text.contains("add_header X-Frame-Options \"DENY\" always;"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn verificar_el_upstream_usa_el_bundle_del_sistema() {
+        let mut web = host("web", "web.local", "");
+        web.inspect = false;
+        web.upstream = "https://app.local:8443".to_string();
+        let text = config().render_config(&[web]);
+        assert!(text.contains("proxy_ssl_verify on;"), "{text}");
+        assert!(
+            text.contains("proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn quitar_el_prefijo_anade_la_barra_al_proxy_pass() {
+        let mut web = host("web", "web.local", "");
+        web.locations = vec![crate::hosts::Location {
+            path: "/api".into(),
+            upstream: "http://10.0.0.5:8080".into(),
+            strip_prefix: true,
+            options: Default::default(),
+        }];
+        let text = config().render_config(&[web]);
+        assert!(text.contains("proxy_pass http://10.0.0.5:8080/;"), "{text}");
+    }
+
+    #[test]
+    fn con_inspeccion_las_cabeceras_siguen_pero_los_timeouts_no() {
+        let mut web = host("web", "web.local", "");
+        web.inspect = true;
+        web.upstream_options.connect_timeout_ms = 1_000;
+        web.headers.push(Header {
+            name: "X-Api-Key".into(),
+            value: "secret".into(),
+            response: false,
+        });
+        let text = config().render_config(&[web]);
+        assert!(text.contains("proxy_pass http://unix:"), "{text}");
+        assert!(!text.contains("proxy_connect_timeout 1000ms;"), "{text}");
+        assert!(
+            text.contains("proxy_set_header X-Api-Key \"secret\";"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn el_render_bloquea_las_ips_baneadas_antes_del_upstream() {
         let text = config().render_config(&[host("web", "web.local", "")]);
         // The map lives in `http{}` and is included with an absolute path.
@@ -1168,10 +1410,14 @@ mod tests {
             crate::hosts::Location {
                 path: "/api".into(),
                 upstream: "http://10.0.0.5:8080".into(),
+                strip_prefix: false,
+                options: Default::default(),
             },
             crate::hosts::Location {
                 path: "= /salud".into(),
                 upstream: "unix:/run/salud.sock".into(),
+                strip_prefix: false,
+                options: Default::default(),
             },
         ];
         let text = config().render_config(&[web]);

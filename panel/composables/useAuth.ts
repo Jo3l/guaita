@@ -3,6 +3,7 @@ export type AuthStatus = {
   authenticated: boolean;
   totp_enabled: boolean;
   email: string | null;
+  role: "admin" | "viewer" | null;
 };
 
 export type TotpEnrollment = {
@@ -18,6 +19,7 @@ export function useAuth() {
     authenticated: false,
     totp_enabled: false,
     email: null,
+    role: null,
   }));
   const ready = useState<boolean>("guaita-auth-ready", () => false);
 
@@ -54,6 +56,7 @@ export function useAuth() {
       if (!res.ok) return errorText(data, res);
       state.value.authenticated = true;
       state.value.setup_required = false;
+      await refresh();
       return null;
     } catch (err) {
       return networkError(err);
@@ -75,6 +78,7 @@ export function useAuth() {
       if (!res.ok) return { error: errorText(data, res) };
       state.value.setup_required = false;
       state.value.totp_enabled = Boolean(data.totp);
+      await refresh();
       return { error: null, totp: data.totp };
     } catch (err) {
       return { error: networkError(err) };
@@ -116,6 +120,7 @@ export function useAuth() {
       await fetch("/admin/api/auth/logout", { method: "POST" });
     } finally {
       state.value.authenticated = false;
+      state.value.role = null;
     }
   }
 

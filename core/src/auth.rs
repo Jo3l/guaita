@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Panel authentication: a single user with email, argon2id password and optional TOTP.
+//! Panel accounts: email + argon2id password, optional TOTP and a role (`admin` or `viewer`).
 //!
-//! The first access creates the account (email + password). The email is only used to recover
-//! the password: a single-use link, valid for 30 minutes, sent over SMTP if configured or
-//! written to the log if not. The credentials live in `/data/auth.json` (0600) until SQLite
+//! The first access creates the administrator (email + password). The email is only used to
+//! recover the password: a single-use link, valid for 30 minutes, sent over SMTP if configured
+//! or written to the log if not. Credentials live in `/data/auth.json` (0600) until SQLite
 //! arrives; sessions and recovery links are in memory.
 
 use std::collections::{HashMap, VecDeque};
@@ -28,14 +28,17 @@ const ATTEMPT_WINDOW: Duration = Duration::from_secs(5 * 60);
 const MIN_PASSWORD: usize = 10;
 const MAX_PASSWORD: usize = 200;
 const MAX_EMAIL: usize = 200;
+const MAX_USERS: usize = 50;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub setup_required: bool,
     pub authenticated: bool,
     pub totp_enabled: bool,
-    /// Configured email (the panel shows it to confirm the account).
+    /// Email of the session user (the panel shows it to confirm the account).
     pub email: Option<String>,
+    /// `admin` or `viewer`; `None` without a valid session.
+    pub role: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,9 +49,21 @@ pub struct TotpEnrollment {
     pub url: String,
 }
 
+/// One account as the panel sees it: never the hash, never the TOTP secret.
+#[derive(Debug, Clone, Serialize)]
+pub struct UserView {
+    pub email: String,
+    pub role: String,
+    pub totp: bool,
+    pub disabled: bool,
+    pub created_ms: u64,
+    pub current: bool,
+}
+
 #[derive(Debug)]
 pub enum AuthError {
     Unauthorized(String),
+    Forbidden(String),
     RateLimited(u64),
     BadRequest(String),
     Internal(String),
@@ -58,11 +73,39 @@ impl AuthError {
     pub fn message(&self) -> String {
         match self {
             AuthError::Unauthorized(msg)
+            | AuthError::Forbidden(msg)
             | AuthError::BadRequest(msg)
             | AuthError::Internal(msg) => msg.clone(),
             AuthError::RateLimited(secs) => {
                 format!("too many attempts; try again in {secs} s")
             }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    #[default]
+    Admin,
+    Viewer,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Admin => "admin",
+            Role::Viewer => "viewer",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Role, AuthError> {
+        match value.trim().to_lowercase().as_str() {
+            "admin" => Ok(Role::Admin),
+            "viewer" => Ok(Role::Viewer),
+            _ => Err(AuthError::BadRequest(
+                "the role must be admin or viewer".into(),
+            )),
         }
     }
 }
@@ -74,7 +117,20 @@ struct UserRecord {
     password_hash: String,
     #[serde(default)]
     totp_secret: Option<String>,
+    #[serde(default)]
+    role: Role,
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
     created_ms: u64,
+}
+
+/// On-disk shape. Old installs have a bare `UserRecord`; [`Auth::load`] migrates it in memory
+/// and the next save writes the list.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct AuthFile {
+    #[serde(default)]
+    users: Vec<UserRecord>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,9 +139,15 @@ struct ResetToken {
     expires: Instant,
 }
 
+#[derive(Debug, Clone)]
+struct Session {
+    email: String,
+    expires: Instant,
+}
+
 struct State {
-    user: Option<UserRecord>,
-    sessions: HashMap<String, Instant>,
+    users: Vec<UserRecord>,
+    sessions: HashMap<String, Session>,
     attempts: HashMap<String, VecDeque<Instant>>,
     resets: HashMap<String, ResetToken>,
     recoveries: HashMap<String, VecDeque<Instant>>,
@@ -98,13 +160,25 @@ pub struct Auth {
 
 impl Auth {
     pub fn load(path: &Path) -> Self {
-        let user = std::fs::read_to_string(path)
+        let users = std::fs::read_to_string(path)
             .ok()
-            .and_then(|raw| serde_json::from_str::<UserRecord>(&raw).ok());
+            .and_then(|raw| {
+                let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+                if value.get("users").is_some() {
+                    serde_json::from_value::<AuthFile>(value)
+                        .ok()
+                        .map(|file| file.users)
+                } else {
+                    serde_json::from_value::<UserRecord>(value)
+                        .ok()
+                        .map(|record| vec![record])
+                }
+            })
+            .unwrap_or_default();
         Self {
             path: path.to_path_buf(),
             state: Mutex::new(State {
-                user,
+                users,
                 sessions: HashMap::new(),
                 attempts: HashMap::new(),
                 resets: HashMap::new(),
@@ -115,20 +189,28 @@ impl Auth {
 
     pub fn status(&self, token: Option<&str>) -> Status {
         let mut state = self.state.lock().unwrap();
-        let authenticated = token.is_some_and(|token| valid_session(&mut state, token));
+        let authenticated = token
+            .filter(|token| !token.is_empty())
+            .is_some_and(|token| valid_session(&mut state, token));
+        let user = if authenticated {
+            token
+                .and_then(|token| state.sessions.get(token))
+                .and_then(|session| state.users.iter().find(|user| user.email == session.email))
+                .cloned()
+        } else {
+            None
+        };
         Status {
-            setup_required: state.user.is_none(),
+            setup_required: state.users.is_empty(),
             authenticated,
-            totp_enabled: state
-                .user
-                .as_ref()
-                .is_some_and(|user| user.totp_secret.is_some()),
-            email: state.user.as_ref().map(|user| user.email.clone()),
+            totp_enabled: user.as_ref().is_some_and(|user| user.totp_secret.is_some()),
+            email: user.as_ref().map(|user| user.email.clone()),
+            role: user.as_ref().map(|user| user.role.as_str().to_string()),
         }
     }
 
-    /// First access: creates the account. Returns the session token and, if requested, the TOTP
-    /// enrollment (the secret is only shown here).
+    /// First access: creates the administrator. Returns the session token and, if requested,
+    /// the TOTP enrollment (the secret is only shown here).
     pub fn setup(
         &self,
         ip: &str,
@@ -140,7 +222,7 @@ impl Auth {
         let email = validate_email(email)?;
         validate_password(password)?;
 
-        if self.state.lock().unwrap().user.is_some() {
+        if !self.state.lock().unwrap().users.is_empty() {
             return Err(AuthError::BadRequest("the panel is already set up".into()));
         }
 
@@ -164,19 +246,27 @@ impl Auth {
             email,
             password_hash,
             totp_secret,
+            role: Role::Admin,
+            disabled: false,
             created_ms: now_ms(),
         };
-        self.save(&record)?;
 
         let session = random_token();
         {
             let mut state = self.state.lock().unwrap();
-            if state.user.is_some() {
+            if !state.users.is_empty() {
                 return Err(AuthError::BadRequest("the panel is already set up".into()));
             }
-            state.user = Some(record);
+            state.users.push(record.clone());
+            self.save(&state.users)?;
             state.attempts.remove(ip);
-            state.sessions.insert(session.clone(), Instant::now());
+            state.sessions.insert(
+                session.clone(),
+                Session {
+                    email: record.email.clone(),
+                    expires: Instant::now() + Duration::from_secs(SESSION_TTL_SECS),
+                },
+            );
         }
         Ok((session, enrollment))
     }
@@ -190,32 +280,39 @@ impl Auth {
     ) -> Result<String, AuthError> {
         self.check_attempts(ip)?;
 
-        let (record, totp_enabled) = {
+        let wanted = email.trim().to_lowercase();
+        let record = {
             let state = self.state.lock().unwrap();
-            let record = state
-                .user
-                .clone()
-                .ok_or_else(|| AuthError::Unauthorized("the panel is not set up".into()))?;
-            let totp_enabled = state.user.as_ref().is_some_and(|u| u.totp_secret.is_some());
-            (record, totp_enabled)
+            state
+                .users
+                .iter()
+                .find(|user| constant_time_eq(user.email.as_bytes(), wanted.as_bytes()))
+                .cloned()
         };
 
-        // The password is always checked: the response time does not reveal whether the email exists.
-        let password_ok = verify_password(password, &record.password_hash);
-        let email = email.trim().to_lowercase();
-        let email_ok = !email.is_empty()
-            && constant_time_eq(email.as_bytes(), record.email.to_lowercase().as_bytes());
+        // The password is always checked: the response time does not reveal whether the email
+        // exists. A disabled account verifies too and is then rejected like a bad password.
+        let stored = record
+            .as_ref()
+            .map(|record| record.password_hash.clone())
+            .unwrap_or_else(|| dummy_hash().to_string());
+        let password_ok = verify_password(password, &stored);
+        let email_ok = record.is_some() && !wanted.is_empty();
+        let totp_enabled = record
+            .as_ref()
+            .is_some_and(|user| user.totp_secret.is_some());
         let code_ok = if totp_enabled {
-            match (record.totp_secret.as_deref(), code) {
+            match (record.as_ref().and_then(|u| u.totp_secret.as_deref()), code) {
                 (Some(secret), Some(code)) => verify_totp(secret, code),
                 _ => false,
             }
         } else {
             true
         };
+        let enabled = record.as_ref().is_some_and(|user| !user.disabled);
 
-        if !password_ok || !email_ok || !code_ok {
-            let message = if !password_ok || !email_ok {
+        if !password_ok || !email_ok || !code_ok || !enabled {
+            let message = if !password_ok || !email_ok || !enabled {
                 "wrong email or password"
             } else {
                 "wrong verification code"
@@ -224,11 +321,18 @@ impl Auth {
             return Err(AuthError::Unauthorized(message.into()));
         }
 
+        let user = record.expect("checked above");
         let session = random_token();
         {
             let mut state = self.state.lock().unwrap();
             state.attempts.remove(ip);
-            state.sessions.insert(session.clone(), Instant::now());
+            state.sessions.insert(
+                session.clone(),
+                Session {
+                    email: user.email.clone(),
+                    expires: Instant::now() + Duration::from_secs(SESSION_TTL_SECS),
+                },
+            );
         }
         Ok(session)
     }
@@ -247,11 +351,144 @@ impl Auth {
         if !valid_session(&mut state, token) {
             return None;
         }
-        state.user.as_ref().map(|user| user.email.clone())
+        state
+            .sessions
+            .get(token)
+            .map(|session| session.email.clone())
+    }
+
+    /// `admin` or `viewer` for a live session.
+    pub fn session_role(&self, token: &str) -> Option<String> {
+        let mut state = self.state.lock().unwrap();
+        if !valid_session(&mut state, token) {
+            return None;
+        }
+        let email = state.sessions.get(token)?.email.clone();
+        state
+            .users
+            .iter()
+            .find(|user| user.email == email)
+            .map(|user| user.role.as_str().to_string())
     }
 
     pub fn logout(&self, token: &str) {
         self.state.lock().unwrap().sessions.remove(token);
+    }
+
+    /// Accounts for the Users page. `current` marks the session user.
+    pub fn users(&self, current: Option<&str>) -> Vec<UserView> {
+        let state = self.state.lock().unwrap();
+        let mut list: Vec<UserView> = state
+            .users
+            .iter()
+            .map(|user| UserView {
+                email: user.email.clone(),
+                role: user.role.as_str().to_string(),
+                totp: user.totp_secret.is_some(),
+                disabled: user.disabled,
+                created_ms: user.created_ms,
+                current: current.is_some_and(|email| email == user.email),
+            })
+            .collect();
+        list.sort_by(|a, b| a.email.cmp(&b.email));
+        list
+    }
+
+    /// Adds an account. The API has already checked that the caller is an admin.
+    pub fn add_user(&self, email: &str, password: &str, role: &str) -> Result<(), AuthError> {
+        let email = validate_email(email)?;
+        validate_password(password)?;
+        let role = Role::parse(role)?;
+        let hash = hash_password(password)?;
+        let mut state = self.state.lock().unwrap();
+        if state.users.len() >= MAX_USERS {
+            return Err(AuthError::BadRequest(format!(
+                "at most {MAX_USERS} accounts"
+            )));
+        }
+        if state.users.iter().any(|user| user.email == email) {
+            return Err(AuthError::BadRequest("that email already exists".into()));
+        }
+        state.users.push(UserRecord {
+            email,
+            password_hash: hash,
+            totp_secret: None,
+            role,
+            disabled: false,
+            created_ms: now_ms(),
+        });
+        self.save(&state.users)
+    }
+
+    /// Changes role, disabled flag and/or password. Never leaves the panel without an admin.
+    pub fn update_user(
+        &self,
+        email: &str,
+        role: Option<&str>,
+        disabled: Option<bool>,
+        password: Option<&str>,
+    ) -> Result<(), AuthError> {
+        let email = email.trim().to_lowercase();
+        let role = role.map(Role::parse).transpose()?;
+        if let Some(password) = password {
+            validate_password(password)?;
+        }
+        let mut state = self.state.lock().unwrap();
+        let index = state
+            .users
+            .iter()
+            .position(|user| user.email == email)
+            .ok_or_else(|| AuthError::BadRequest("there is no account with that email".into()))?;
+        let mut candidate = state.users[index].clone();
+        if let Some(role) = role {
+            candidate.role = role;
+        }
+        if let Some(disabled) = disabled {
+            candidate.disabled = disabled;
+        }
+        if let Some(password) = password {
+            candidate.password_hash = hash_password(password)?;
+        }
+        let mut next = state.users.clone();
+        next[index] = candidate.clone();
+        if !has_admin(&next) {
+            return Err(AuthError::BadRequest(
+                "at least one active administrator is required".into(),
+            ));
+        }
+        state.users = next;
+        self.save(&state.users)?;
+        if candidate.disabled || password.is_some() {
+            state.sessions.retain(|_, session| session.email != email);
+        }
+        Ok(())
+    }
+
+    /// Deletes an account. The caller cannot delete itself and the last admin cannot leave.
+    pub fn delete_user(&self, email: &str, actor: &str) -> Result<(), AuthError> {
+        let email = email.trim().to_lowercase();
+        if email == actor.trim().to_lowercase() {
+            return Err(AuthError::BadRequest(
+                "you cannot delete your own account".into(),
+            ));
+        }
+        let mut state = self.state.lock().unwrap();
+        let index = state
+            .users
+            .iter()
+            .position(|user| user.email == email)
+            .ok_or_else(|| AuthError::BadRequest("there is no account with that email".into()))?;
+        let mut next = state.users.clone();
+        next.remove(index);
+        if !has_admin(&next) {
+            return Err(AuthError::BadRequest(
+                "at least one active administrator is required".into(),
+            ));
+        }
+        state.users = next;
+        self.save(&state.users)?;
+        state.sessions.retain(|_, session| session.email != email);
+        Ok(())
     }
 
     /// Generates a recovery link if the email matches. Returns `None` when it does not match
@@ -259,20 +496,20 @@ impl Auth {
     pub fn request_reset(&self, ip: &str, email: &str) -> Result<Option<String>, AuthError> {
         self.check_recoveries(ip)?;
         let email = email.trim().to_lowercase();
-        let user_email = self
-            .state
-            .lock()
-            .unwrap()
-            .user
-            .as_ref()
-            .map(|user| user.email.clone());
+        let configured = {
+            let state = self.state.lock().unwrap();
+            state
+                .users
+                .iter()
+                .find(|user| {
+                    !user.disabled && constant_time_eq(user.email.as_bytes(), email.as_bytes())
+                })
+                .map(|user| user.email.clone())
+        };
 
-        let Some(configured) = user_email else {
+        let Some(configured) = configured else {
             return Ok(None);
         };
-        if configured.is_empty() || !constant_time_eq(configured.as_bytes(), email.as_bytes()) {
-            return Ok(None);
-        }
 
         let token = random_token();
         let mut state = self.state.lock().unwrap();
@@ -308,21 +545,12 @@ impl Auth {
             }
         };
 
-        let mut record = {
-            let state = self.state.lock().unwrap();
-            state
-                .user
-                .clone()
-                .ok_or_else(|| AuthError::BadRequest("the panel is not set up".into()))?
-        };
-        if record.email != email {
-            return Err(AuthError::Unauthorized("the link is invalid".into()));
-        }
-        record.password_hash = hash_password(password)?;
-        self.save(&record)?;
-
         let mut state = self.state.lock().unwrap();
-        state.user = Some(record);
+        let Some(index) = state.users.iter().position(|user| user.email == email) else {
+            return Err(AuthError::Unauthorized("the link is invalid".into()));
+        };
+        state.users[index].password_hash = hash_password(password)?;
+        self.save(&state.users)?;
         state.sessions.clear();
         state.attempts.remove("reset");
         Ok(())
@@ -375,9 +603,11 @@ impl Auth {
         attempts.push_back(now);
     }
 
-    fn save(&self, record: &UserRecord) -> Result<(), AuthError> {
-        let raw = serde_json::to_vec_pretty(record)
-            .map_err(|err| AuthError::Internal(format!("auth.json: {err}")))?;
+    fn save(&self, users: &[UserRecord]) -> Result<(), AuthError> {
+        let raw = serde_json::to_vec_pretty(&AuthFile {
+            users: users.to_vec(),
+        })
+        .map_err(|err| AuthError::Internal(format!("auth.json: {err}")))?;
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|err| AuthError::Internal(format!("auth.json: {err}")))?;
@@ -396,11 +626,15 @@ impl Auth {
     }
 }
 
+fn has_admin(users: &[UserRecord]) -> bool {
+    users
+        .iter()
+        .any(|user| user.role == Role::Admin && !user.disabled)
+}
+
 fn valid_session(state: &mut State, token: &str) -> bool {
     let now = Instant::now();
-    state
-        .sessions
-        .retain(|_, expires| *expires + Duration::from_secs(SESSION_TTL_SECS) > now);
+    state.sessions.retain(|_, session| session.expires > now);
     state.sessions.contains_key(token)
 }
 
@@ -445,6 +679,16 @@ fn hash_password(password: &str) -> Result<String, AuthError> {
         .hash_password(password.as_bytes())
         .map(|hash| hash.to_string())
         .map_err(|err| AuthError::Internal(format!("argon2: {err}")))
+}
+
+/// A valid hash to verify against when the email does not exist, so the login takes the same
+/// time whether the account is there or not.
+fn dummy_hash() -> &'static str {
+    static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DUMMY.get_or_init(|| {
+        hash_password("guaita-dummy-password")
+            .unwrap_or_else(|_| "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$Zm9v".to_string())
+    })
 }
 
 fn verify_password(password: &str, stored: &str) -> bool {
@@ -514,10 +758,11 @@ mod tests {
         let status = auth.status(None);
         assert!(status.setup_required && !status.authenticated);
         assert!(status.email.is_none());
+        assert!(status.role.is_none());
     }
 
     #[test]
-    fn el_primer_acceso_crea_la_cuenta() {
+    fn el_primer_acceso_crea_el_administrador() {
         let (auth, _dir) = temp_auth();
         let (session, totp) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         assert!(totp.is_none());
@@ -525,6 +770,7 @@ mod tests {
         let status = auth.status(Some(&session));
         assert!(!status.setup_required && status.authenticated);
         assert_eq!(status.email.as_deref(), Some(EMAIL));
+        assert_eq!(status.role.as_deref(), Some("admin"));
         // It can no longer be set up again.
         assert!(
             auth.setup("1.1.1.1", "otro@ejemplo.com", PASSWORD, false)
@@ -540,10 +786,10 @@ mod tests {
                 .is_err()
         );
         assert!(auth.setup("1.1.1.1", "a@b", PASSWORD, false).is_err());
-        let (_, _) = auth
+        let (session, _) = auth
             .setup("1.1.1.1", "  JO3L@Ejemplo.COM ", PASSWORD, false)
             .unwrap();
-        assert_eq!(auth.status(None).email.as_deref(), Some(EMAIL));
+        assert_eq!(auth.session_email(&session).as_deref(), Some(EMAIL));
     }
 
     #[test]
@@ -554,6 +800,7 @@ mod tests {
         assert!(!raw.contains(PASSWORD));
         assert!(raw.contains("$argon2id$"), "{raw}");
         assert!(raw.contains(EMAIL));
+        assert!(raw.contains("\"role\": \"admin\""), "{raw}");
     }
 
     #[test]
@@ -571,14 +818,11 @@ mod tests {
     fn el_correo_forma_parte_del_login() {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
-        // Someone else's email with the right password: no entry.
         assert!(
             auth.login("4.4.4.4", "otro@ejemplo.com", PASSWORD, None)
                 .is_err()
         );
-        // Nor without an email.
         assert!(auth.login("4.4.4.4", "", PASSWORD, None).is_err());
-        // The email is compared ignoring case and surrounding spaces.
         assert!(
             auth.login("4.4.4.4", "  JO3L@EJEMPLO.COM ", PASSWORD, None)
                 .is_ok()
@@ -600,6 +844,47 @@ mod tests {
             other => panic!("it should have rate limited, {other:?}"),
         }
         assert!(auth.login("3.3.3.3", EMAIL, PASSWORD, None).is_ok());
+    }
+
+    #[test]
+    fn un_visor_entra_pero_no_administra() {
+        let (auth, _dir) = temp_auth();
+        let (admin, _) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
+        auth.add_user("visor@ejemplo.com", "visor-largo-123", "viewer")
+            .unwrap();
+        let viewer = auth
+            .login("2.2.2.2", "visor@ejemplo.com", "visor-largo-123", None)
+            .unwrap();
+        assert_eq!(auth.session_role(&viewer).as_deref(), Some("viewer"));
+        assert_eq!(auth.session_role(&admin).as_deref(), Some("admin"));
+        assert_eq!(auth.users(None).len(), 2);
+    }
+
+    #[test]
+    fn el_ultimo_administrador_no_se_puede_quitar() {
+        let (auth, _dir) = temp_auth();
+        auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
+        assert!(auth.update_user(EMAIL, Some("viewer"), None, None).is_err());
+        assert!(auth.delete_user(EMAIL, "otro@ejemplo.com").is_err());
+    }
+
+    #[test]
+    fn desactivar_cierra_las_sesiones_del_usuario() {
+        let (auth, _dir) = temp_auth();
+        let (admin, _) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
+        auth.add_user("dos@ejemplo.com", "segunda-larga-123", "viewer")
+            .unwrap();
+        let session = auth
+            .login("2.2.2.2", "dos@ejemplo.com", "segunda-larga-123", None)
+            .unwrap();
+        auth.update_user("dos@ejemplo.com", None, Some(true), None)
+            .unwrap();
+        assert!(!auth.valid(&session));
+        assert!(auth.valid(&admin));
+        assert!(
+            auth.login("2.2.2.2", "dos@ejemplo.com", "segunda-larga-123", None)
+                .is_err()
+        );
     }
 
     #[test]
@@ -656,15 +941,15 @@ mod tests {
         assert!(auth.reset_password(&token, "otra-contraseña-456").is_ok());
         assert!(!auth.valid(&session), "sessions must drop");
         assert!(auth.login("1.1.1.1", EMAIL, PASSWORD, None).is_err());
-        assert!(auth.login("1.1.1.1", EMAIL, PASSWORD_NEW, None).is_ok());
-        // A link only works once.
+        assert!(
+            auth.login("1.1.1.1", EMAIL, "otra-contraseña-456", None)
+                .is_ok()
+        );
         assert!(
             auth.reset_password(&token, "tercera-contraseña-789")
                 .is_err()
         );
     }
-
-    const PASSWORD_NEW: &str = "otra-contraseña-456";
 
     #[test]
     fn el_enlace_caduca() {
@@ -691,9 +976,30 @@ mod tests {
             let mut state = auth.state.lock().unwrap();
             state.sessions.insert(
                 session.clone(),
-                Instant::now() - Duration::from_secs(SESSION_TTL_SECS + 1),
+                Session {
+                    email: EMAIL.to_string(),
+                    expires: Instant::now() - Duration::from_secs(SESSION_TTL_SECS + 1),
+                },
             );
         }
         assert!(!auth.valid(&session));
+    }
+
+    #[test]
+    fn migra_el_auth_json_de_un_solo_usuario() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let hash = hash_password(PASSWORD).unwrap();
+        std::fs::write(
+            &path,
+            format!("{{\"email\":\"{EMAIL}\",\"password_hash\":\"{hash}\",\"created_ms\":1}}"),
+        )
+        .unwrap();
+        let auth = Auth::load(&path);
+        assert!(!auth.status(None).setup_required);
+        let session = auth
+            .login("1.1.1.1", EMAIL, PASSWORD, None)
+            .expect("old record still logs in");
+        assert_eq!(auth.status(Some(&session)).role.as_deref(), Some("admin"));
     }
 }

@@ -7,7 +7,8 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::path::PathBuf;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -113,6 +114,10 @@ pub struct App {
     public_url: Option<String>,
     upstream: proxy::Pool,
     balancer: Arc<crate::balance::Balancer>,
+    /// Per-minute traffic folded from the nginx traffic log.
+    stats: Arc<crate::stats::TrafficStats>,
+    /// Global audit trail of panel actions.
+    audit: Arc<crate::audit::AuditLog>,
 }
 
 impl App {
@@ -174,6 +179,12 @@ impl App {
                 .map(|dir| dir.join("access.json"))
                 .unwrap_or_else(|| PathBuf::from("/data/access.json")),
         ));
+        let stats = Arc::new(crate::stats::TrafficStats::load(
+            &config.data_dir.join("stats.json"),
+        ));
+        let audit = Arc::new(crate::audit::AuditLog::load(
+            &config.data_dir.join("audit.jsonl"),
+        ));
         Arc::new(App {
             started: Instant::now(),
             admin_port: config.admin_port,
@@ -204,6 +215,8 @@ impl App {
             public_url: config.public_url.clone(),
             upstream: proxy::Pool::new(),
             balancer: crate::balance::Balancer::new(),
+            stats,
+            audit,
         })
     }
 
@@ -347,6 +360,16 @@ fn json_response(status: StatusCode, value: Value) -> Resp {
         .header("cache-control", "no-store")
         .body(Full::new(Bytes::from(body)).boxed())
         .expect("JSON response")
+}
+
+/// Plain text from the API (Prometheus metrics): same body type as the JSON arms.
+fn text_response(status: StatusCode, body: &str) -> Resp {
+    Response::builder()
+        .status(status)
+        .header("content-type", "text/plain; charset=utf-8")
+        .header("cache-control", "no-store")
+        .body(Full::new(Bytes::from(body.to_string())).boxed())
+        .expect("text response")
 }
 
 /// SSE with live flows and a ping every 15 s so nginx and the browser do not cut it.
@@ -504,6 +527,7 @@ fn auth_error(err: AuthError) -> Resp {
         AuthError::Unauthorized(msg) => {
             json_response(StatusCode::UNAUTHORIZED, json!({ "error": msg }))
         }
+        AuthError::Forbidden(msg) => json_response(StatusCode::FORBIDDEN, json!({ "error": msg })),
         AuthError::BadRequest(msg) => {
             json_response(StatusCode::BAD_REQUEST, json!({ "error": msg }))
         }
@@ -526,6 +550,7 @@ fn is_public(path: &str) -> bool {
     matches!(
         path,
         "/api/health"
+            | "/api/metrics"
             | "/api/auth/status"
             | "/api/auth/login"
             | "/api/auth/setup"
@@ -541,6 +566,8 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
     let query = req.uri().query().unwrap_or("").to_string();
     let session_token = cookie_value(req.headers(), auth::SESSION_COOKIE);
     let author = session_token.and_then(|token| app.auth.session_email(token));
+    // nginx appends the real peer to X-Forwarded-For; also used by the audit trail.
+    let client_ip = client_ip_from(req.headers());
 
     if path.starts_with("/api/")
         && !is_public(&path)
@@ -552,6 +579,27 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             StatusCode::UNAUTHORIZED,
             json!({ "error": "not authenticated", "login": true }),
         ));
+    }
+
+    // Roles: viewers can read everything except accounts; only admins mutate.
+    let role = session_token.and_then(|token| app.auth.session_role(token));
+    if path.starts_with("/api/") && !is_public(&path) {
+        if path.starts_with("/api/users") && role.as_deref() != Some("admin") {
+            return Ok(json_response(
+                StatusCode::FORBIDDEN,
+                json!({ "error": "only an administrator can manage accounts" }),
+            ));
+        }
+        let mutating = method == Method::POST
+            || method == Method::PUT
+            || method == Method::PATCH
+            || method == Method::DELETE;
+        if mutating && role.as_deref() != Some("admin") {
+            return Ok(json_response(
+                StatusCode::FORBIDDEN,
+                json!({ "error": "this account is read-only" }),
+            ));
+        }
     }
 
     let resp = match (&method, path.as_str()) {
@@ -568,6 +616,13 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     let with_totp = value["totp"].as_bool().unwrap_or(false);
                     match app.auth.setup(&ip, email, password, with_totp) {
                         Ok((session, enrollment)) => {
+                            app.audit.record(
+                                Some(email),
+                                "setup",
+                                email,
+                                "first administrator created",
+                                &ip,
+                            );
                             let mut payload = json!({ "ok": true });
                             if let Some(enrollment) = enrollment {
                                 payload["totp"] = json!(enrollment);
@@ -591,11 +646,24 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     let password = value["password"].as_str().unwrap_or_default();
                     let code = value["code"].as_str();
                     match app.auth.login(&ip, email, password, code) {
-                        Ok(session) => with_cookie(
-                            json_response(StatusCode::OK, json!({ "ok": true })),
-                            session_cookie(&session),
-                        ),
-                        Err(err) => auth_error(err),
+                        Ok(session) => {
+                            app.audit
+                                .record(Some(email), "login", email, "signed in", &ip);
+                            with_cookie(
+                                json_response(StatusCode::OK, json!({ "ok": true })),
+                                session_cookie(&session),
+                            )
+                        }
+                        Err(err) => {
+                            app.audit.record(
+                                Some(email),
+                                "login.failed",
+                                email,
+                                "bad credentials or code",
+                                &ip,
+                            );
+                            auth_error(err)
+                        }
                     }
                 }
                 Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
@@ -605,6 +673,13 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             if let Some(token) = cookie_value(req.headers(), auth::SESSION_COOKIE) {
                 app.auth.logout(token);
             }
+            app.audit.record(
+                author.as_deref(),
+                "logout",
+                author.as_deref().unwrap_or("-"),
+                "signed out",
+                &client_ip,
+            );
             with_cookie(
                 json_response(StatusCode::OK, json!({ "ok": true })),
                 clear_cookie(),
@@ -1113,6 +1188,196 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             }
             json_response(StatusCode::OK, status)
         }
+        (&Method::GET, "/api/metrics") => {
+            let hosts = app.hosts.list();
+            let enabled = hosts.iter().filter(|host| host.enabled).count();
+            let disabled = hosts.len().saturating_sub(enabled);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs())
+                .unwrap_or(0);
+            let (mut valid, mut expiring, mut expired, mut missing) = (0, 0, 0, 0);
+            for host in hosts
+                .iter()
+                .filter(|host| host.tls && !host.is_default_host())
+            {
+                match app.certs.info(&host.id) {
+                    None => missing += 1,
+                    Some(info) => {
+                        let days = info.not_after.saturating_sub(now) / 86_400;
+                        if info.not_after < now {
+                            expired += 1;
+                        } else if days <= 30 {
+                            expiring += 1;
+                        } else {
+                            valid += 1;
+                        }
+                    }
+                }
+            }
+            let nginx = app.nginx.status();
+            let body = format!(
+                concat!(
+                    "# HELP guaita_up 1 while the core answers\n",
+                    "# TYPE guaita_up gauge\n",
+                    "guaita_up 1\n",
+                    "# HELP guaita_uptime_seconds Seconds since the core started\n",
+                    "# TYPE guaita_uptime_seconds counter\n",
+                    "guaita_uptime_seconds {}\n",
+                    "# TYPE guaita_hosts gauge\n",
+                    "guaita_hosts{{state=\"enabled\"}} {}\n",
+                    "guaita_hosts{{state=\"disabled\"}} {}\n",
+                    "# TYPE guaita_bans_active gauge\n",
+                    "guaita_bans_active {}\n",
+                    "# TYPE guaita_certificates gauge\n",
+                    "guaita_certificates{{state=\"valid\"}} {}\n",
+                    "guaita_certificates{{state=\"expiring\"}} {}\n",
+                    "guaita_certificates{{state=\"expired\"}} {}\n",
+                    "guaita_certificates{{state=\"missing\"}} {}\n",
+                    "# TYPE guaita_nginx_up gauge\n",
+                    "guaita_nginx_up {}\n",
+                    "# TYPE guaita_nginx_generation counter\n",
+                    "guaita_nginx_generation {}\n",
+                    "# TYPE guaita_nginx_server_blocks gauge\n",
+                    "guaita_nginx_server_blocks {}\n"
+                ),
+                app.started.elapsed().as_secs(),
+                enabled,
+                disabled,
+                app.rules.bans().len(),
+                valid,
+                expiring,
+                expired,
+                missing,
+                if nginx.running { 1 } else { 0 },
+                nginx.generation,
+                nginx.server_blocks
+            );
+            text_response(StatusCode::OK, &body)
+        }
+        (&Method::GET, "/api/users") => json_response(
+            StatusCode::OK,
+            json!({ "users": app.auth.users(author.as_deref()) }),
+        ),
+        (&Method::POST, "/api/users") => match body_json(req).await {
+            Ok(value) => {
+                let email = value["email"].as_str().unwrap_or_default();
+                let password = value["password"].as_str().unwrap_or_default();
+                let role = value["role"].as_str().unwrap_or("viewer");
+                match app.auth.add_user(email, password, role) {
+                    Ok(()) => json_response(
+                        StatusCode::OK,
+                        json!({ "ok": true, "users": app.auth.users(author.as_deref()) }),
+                    ),
+                    Err(err) => auth_error(err),
+                }
+            }
+            Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+        },
+        (&Method::PATCH, p) if p.starts_with("/api/users/") => {
+            let email = decode_component(p.trim_start_matches("/api/users/"));
+            match body_json(req).await {
+                Ok(value) => {
+                    let role = value["role"].as_str();
+                    let disabled = value["disabled"].as_bool();
+                    let password = value["password"].as_str();
+                    match app.auth.update_user(&email, role, disabled, password) {
+                        Ok(()) => json_response(
+                            StatusCode::OK,
+                            json!({ "ok": true, "users": app.auth.users(author.as_deref()) }),
+                        ),
+                        Err(err) => auth_error(err),
+                    }
+                }
+                Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+            }
+        }
+        (&Method::DELETE, p) if p.starts_with("/api/users/") => {
+            let email = decode_component(p.trim_start_matches("/api/users/"));
+            match app
+                .auth
+                .delete_user(&email, author.as_deref().unwrap_or_default())
+            {
+                Ok(()) => json_response(
+                    StatusCode::OK,
+                    json!({ "ok": true, "users": app.auth.users(author.as_deref()) }),
+                ),
+                Err(err) => auth_error(err),
+            }
+        }
+        (&Method::GET, "/api/logs") => {
+            let file = query_arg(&query, "file").unwrap_or("access");
+            let name = match file {
+                "access" => "nginx-access.log",
+                "error" => "nginx-error.log",
+                "stream" => "stream-access.log",
+                _ => {
+                    return Ok(json_response(
+                        StatusCode::BAD_REQUEST,
+                        json!({ "error": "file must be access, error or stream" }),
+                    ));
+                }
+            };
+            let lines = query_arg(&query, "lines")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(200)
+                .clamp(1, 1000);
+            let path = app.nginx.log_dir().join(name);
+            let (text, truncated) = read_tail(&path, 512 * 1024);
+            let mut all: Vec<&str> = text.lines().collect();
+            let total = all.len();
+            if all.len() > lines {
+                all = all.split_off(total - lines);
+            }
+            json_response(
+                StatusCode::OK,
+                json!({
+                    "file": file,
+                    "path": path.display().to_string(),
+                    "lines": all,
+                    "total": total,
+                    "truncated": truncated,
+                }),
+            )
+        }
+        (&Method::GET, "/api/stats/history") => {
+            let hours = query_arg(&query, "hours")
+                .and_then(|value| value.parse::<i64>().ok())
+                .unwrap_or(24);
+            json_response(StatusCode::OK, json!(app.stats.history(hours)))
+        }
+        (&Method::GET, "/api/audit") => {
+            let limit = query_arg(&query, "limit")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(200);
+            json_response(StatusCode::OK, json!({ "entries": app.audit.list(limit) }))
+        }
+        (&Method::GET, "/api/certificates") => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs())
+                .unwrap_or(0);
+            let mut list = Vec::new();
+            for host in app.hosts.list() {
+                let info = app.certs.info(&host.id);
+                let days_left = info
+                    .as_ref()
+                    .map(|info| info.not_after.saturating_sub(now) / 86_400);
+                list.push(json!({
+                    "id": host.id,
+                    "hostname": host.hostname,
+                    "tls": host.tls,
+                    "acme": host.acme,
+                    "enabled": host.enabled,
+                    "default": host.is_default_host(),
+                    "present": info.is_some(),
+                    "info": info,
+                    "days_left": days_left,
+                    "renewal": app.acme_status(&host.id),
+                }));
+            }
+            json_response(StatusCode::OK, json!({ "certificates": list }))
+        }
         (&Method::GET, "/api/hosts") => {
             let hosts = app.hosts.list();
             json_response(
@@ -1217,6 +1482,13 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     host.hostname = host.hostname.trim().to_lowercase();
                     host.upstream = host.upstream.trim().to_string();
                     host.redirect_to = host.redirect_to.trim().to_string();
+                    crate::hosts::normalize_aliases(&mut host.aliases);
+                    crate::hosts::normalize_headers(&mut host.headers);
+                    crate::hosts::normalize_options(&mut host.upstream_options);
+                    crate::hosts::normalize_locations(&mut host.locations);
+                    // The self-signed certificate writes /certs/<host_id>, so the id must exist
+                    // before ensure_certificate (upsert would assign it too late).
+                    app.hosts.assign_id(&mut host);
                     if let Err(err) = crate::snippet::validate(&host.snippet) {
                         return Ok(json_response(
                             StatusCode::BAD_REQUEST,
@@ -1301,6 +1573,15 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     }
                     if let Some(aliases) = patch.aliases {
                         host.aliases = aliases;
+                        crate::hosts::normalize_aliases(&mut host.aliases);
+                    }
+                    if let Some(options) = patch.upstream_options {
+                        host.upstream_options = options;
+                        crate::hosts::normalize_options(&mut host.upstream_options);
+                    }
+                    if let Some(headers) = patch.headers {
+                        host.headers = headers;
+                        crate::hosts::normalize_headers(&mut host.headers);
                     }
                     if let Some(inspect) = patch.inspect {
                         host.inspect = inspect;
@@ -1680,7 +1961,54 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
         ),
     };
 
+    // Every successful mutation leaves a trace, including ones without a dedicated handler.
+    if matches!(
+        method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) && resp.status().is_success()
+        && !is_public(&path)
+    {
+        let detail = format!("{} {}", method, path);
+        app.audit
+            .record(author.as_deref(), "api.change", &path, &detail, &client_ip);
+    }
+
     Ok(resp)
+}
+
+/// Last `max_bytes` of a log file, dropping the first partial line when the read starts
+/// in the middle. Missing files are an empty log, not an error: nginx may not have written yet.
+fn read_tail(path: &Path, max_bytes: u64) -> (String, bool) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (String::new(), false);
+    };
+    let len = meta.len();
+    let start = len.saturating_sub(max_bytes);
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return (String::new(), false);
+    };
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return (String::new(), false);
+    }
+    let mut buffer = Vec::new();
+    if file.take(max_bytes).read_to_end(&mut buffer).is_err() {
+        return (String::new(), false);
+    }
+    let mut text = String::from_utf8_lossy(&buffer).to_string();
+    if start > 0
+        && let Some(index) = text.find('\n')
+    {
+        text = text[index + 1..].to_string();
+    }
+    (text, start > 0)
+}
+
+/// First value of a query parameter (no percent-decoding: these are numbers).
+fn query_arg<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        (name == key).then_some(value)
+    })
 }
 
 /// Decodes `%XX` in a path segment. An IPv6 address travels as `%3A` in the URL.
@@ -1957,6 +2285,8 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     tokio::spawn(renew_loop(Arc::clone(&app)));
+    // Traffic history: nginx appends one line per request to this file.
+    Arc::clone(&app.stats).spawn_tailer(config.data_dir.join("logs/nginx-traffic.log"));
 
     let api = TcpListener::bind(&config.api_addr).await?;
     info!(addr = %config.api_addr, "administration API listening");
@@ -2128,6 +2458,13 @@ pub async fn renew_loop(app: Arc<App>) {
             match app.acme.issue(&host, None).await {
                 Ok(detalle) => {
                     tracing::info!(host = %host.id, %detalle, "ACME certificate renewed");
+                    app.audit.record(
+                        None,
+                        "cert.renew",
+                        &host.id,
+                        &format!("{} · {detalle}", host.hostname),
+                        "-",
+                    );
                     app.note_acme(&host.id, Ok(&detalle));
                     let payload = app.apply().await;
                     if let Some(err) = payload.get("error").and_then(|value| value.as_str()) {

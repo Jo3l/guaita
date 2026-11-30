@@ -458,6 +458,33 @@ async fn setup_session(api: SocketAddr, password: &str) -> String {
     cookie.split(';').next().expect("value").to_string()
 }
 
+/// Logs in an existing account and returns its session cookie.
+async fn login_session(api: SocketAddr, email: &str, password: &str) -> String {
+    let stream = TcpStream::connect(api).await.expect("api");
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .expect("handshake api");
+    tokio::spawn(conn);
+    let payload = serde_json::json!({ "email": email, "password": password }).to_string();
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{api}/api/auth/login"))
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(payload)))
+        .expect("login");
+    let resp = sender.send_request(req).await.expect("login response");
+    assert_eq!(resp.status(), StatusCode::OK, "login failed");
+    resp.headers()
+        .get("set-cookie")
+        .expect("set-cookie")
+        .to_str()
+        .expect("cookie")
+        .split(';')
+        .next()
+        .expect("value")
+        .to_string()
+}
+
 /// JSON request to the API with the session cookie.
 async fn api_json(
     api: SocketAddr,
@@ -667,6 +694,361 @@ async fn el_host_con_tls_recibe_certificado_autofirmado() {
     let (status, _) = api_json(api, Method::DELETE, "/api/hosts/seguro", &cookie, None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(!cert.exists());
+}
+
+/// The panel creates hosts with one POST and no `id`; with TLS on, the self-signed certificate
+/// used to be generated before the id existed and the API answered "invalid host id".
+#[tokio::test]
+async fn crear_un_host_con_tls_en_un_solo_post_genera_el_certificado() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let upstream = upstream_h1(count).await;
+    let (_addr, api, _app, dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let cookie = setup_session(api, "contraseña-larga-123").await;
+
+    let created = serde_json::json!({
+        "hostname": "Dumont.Jo3l.com",
+        "upstream": format!("http://{upstream}"),
+        "response": "proxy",
+        "inspect": true,
+        "tls": true,
+        "acme": true,
+        "force_https": true,
+        "enabled": true,
+        "snippet": ""
+    });
+    let (status, payload) = api_json(api, Method::POST, "/api/hosts", &cookie, Some(created)).await;
+    assert_eq!(status, StatusCode::CREATED, "{payload}");
+    assert_eq!(payload["host"]["id"], "dumont-jo3l-com");
+    assert_eq!(payload["host"]["hostname"], "dumont.jo3l.com");
+    assert!(
+        dir.path()
+            .join("certs/dumont-jo3l-com/fullchain.pem")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn los_alias_se_normalizan_y_los_peligrosos_se_rechazan() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let upstream = upstream_h1(count).await;
+    let (_addr, api, _app, _dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let cookie = setup_session(api, "contraseña-larga-123").await;
+
+    let (status, payload) = api_json(
+        api,
+        Method::POST,
+        "/api/hosts",
+        &cookie,
+        Some(serde_json::json!({
+            "hostname": "alias.local",
+            "aliases": [" WWW.Alias.Local ", "www.alias.local", ""],
+            "upstream": format!("http://{upstream}"),
+            "response": "proxy",
+            "inspect": false,
+            "enabled": true,
+            "snippet": ""
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{payload}");
+    assert_eq!(
+        payload["host"]["aliases"],
+        serde_json::json!(["www.alias.local"])
+    );
+
+    let (status, payload) = api_json(
+        api,
+        Method::POST,
+        "/api/hosts",
+        &cookie,
+        Some(serde_json::json!({
+            "hostname": "malo.local",
+            "aliases": ["x.local; include /etc/passwd"],
+            "upstream": format!("http://{upstream}"),
+            "response": "proxy",
+            "inspect": false,
+            "enabled": true,
+            "snippet": ""
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+    assert!(
+        payload["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("alias"),
+        "{payload}"
+    );
+}
+
+#[tokio::test]
+async fn guarda_opciones_de_upstream_cabeceras_y_prefijo() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let upstream = upstream_h1(count).await;
+    let (_addr, api, _app, _dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let cookie = setup_session(api, "contraseña-larga-123").await;
+
+    let (status, payload) = api_json(
+        api,
+        Method::PATCH,
+        "/api/hosts/app",
+        &cookie,
+        Some(serde_json::json!({
+            "upstream_options": {
+                "connect_timeout_ms": 2000,
+                "read_timeout_ms": 9000,
+                "send_timeout_ms": 3000,
+                "max_body_kib": 2048,
+                "verify_tls": false,
+                "sni": "App.Internal",
+                "retry_next": true
+            },
+            "headers": [
+                { "name": "X-Api-Key", "value": "secret", "response": false },
+                { "name": "X-Frame-Options", "value": "DENY", "response": true }
+            ],
+            "locations": [{
+                "path": "/api",
+                "upstream": "http://10.0.0.5:8080",
+                "strip_prefix": true,
+                "options": { "read_timeout_ms": 5000 }
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    assert_eq!(payload["host"]["upstream_options"]["sni"], "app.internal");
+    assert_eq!(
+        payload["host"]["locations"][0]["strip_prefix"],
+        serde_json::json!(true)
+    );
+    assert_eq!(payload["host"]["headers"].as_array().map(Vec::len), Some(2));
+
+    // A header with a line break would break the generated config: 400 before touching nginx.
+    let (status, payload) = api_json(
+        api,
+        Method::PATCH,
+        "/api/hosts/app",
+        &cookie,
+        Some(serde_json::json!({
+            "headers": [{ "name": "X-Bad", "value": "a\nb", "response": false }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+    assert!(
+        payload["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("header"),
+        "{payload}"
+    );
+}
+
+#[tokio::test]
+async fn un_upstream_https_con_opciones_pasa_nginx_t() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let upstream = upstream_h1(count).await;
+    let (_addr, api, _app, dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let cookie = setup_session(api, "contraseña-larga-123").await;
+
+    let (status, payload) = api_json(
+        api,
+        Method::PATCH,
+        "/api/hosts/app",
+        &cookie,
+        Some(serde_json::json!({
+            "inspect": false,
+            "upstream": "https://127.0.0.1:9443",
+            "upstreams": [{ "url": "https://127.0.0.1:9443", "weight": 1, "backup": false }],
+            "upstream_options": {
+                "connect_timeout_ms": 1500,
+                "read_timeout_ms": 60000,
+                "send_timeout_ms": 2000,
+                "max_body_kib": 10240,
+                "verify_tls": true,
+                "sni": "app.internal",
+                "retry_next": true
+            },
+            "headers": [
+                { "name": "X-Frame-Options", "value": "DENY", "response": true },
+                { "name": "X-Api-Key", "value": "secret", "response": false }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    assert_eq!(payload["ok"], serde_json::json!(true), "{payload}");
+
+    let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).expect("nginx.conf");
+    assert!(conf.contains("proxy_connect_timeout 1500ms;"), "{conf}");
+    assert!(conf.contains("proxy_read_timeout 60000ms;"), "{conf}");
+    assert!(conf.contains("proxy_ssl_verify on;"), "{conf}");
+    assert!(conf.contains("proxy_ssl_name app.internal;"), "{conf}");
+    assert!(conf.contains("client_max_body_size 10240k;"), "{conf}");
+    assert!(
+        conf.contains("proxy_set_header X-Api-Key \"secret\";"),
+        "{conf}"
+    );
+    assert!(
+        conf.contains("add_header X-Frame-Options \"DENY\" always;"),
+        "{conf}"
+    );
+}
+
+#[tokio::test]
+async fn la_vista_de_certificados_lista_los_hosts() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let upstream = upstream_h1(count).await;
+    let (_addr, api, _app, _dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let cookie = setup_session(api, "contraseña-larga-123").await;
+
+    let (status, payload) = api_json(api, Method::GET, "/api/certificates", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    let list = payload["certificates"].as_array().expect("certificates");
+    let row = list
+        .iter()
+        .find(|row| row["id"] == "app")
+        .unwrap_or_else(|| panic!("app is missing: {payload}"));
+    assert_eq!(row["present"], serde_json::json!(false));
+    assert_eq!(row["tls"], serde_json::json!(false));
+}
+
+#[tokio::test]
+async fn el_historial_de_trafico_y_la_auditoria_responden() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let upstream = upstream_h1(count).await;
+    let (_addr, api, _app, _dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let cookie = setup_session(api, "contraseña-larga-123").await;
+
+    let (status, _) = api_json(
+        api,
+        Method::PATCH,
+        "/api/hosts/app",
+        &cookie,
+        Some(serde_json::json!({ "snippet": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, payload) = api_json(api, Method::GET, "/api/audit?limit=50", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    let entries = payload["entries"].as_array().expect("entries");
+    let saved = entries
+        .iter()
+        .find(|entry| entry["target"] == "/api/hosts/app")
+        .unwrap_or_else(|| panic!("no audit entry for the host: {payload}"));
+    assert_eq!(saved["action"], "api.change");
+    assert_eq!(saved["user"], payload["entries"][0]["user"]);
+
+    let (status, payload) = api_json(
+        api,
+        Method::GET,
+        "/api/stats/history?hours=24",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    assert_eq!(payload["retain_minutes"], serde_json::json!(1440));
+    assert!(payload["minutes"].is_array(), "{payload}");
+}
+
+#[tokio::test]
+async fn la_vista_de_logs_devuelve_las_ultimas_lineas() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let upstream = upstream_h1(count).await;
+    let (_addr, api, _app, dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let cookie = setup_session(api, "contraseña-larga-123").await;
+
+    let logs = dir.path().join("logs");
+    std::fs::create_dir_all(&logs).expect("logs dir");
+    std::fs::write(logs.join("nginx-access.log"), "uno\ndos\ntres\n").expect("access log");
+
+    let (status, payload) = api_json(
+        api,
+        Method::GET,
+        "/api/logs?file=access&lines=2",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    assert_eq!(payload["lines"], serde_json::json!(["dos", "tres"]));
+    assert_eq!(payload["total"], serde_json::json!(3));
+
+    let (status, payload) = api_json(api, Method::GET, "/api/logs?file=nope", &cookie, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+}
+
+#[tokio::test]
+async fn un_visor_solo_lee_y_no_gestiona_cuentas() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let upstream = upstream_h1(count).await;
+    let (_addr, api, _app, _dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let admin = setup_session(api, "contraseña-larga-123").await;
+
+    let (status, payload) = api_json(
+        api,
+        Method::POST,
+        "/api/users",
+        &admin,
+        Some(serde_json::json!({
+            "email": "visor@ejemplo.com",
+            "password": "visor-larga-123",
+            "role": "viewer"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    assert_eq!(payload["users"].as_array().map(Vec::len), Some(2));
+
+    let viewer = login_session(api, "visor@ejemplo.com", "visor-larga-123").await;
+    let (status, _) = api_json(api, Method::GET, "/api/hosts", &viewer, None).await;
+    assert_eq!(status, StatusCode::OK, "a viewer reads hosts");
+
+    let (status, payload) = api_json(
+        api,
+        Method::PATCH,
+        "/api/hosts/app",
+        &viewer,
+        Some(serde_json::json!({ "snippet": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{payload}");
+
+    let (status, payload) = api_json(api, Method::GET, "/api/users", &viewer, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{payload}");
+
+    // The last admin cannot be demoted into thin air.
+    let (status, payload) = api_json(
+        api,
+        Method::PATCH,
+        "/api/users/test@ejemplo.com",
+        &admin,
+        Some(serde_json::json!({ "role": "viewer" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+
+    let (status, _) = api_json(
+        api,
+        Method::PATCH,
+        "/api/hosts/app",
+        &admin,
+        Some(serde_json::json!({ "snippet": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the admin still saves");
 }
 
 #[tokio::test]

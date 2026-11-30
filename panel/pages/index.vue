@@ -25,6 +25,12 @@ type FlowEvent = {
   };
 };
 
+type TrafficHistory = {
+  minutes: { t: number; requests: number; bytes: number }[];
+  totals: { requests: number; bytes: number; s2xx: number; s3xx: number; s4xx: number; s5xx: number };
+  retain_minutes: number;
+};
+
 type IpEntry = {
   ip: string;
   count: number;
@@ -35,6 +41,7 @@ type IpEntry = {
 
 const { t } = useI18n();
 const { resolve, flag } = useGeo();
+const { state: auth } = useAuth();
 
 const health = ref<Health | null>(null);
 const hosts = ref<DiagramHost[]>([]);
@@ -44,6 +51,7 @@ const diagramHosts = computed(() =>
 );
 const nginx = ref<NginxStatus | null>(null);
 const network = ref<NetworkSnapshot | null>(null);
+const history = ref<TrafficHistory | null>(null);
 const error = ref<string | null>(null);
 const loading = ref(true);
 
@@ -153,16 +161,18 @@ async function get<T>(path: string): Promise<T> {
 async function refresh(quiet = false) {
   if (!quiet) loading.value = true;
   try {
-    const [h, hs, st, net] = await Promise.all([
+    const [h, hs, st, net, hist] = await Promise.all([
       get<Health>("/admin/api/health"),
       get<{ hosts: DiagramHost[] }>("/admin/api/hosts"),
       get<NginxStatus>("/admin/api/nginx/status"),
       get<NetworkSnapshot>("/admin/api/system/network"),
+      get<TrafficHistory>("/admin/api/stats/history?hours=24"),
     ]);
     health.value = h;
     hosts.value = hs.hosts;
     nginx.value = st;
     network.value = net;
+    history.value = hist;
     error.value = null;
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err);
@@ -170,6 +180,24 @@ async function refresh(quiet = false) {
     if (!quiet) loading.value = false;
   }
 }
+
+function humanBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[unit]}`;
+}
+
+const historyErrorShare = computed(() => {
+  const totals = history.value?.totals;
+  if (!totals || totals.requests === 0) return "0%";
+  return `${(((totals.s4xx + totals.s5xx) / totals.requests) * 100).toFixed(1)}%`;
+});
 
 const columns = computed(() => [
   { key: "ip", label: t("dashboard.colIp") },
@@ -199,10 +227,13 @@ onBeforeUnmount(() => {
 <template>
   <div class="page">
     <AppPageHeader :title="$t('dashboard.title')" :subtitle="$t('dashboard.subtitle')">
-      <STag :variant="health?.status === 'ok' ? 'success' : 'danger'">
-        {{ health ? health.status : $t("environment.noCore") }}
-      </STag>
-      <span v-if="health" class="muted small">{{ health.name }} v{{ health.version }}</span>
+      <SButton
+        v-if="auth.role === 'admin'"
+        :label="$t('hosts.add')"
+        icon="mdi-plus"
+        variant="primary"
+        @click="navigateTo('/hosts/new')"
+      />
     </AppPageHeader>
 
     <SAlert v-if="error" variant="error" closable class="block-alert">
@@ -239,6 +270,26 @@ onBeforeUnmount(() => {
         :hint="$t('dashboard.lastMinute')"
       />
     </section>
+
+    <AppPanel :title="$t('dashboard.historyTitle')" :subtitle="$t('dashboard.historySub')">
+      <div class="history">
+        <div class="history-numbers">
+          <div class="number">
+            <span class="muted small">{{ $t("dashboard.historyRequests") }}</span>
+            <strong>{{ history?.totals.requests ?? 0 }}</strong>
+          </div>
+          <div class="number">
+            <span class="muted small">{{ $t("dashboard.historyBytes") }}</span>
+            <strong>{{ humanBytes(history?.totals.bytes ?? 0) }}</strong>
+          </div>
+          <div class="number">
+            <span class="muted small">{{ $t("dashboard.historyErrors") }}</span>
+            <strong>{{ historyErrorShare }}</strong>
+          </div>
+        </div>
+        <TrafficChart :points="history?.minutes ?? []" :hours="24" />
+      </div>
+    </AppPanel>
 
     <TopologyCanvas
       :hosts="diagramHosts"
@@ -305,6 +356,10 @@ onBeforeUnmount(() => {
 .muted { color: var(--s-text-secondary); }
 .small { font-size: 12px; }
 .mono { font-family: var(--s-font-mono, ui-monospace, monospace); }
+.history { display: grid; gap: 12px; }
+.history-numbers { display: flex; flex-wrap: wrap; gap: 24px; }
+.number { display: grid; gap: 2px; }
+.number strong { font-size: 20px; font-variant-numeric: tabular-nums; }
 .ip-cell { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .flag { font-size: 15px; line-height: 1; width: 18px; text-align: center; }
 .count { font-weight: 600; font-variant-numeric: tabular-nums; }

@@ -8,8 +8,28 @@ export type Balance = "round_robin" | "least_conn" | "ip_hash";
 /** What nginx does with the host's requests. */
 export type ResponseMode = "proxy" | "not_found" | "no_response" | "redirect" | "html";
 
+/** How nginx talks to the upstream. 0 = keep nginx's own default. */
+export type UpstreamOptions = {
+  connect_timeout_ms: number;
+  read_timeout_ms: number;
+  send_timeout_ms: number;
+  max_body_kib: number;
+  verify_tls: boolean;
+  sni: string;
+  retry_next: boolean;
+};
+
+/** Header added to the request sent to the app or to the response given to the visitor. */
+export type HostHeader = { name: string; value: string; response: boolean };
+
 /** Path with its own destination, served before `location /` (NPM style). */
-export type HostLocation = { path: string; upstream: string };
+export type HostLocation = {
+  path: string;
+  upstream: string;
+  /** `proxy_pass` with a trailing slash: strip the matched prefix. */
+  strip_prefix: boolean;
+  options: UpstreamOptions;
+};
 
 /** Full host as returned by `/api/hosts/{id}`. */
 export type HostConfig = {
@@ -35,6 +55,10 @@ export type HostConfig = {
   ocsp: boolean;
   /** Custom locations before `location /`. */
   locations: HostLocation[];
+  /** Timeouts, body limit and TLS handling for the upstream. */
+  upstream_options: UpstreamOptions;
+  /** Extra request/response headers. */
+  headers: HostHeader[];
   /** Linked access lists. */
   access_lists: string[];
   /** Standalone access users. */

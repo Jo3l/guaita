@@ -3,14 +3,17 @@
 import type {
   Balance,
   HostConfig,
+  HostHeader,
   HostLocation,
   NginxStatus,
   ResponseMode,
+  UpstreamOptions,
   UpstreamTarget,
 } from "~/types/hosts";
 
 const route = useRoute();
 const { t } = useI18n();
+const { state: auth } = useAuth();
 
 const id = computed(() => String(route.params.id ?? ""));
 const isNew = computed(() => id.value === "new");
@@ -63,6 +66,19 @@ const redirectCodeOptions = computed(() =>
   })),
 );
 
+/** Empty upstream options: 0/true keep nginx's own defaults. */
+function defaultOptions(): UpstreamOptions {
+  return {
+    connect_timeout_ms: 0,
+    read_timeout_ms: 0,
+    send_timeout_ms: 0,
+    max_body_kib: 0,
+    verify_tls: true,
+    sni: "",
+    retry_next: false,
+  };
+}
+
 const form = ref({
   hostname: "",
   aliases: [] as string[],
@@ -77,6 +93,8 @@ const form = ref({
   hsts: false,
   ocsp: false,
   locations: [] as HostLocation[],
+  upstreamOptions: defaultOptions(),
+  headers: [] as HostHeader[],
   accessLists: [] as string[],
   accessUsers: [] as string[],
   enabled: true,
@@ -84,6 +102,15 @@ const form = ref({
   redirectCode: 302,
   html: "",
   snippet: "",
+});
+
+// The hostname is a single tag: same component as the aliases, but `max=1` replaces
+// instead of adding a second one.
+const hostnameTags = computed({
+  get: () => (form.value.hostname ? [form.value.hostname] : []),
+  set: (tags: string[]) => {
+    form.value.hostname = tags[0] ?? "";
+  },
 });
 
 const responseHelp = computed(() => {
@@ -96,6 +123,35 @@ const responseHelp = computed(() => {
   };
   return t(`hosts.${keys[form.value.response]}`);
 });
+
+// What a visitor actually gets, in one sentence (the switches below are technical).
+const tlsState = computed(() => {
+  if (!form.value.tls) return "off";
+  return form.value.acme ? "acme" : "self";
+});
+const tlsIcon = computed(
+  () =>
+    ({
+      off: "mdi-lock-open-variant-outline",
+      self: "mdi-lock-alert",
+      acme: "mdi-lock-check",
+    })[tlsState.value],
+);
+const tlsSummary = computed(() => {
+  if (!form.value.tls) return t("hosts.tlsSummaryOff");
+  return form.value.acme ? t("hosts.tlsSummaryAcme") : t("hosts.tlsSummarySelf");
+});
+
+// Turning HTTPS off must clear the options that only exist on top of it.
+function setTls(value: boolean) {
+  form.value.tls = value;
+  if (!value) {
+    form.value.acme = false;
+    form.value.forceHttps = false;
+    form.value.hsts = false;
+    form.value.ocsp = false;
+  }
+}
 
 function fill(source: HostConfig | null) {
   form.value.hostname = source?.hostname ?? "";
@@ -115,7 +171,13 @@ function fill(source: HostConfig | null) {
   form.value.forceHttps = source?.force_https ?? false;
   form.value.hsts = source?.hsts ?? false;
   form.value.ocsp = source?.ocsp ?? false;
-  form.value.locations = (source?.locations ?? []).map((entry) => ({ ...entry }));
+  form.value.locations = (source?.locations ?? []).map((entry) => ({
+    ...entry,
+    strip_prefix: Boolean(entry.strip_prefix),
+    options: { ...defaultOptions(), ...(entry.options ?? {}) },
+  }));
+  form.value.upstreamOptions = { ...defaultOptions(), ...(source?.upstream_options ?? {}) };
+  form.value.headers = (source?.headers ?? []).map((header) => ({ ...header }));
   form.value.accessLists = [...(source?.access_lists ?? [])];
   form.value.accessUsers = [...(source?.access_users ?? [])];
   form.value.enabled = source?.enabled ?? true;
@@ -215,6 +277,8 @@ async function save() {
     hsts: isDefault.value ? false : form.value.hsts,
     ocsp: isDefault.value ? false : form.value.ocsp,
     locations: isDefault.value ? [] : form.value.locations,
+    upstream_options: isDefault.value ? defaultOptions() : form.value.upstreamOptions,
+    headers: isDefault.value ? [] : form.value.headers,
     access_lists: isDefault.value ? [] : form.value.accessLists,
     access_users: isDefault.value ? [] : form.value.accessUsers,
     enabled: isDefault.value ? true : form.value.enabled,
@@ -267,13 +331,19 @@ onMounted(load);
     <AppPageHeader :title="title" :subtitle="subtitle">
       <SButton size="sm" :label="$t('hosts.back')" icon="mdi-arrow-left" @click="navigateTo('/hosts')" />
       <SButton
-        v-if="host && !host.default"
+        v-if="host && !host.default && auth.role === 'admin'"
         size="sm"
         :label="$t('common.delete')"
         variant="danger"
         @click="confirmDelete = true"
       />
-      <SButton size="sm" :label="$t('common.save')" variant="primary" :loading="saving" @click="save" />
+      <SButton
+        v-if="auth.role === 'admin'"
+        :label="$t('common.save')"
+        variant="warning"
+        :loading="saving"
+        @click="save"
+      />
     </AppPageHeader>
 
     <SAlert v-if="loadError" variant="error" closable class="block-alert">{{ loadError }}</SAlert>
@@ -292,9 +362,15 @@ onMounted(load);
           <AppPanel :title="$t('hosts.generalTitle')" :subtitle="$t('hosts.generalSubtitle')">
             <div class="form">
               <SFormItem :label="$t('hosts.hostname')">
-                <SInput v-model="form.hostname" :disabled="isDefault" placeholder="app.ejemplo.com" />
+                <STagsInput
+                  v-model="hostnameTags"
+                  :max="1"
+                  :disabled="isDefault"
+                  placeholder="app.ejemplo.com"
+                />
               </SFormItem>
               <p v-if="isDefault" class="muted small">{{ $t("hosts.defaultHelp") }}</p>
+              <p v-else class="muted small">{{ $t("hosts.hostnameHelp") }}</p>
 
               <SFormItem :label="$t('hosts.aliases')">
                 <STagsInput v-model="form.aliases" :disabled="isDefault" placeholder="www.ejemplo.com" />
@@ -346,57 +422,130 @@ onMounted(load);
           </AppPanel>
 
           <AppPanel :title="$t('hosts.optionsTitle')" :subtitle="$t('hosts.optionsSubtitle')">
+            <div v-if="!isDefault" class="tls-banner" :class="`is-${tlsState}`">
+              <span class="mdi" :class="tlsIcon" />
+              <span>
+                {{ tlsSummary }}
+                <template v-if="form.tls && form.forceHttps">
+                  {{ $t("hosts.tlsSummaryRedirect") }}
+                </template>
+              </span>
+            </div>
+            <p v-else class="default-note">{{ $t("hosts.defaultOptionsNote") }}</p>
+
             <div class="options">
-              <SFormItem :label="$t('hosts.active')">
-                <SSwitch v-model="form.enabled" :disabled="isDefault" />
-              </SFormItem>
-              <SFormItem :label="$t('hosts.https')">
-                <SSwitch v-model="form.tls" />
-              </SFormItem>
-              <SFormItem :label="$t('hosts.acme')">
-                <SSwitch v-model="form.acme" :disabled="isDefault" />
-              </SFormItem>
-              <SFormItem :label="$t('hosts.forceHttps')">
-                <SSwitch v-model="form.forceHttps" :disabled="isDefault" />
-              </SFormItem>
-              <SFormItem :label="$t('hosts.hsts')">
-                <SSwitch v-model="form.hsts" :disabled="isDefault" />
-              </SFormItem>
-              <SFormItem :label="$t('hosts.ocsp')">
-                <SSwitch v-model="form.ocsp" :disabled="isDefault" />
-              </SFormItem>
-              <template v-if="form.response === 'proxy' && !isDefault">
-                <SFormItem :label="$t('hosts.inspect')">
-                  <SSwitch v-model="form.inspect" />
-                </SFormItem>
-                <SFormItem :label="$t('hosts.grpc')">
-                  <SSwitch v-model="form.grpc" />
-                </SFormItem>
+              <section class="option-group">
+                <h3 class="option-group-title">
+                  <span class="mdi mdi-toggle-switch-outline" />
+                  {{ $t("hosts.optionsGroupAvailability") }}
+                </h3>
+                <HostOptionRow
+                  :model-value="form.enabled"
+                  :label="$t('hosts.active')"
+                  :description="$t('hosts.activeHelp')"
+                  :disabled="isDefault"
+                  :locked="isDefault ? $t('hosts.alwaysOn') : ''"
+                  @update:model-value="form.enabled = $event"
+                />
+              </section>
+
+              <template v-if="!isDefault">
+                <section class="option-group">
+                  <h3 class="option-group-title">
+                    <span class="mdi mdi-lock-outline" />
+                    {{ $t("hosts.optionsGroupSecure") }}
+                  </h3>
+                  <p v-if="!form.tls" class="option-group-hint">
+                    {{ $t("hosts.httpsGroupHint") }}
+                  </p>
+                  <HostOptionRow
+                    :model-value="form.tls"
+                    :label="$t('hosts.https')"
+                    :description="$t('hosts.httpsHelp')"
+                    @update:model-value="setTls"
+                  />
+                  <HostOptionRow
+                    :model-value="form.acme"
+                    :label="$t('hosts.acme')"
+                    :description="$t('hosts.acmeRowHelp')"
+                    :disabled="!form.tls"
+                    @update:model-value="form.acme = $event"
+                  />
+                  <HostOptionRow
+                    :model-value="form.forceHttps"
+                    :label="$t('hosts.forceHttps')"
+                    :description="$t('hosts.forceHttpsHelp')"
+                    :disabled="!form.tls"
+                    @update:model-value="form.forceHttps = $event"
+                  />
+                  <HostOptionRow
+                    :model-value="form.hsts"
+                    :label="$t('hosts.hsts')"
+                    :description="$t('hosts.hstsHelp')"
+                    :disabled="!form.tls"
+                    @update:model-value="form.hsts = $event"
+                  />
+                  <HostOptionRow
+                    :model-value="form.ocsp"
+                    :label="$t('hosts.ocsp')"
+                    :description="$t('hosts.ocspHelp')"
+                    :disabled="!form.tls"
+                    @update:model-value="form.ocsp = $event"
+                  />
+                </section>
+
+                <section v-if="form.response === 'proxy'" class="option-group">
+                  <h3 class="option-group-title">
+                    <span class="mdi mdi-radar" />
+                    {{ $t("hosts.optionsGroupTraffic") }}
+                  </h3>
+                  <HostOptionRow
+                    :model-value="form.inspect"
+                    :label="$t('hosts.inspect')"
+                    :description="$t('hosts.inspectHelp')"
+                    @update:model-value="form.inspect = $event"
+                  />
+                  <HostOptionRow
+                    :model-value="form.grpc"
+                    :label="$t('hosts.grpc')"
+                    :description="$t('hosts.grpcHelp')"
+                    @update:model-value="form.grpc = $event"
+                  />
+                </section>
               </template>
             </div>
-            <p class="muted small">{{ $t("hosts.httpsHelp") }}</p>
-            <p class="muted small">{{ $t("hosts.tlsOptionsHelp") }}</p>
-            <p class="muted small">{{ $t("hosts.inspectHelp") }}</p>
           </AppPanel>
         </div>
       </STabPane>
 
       <STabPane name="config" :active="activeTab === 'config'">
-        <div class="grid">
-          <HostLocations v-model="form.locations" />
-          <AppPanel :title="$t('hosts.hostConfigTitle')" :subtitle="$t('hosts.hostConfigSubtitle')">
-          <div class="form">
-            <SFormItem :label="$t('hosts.snippetLabel')">
-              <textarea
-                v-model="form.snippet"
-                class="snippet"
-                spellcheck="false"
-                :placeholder="$t('hosts.snippetPlaceholder')"
-              />
-            </SFormItem>
-            <p class="muted small">{{ $t("hosts.snippetHelp") }}</p>
+        <div class="stack">
+          <div class="grid">
+            <HostLocations v-model="form.locations" />
+            <AppPanel :title="$t('hosts.hostConfigTitle')" :subtitle="$t('hosts.hostConfigSubtitle')">
+            <div class="form">
+              <SFormItem :label="$t('hosts.snippetLabel')">
+                <textarea
+                  v-model="form.snippet"
+                  class="snippet"
+                  spellcheck="false"
+                  :placeholder="$t('hosts.snippetPlaceholder')"
+                />
+              </SFormItem>
+              <p class="muted small">{{ $t("hosts.snippetHelp") }}</p>
+            </div>
+            </AppPanel>
           </div>
-          </AppPanel>
+
+          <div class="grid">
+            <AppPanel :title="$t('hosts.upstreamTitle')" :subtitle="$t('hosts.upstreamSubtitle')">
+              <UpstreamOptionsForm
+                v-model="form.upstreamOptions"
+                :inspect="form.response === 'proxy' && form.inspect"
+              />
+            </AppPanel>
+            <HostHeaders v-model="form.headers" />
+          </div>
         </div>
       </STabPane>
 
@@ -445,9 +594,62 @@ onMounted(load);
 .page { display: grid; gap: 14px; }
 .block-alert { margin: 0; }
 .grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 14px; align-items: start; }
+.stack { display: grid; gap: 14px; }
 .form { display: grid; gap: 12px; }
-.options { display: grid; gap: 10px; margin-bottom: 12px; }
-.options :deep(.s-form-item) { margin: 0; }
+.options { display: grid; gap: 14px; }
+.option-group { display: grid; gap: 0; }
+.option-group-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 2px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--s-text);
+}
+.option-group-title .mdi { font-size: 14px; color: var(--s-text-muted); }
+.option-group-hint {
+  margin: 0 0 2px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--s-text-muted);
+}
+.tls-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--s-border);
+  border-radius: 10px;
+  background: var(--s-bg-input);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--s-text-secondary);
+}
+.tls-banner .mdi { font-size: 16px; margin-top: 1px; flex: none; }
+.tls-banner.is-acme {
+  background: var(--s-success-subtle);
+  border-color: transparent;
+  color: var(--s-text);
+}
+.tls-banner.is-acme .mdi { color: var(--s-success); }
+.tls-banner.is-self {
+  background: var(--s-warning-subtle);
+  border-color: transparent;
+  color: var(--s-text);
+}
+.tls-banner.is-self .mdi { color: var(--s-warning); }
+.tls-banner.is-off .mdi { color: var(--s-text-muted); }
+.default-note {
+  margin: 0 0 12px;
+  padding: 9px 11px;
+  border: 1px dashed var(--s-border);
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--s-text-secondary);
+}
 .muted { color: var(--s-text-secondary); }
 .small { font-size: 12px; }
 .snippet {

@@ -6,6 +6,7 @@
 
 pub mod access;
 pub mod acme;
+pub mod audit;
 pub mod auth;
 pub mod balance;
 pub mod certs;
@@ -20,4 +21,5 @@ pub mod proxy;
 pub mod rules;
 pub mod server;
 pub mod snippet;
+pub mod stats;
 pub mod streams;

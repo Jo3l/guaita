@@ -6,8 +6,10 @@ const props = withDefaults(
     modelValue: string[];
     placeholder?: string;
     disabled?: boolean;
+    /** Maximum number of tags. 0 (default) means no limit; 1 replaces the value instead of adding. */
+    max?: number;
   }>(),
-  { modelValue: () => [], placeholder: "" },
+  { modelValue: () => [], placeholder: "", max: 0 },
 );
 
 const emit = defineEmits<{ "update:modelValue": [value: string[]] }>();
@@ -24,9 +26,19 @@ function commit(raw = draft.value) {
     draft.value = "";
     return;
   }
+  // Single-value field (a hostname): the new text replaces the current tag, it never adds one.
+  if (props.max === 1) {
+    const value = parts[0] ?? "";
+    if (value && props.modelValue[0] !== value) emit("update:modelValue", [value]);
+    draft.value = "";
+    return;
+  }
+  const limit = props.max > 0 ? props.max : Infinity;
   const next = [...props.modelValue];
   for (const part of parts) {
-    if (!next.includes(part)) next.push(part);
+    if (next.includes(part)) continue;
+    if (next.length >= limit) break;
+    next.push(part);
   }
   emit("update:modelValue", next);
   draft.value = "";

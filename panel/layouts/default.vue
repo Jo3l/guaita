@@ -11,7 +11,7 @@ const collapsed = ref(false);
 const mobileOpen = ref(false);
 const coreUp = ref<boolean | null>(null);
 
-const groups = [
+const baseGroups = [
   {
     key: "nav.groupPanel",
     items: [
@@ -28,14 +28,26 @@ const groups = [
   {
     key: "nav.groupSystem",
     items: [
+      { to: "/certificates", key: "nav.certificates", icon: "mdi-certificate-outline" },
+      { to: "/activity", key: "nav.activity", icon: "mdi-history" },
+      { to: "/logs", key: "nav.logs", icon: "mdi-text-box-search-outline" },
+      { to: "/users", key: "nav.users", icon: "mdi-account-multiple-outline", adminOnly: true },
       { to: "/settings", key: "nav.settings", icon: "mdi-cog-outline" },
       { to: "/components", key: "nav.components", icon: "mdi-palette-outline" },
     ],
   },
 ];
 
+// Viewers do not see account management; the API rejects it anyway.
+const groups = computed(() =>
+  baseGroups.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => !item.adminOnly || state.value.role === "admin"),
+  })),
+);
+
 const currentGroup = computed(
-  () => groups.find((g) => g.items.some((item) => isActive(item.to))) ?? groups[0],
+  () => groups.value.find((g) => g.items.some((item) => isActive(item.to))) ?? groups.value[0],
 );
 const current = computed(
   () => currentGroup.value?.items.find((item) => isActive(item.to)) ?? currentGroup.value?.items[0],
@@ -132,7 +144,7 @@ watch(() => route.path, closeMobile);
           <span class="avatar">{{ initials }}</span>
           <span class="account-text">
             <strong>{{ state.email ?? "—" }}</strong>
-            <small>{{ $t("app.admin") }}</small>
+            <small>{{ state.role === "viewer" ? $t("app.viewer") : $t("app.admin") }}</small>
           </span>
           <button type="button" class="icon-btn ghost" :title="$t('app.signOut')" @click="signOut">
             <span class="mdi mdi-logout" />

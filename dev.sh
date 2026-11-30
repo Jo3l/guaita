@@ -25,6 +25,7 @@ usage() {
 ${BOLD}guaita — development environment${NC}
 
   ./dev.sh              starts nginx + core and the panel on :${ADMIN_PORT}
+  ./dev.sh restart      stops the running session (if any) and starts it again
   ./dev.sh down         stops and removes the container (keeps data/)
   ./dev.sh stop         stops the container without removing it
   ./dev.sh logs [svc]   follows the container logs
@@ -32,6 +33,9 @@ ${BOLD}guaita — development environment${NC}
   ./dev.sh net          host interfaces and access URLs
   ./dev.sh status       container state and core health
   ./dev.sh reset        removes the container, cargo volumes and data/dev
+
+Running ./dev.sh with a session already up (or a stale one) stops it first and
+starts a fresh one, so the panel is never left half-up.
 
 Ports: ${ADMIN_PORT} panel through nginx (entry) · ${HOSTS_PORT} managed vhosts · ${API_PORT} API · ${PANEL_PORT} internal HMR
 EOF
@@ -98,13 +102,45 @@ stop_panel() {
     kill -TERM "$PANEL_PID" 2>/dev/null || true
   fi
   sleep 1
-  pids="$(lsof -ti ":${PANEL_PORT}" 2>/dev/null || true)"
+  pids="$(lsof -ti -a -i ":${PANEL_PORT}" -sTCP:LISTEN 2>/dev/null || true)"
   if [ -n "$pids" ]; then
     kill -TERM $pids 2>/dev/null || true
     sleep 1
-    pids="$(lsof -ti ":${PANEL_PORT}" 2>/dev/null || true)"
+    pids="$(lsof -ti -a -i ":${PANEL_PORT}" -sTCP:LISTEN 2>/dev/null || true)"
     [ -n "$pids" ] && kill -KILL $pids 2>/dev/null || true
   fi
+}
+
+# PID of a live ./dev.sh session, or nothing. The command line is checked so a
+# recycled PID never gets killed by mistake.
+session_pid() {
+  local pid
+  pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  ps -p "$pid" -o args= 2>/dev/null | grep -q 'dev\.sh' || return 1
+  printf '%s\n' "$pid"
+}
+
+# Stops the session that is already running so `./dev.sh` can start a fresh one:
+# the old script's trap stops its panel and the container, and anything orphaned
+# (panel on the HMR port, container still up) is cleaned here as well.
+stop_session() {
+  local pid="$1" i
+  say "stopping the running session (PID $pid)"
+  kill -TERM "$pid" 2>/dev/null || true
+  for i in $(seq 1 40); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.25
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    warn "PID $pid did not stop on its own; killing it"
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+  stop_panel
+  "${COMPOSE[@]}" stop >/dev/null 2>&1 || true
+  rm -f "$PIDFILE"
+  ok "previous session stopped"
 }
 
 cleanup() {
@@ -121,13 +157,21 @@ cleanup() {
 
 start() {
   preflight
-  if [ -f "$PIDFILE" ]; then
-    local old
-    old="$(cat "$PIDFILE" 2>/dev/null || true)"
-    if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
-      die "a development session is already running (PID $old); rm -f $PIDFILE to force"
+  local running
+  if running="$(session_pid)"; then
+    # Already running: restart it instead of refusing, so a stale session (panel dead
+    # while the container still answers) never leaves the panel unreachable.
+    stop_session "$running"
+  else
+    if [ -f "$PIDFILE" ]; then
+      warn "removing a stale session file"
+      rm -f "$PIDFILE"
     fi
-    rm -f "$PIDFILE"
+    if lsof -ti -a -i ":${PANEL_PORT}" -sTCP:LISTEN >/dev/null 2>&1; then
+      warn "freeing :${PANEL_PORT} (panel left over from an earlier run)"
+      stop_panel
+    fi
+    "${COMPOSE[@]}" stop >/dev/null 2>&1 || true
   fi
   echo $$ > "$PIDFILE"
   trap cleanup EXIT INT TERM
@@ -144,7 +188,8 @@ start() {
   echo
   cmd_net
   echo
-  say "panel at http://127.0.0.1:${ADMIN_PORT}/admin/  (HMR on :${PANEL_PORT}, local only · Ctrl-C to stop everything)"
+  say "session ready (PID $$): panel on :${ADMIN_PORT} · HMR on :${PANEL_PORT} · API on :${API_PORT}"
+  say "Ctrl-C stops everything and keeps data/"
   echo
   # The entry point is nginx (:8090); the HMR server only listens locally.
   ( cd "$ROOT/panel" && exec env NUXT_TELEMETRY_DISABLED=1 npm run dev -- --host 127.0.0.1 --port "$PANEL_PORT" ) &
@@ -153,9 +198,16 @@ start() {
 }
 
 case "${1:-up}" in
-  up|start) start ;;
-  down)     "${COMPOSE[@]}" down --remove-orphans; rm -f "$PIDFILE"; ok "down" ;;
-  stop)     "${COMPOSE[@]}" stop; rm -f "$PIDFILE"; ok "stopped" ;;
+  up|start|restart) start ;;
+  down)
+    if running="$(session_pid)"; then stop_session "$running"; else stop_panel; fi
+    "${COMPOSE[@]}" down --remove-orphans; rm -f "$PIDFILE"; ok "down"
+    ;;
+  stop)
+    if running="$(session_pid)"; then stop_session "$running"; else stop_panel; fi
+    "${COMPOSE[@]}" stop >/dev/null 2>&1 || true
+    rm -f "$PIDFILE"; ok "stopped"
+    ;;
   logs)     shift; "${COMPOSE[@]}" logs -f --tail 100 "${@:-guaita}" ;;
   shell)    "${COMPOSE[@]}" exec guaita bash ;;
   net)      cmd_net ;;

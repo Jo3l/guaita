@@ -4,6 +4,7 @@ import type { HostConfig, NginxStatus, Preflight } from "~/types/hosts";
 import { reactive } from "vue";
 
 const { t, locale } = useI18n();
+const { state: auth } = useAuth();
 
 const hosts = ref<HostConfig[]>([]);
 const status = ref<NginxStatus | null>(null);
@@ -170,7 +171,13 @@ onUnmounted(() => {
 <template>
   <div class="page">
     <AppPageHeader :title="$t('hosts.title')" :subtitle="$t('hosts.subtitle')">
-      <SButton size="sm" :label="$t('hosts.add')" variant="primary" @click="openCreate" />
+      <SButton
+        v-if="auth.role === 'admin'"
+        size="sm"
+        :label="$t('hosts.add')"
+        variant="primary"
+        @click="openCreate"
+      />
       <SButton size="sm" :label="$t('hosts.preflight')" :loading="preflightLoading" @click="runPreflight" />
     </AppPageHeader>
 

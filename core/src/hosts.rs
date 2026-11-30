@@ -79,6 +79,64 @@ pub struct Location {
     pub path: String,
     /// `http://host:puerto`, `https://host:puerto` o `unix:/ruta.sock`.
     pub upstream: String,
+    /// `proxy_pass` with a trailing slash: the matched prefix is removed before forwarding.
+    #[serde(default)]
+    pub strip_prefix: bool,
+    #[serde(default)]
+    pub options: UpstreamOptions,
+}
+
+/// How nginx talks to the upstream. Zero means "leave nginx's default alone" and is
+/// skipped in the render, so an empty struct keeps the generated config as before.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpstreamOptions {
+    /// `proxy_connect_timeout` in ms. 0 = nginx default (60 s).
+    #[serde(default)]
+    pub connect_timeout_ms: u32,
+    /// `proxy_read_timeout` in ms. 0 = the host default (1 h, meant for WebSockets).
+    #[serde(default)]
+    pub read_timeout_ms: u32,
+    /// `proxy_send_timeout` in ms. 0 = nginx default (60 s).
+    #[serde(default)]
+    pub send_timeout_ms: u32,
+    /// `client_max_body_size` in KiB. 0 = nginx default (1 MiB).
+    #[serde(default)]
+    pub max_body_kib: u64,
+    /// `false` accepts a self-signed or mismatched certificate on an `https://` upstream.
+    #[serde(default = "default_true")]
+    pub verify_tls: bool,
+    /// SNI to present on an `https://` upstream. Empty = the target's host.
+    #[serde(default)]
+    pub sni: String,
+    /// `proxy_next_upstream`: retry another server of the pool when one cannot answer.
+    #[serde(default)]
+    pub retry_next: bool,
+}
+
+impl Default for UpstreamOptions {
+    fn default() -> Self {
+        Self {
+            connect_timeout_ms: 0,
+            read_timeout_ms: 0,
+            send_timeout_ms: 0,
+            max_body_kib: 0,
+            verify_tls: true,
+            sni: String::new(),
+            retry_next: false,
+        }
+    }
+}
+
+/// Header added to the request sent to the app or to the response given to the visitor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Header {
+    /// Header name (`X-Real-IP`, `X-Frame-Options`).
+    pub name: String,
+    /// Value. nginx variables such as `$host` are expanded by nginx.
+    pub value: String,
+    /// `true` = response header; `false` = request header.
+    #[serde(default)]
+    pub response: bool,
 }
 
 /// Maximum locations per host.
@@ -132,6 +190,12 @@ pub struct Host {
     /// Custom locations, before `location /`.
     #[serde(default)]
     pub locations: Vec<Location>,
+    /// Timeouts, body limit and TLS handling for the upstream.
+    #[serde(default)]
+    pub upstream_options: UpstreamOptions,
+    /// Extra request/response headers.
+    #[serde(default)]
+    pub headers: Vec<Header>,
     /// Linked access lists (basic auth and IP rules).
     #[serde(default)]
     pub access_lists: Vec<String>,
@@ -169,6 +233,8 @@ impl Default for Host {
             hsts: false,
             ocsp: false,
             locations: Vec::new(),
+            upstream_options: UpstreamOptions::default(),
+            headers: Vec::new(),
             access_lists: Vec::new(),
             access_users: Vec::new(),
             enabled: true,
@@ -260,6 +326,10 @@ pub struct HostPatch {
     pub ocsp: Option<bool>,
     #[serde(default)]
     pub locations: Option<Vec<Location>>,
+    #[serde(default)]
+    pub upstream_options: Option<UpstreamOptions>,
+    #[serde(default)]
+    pub headers: Option<Vec<Header>>,
     #[serde(default)]
     pub access_lists: Option<Vec<String>>,
     #[serde(default)]
@@ -384,11 +454,18 @@ impl HostStore {
             .cloned()
     }
 
-    /// Creates if the id does not exist, updates if it does. Returns the saved host.
-    pub fn upsert(&self, mut host: Host) -> Result<Host, String> {
+    /// Fills in the id derived from the hostname when the client did not send one.
+    /// Anything that writes per-host files (certificates) needs the final id, so this must run
+    /// before `ensure_self_signed`, not only inside `upsert`.
+    pub fn assign_id(&self, host: &mut Host) {
         if host.id.trim().is_empty() {
             host.id = self.free_id(&host.hostname);
         }
+    }
+
+    /// Creates if the id does not exist, updates if it does. Returns the saved host.
+    pub fn upsert(&self, mut host: Host) -> Result<Host, String> {
+        self.assign_id(&mut host);
         if host.id == DEFAULT_HOST_ID {
             host.is_default = true;
             host.hostname = "_".to_string();
@@ -484,6 +561,44 @@ impl HostStore {
     }
 }
 
+/// Trims, lowercases and deduplicates aliases, dropping the empty ones. nginx builds
+/// `server_name` from them verbatim, so they must be clean before validation.
+pub fn normalize_aliases(aliases: &mut Vec<String>) {
+    for alias in aliases.iter_mut() {
+        *alias = alias.trim().to_lowercase();
+    }
+    let mut seen: Vec<String> = Vec::new();
+    aliases.retain(|alias| {
+        if alias.is_empty() || seen.contains(alias) {
+            return false;
+        }
+        seen.push(alias.clone());
+        true
+    });
+}
+
+/// Trims and lowercases the SNI, and normalizes the header list: without a name a header
+/// would generate an empty nginx directive.
+pub fn normalize_options(options: &mut UpstreamOptions) {
+    options.sni = options.sni.trim().to_lowercase();
+}
+
+pub fn normalize_headers(headers: &mut Vec<Header>) {
+    headers.retain(|header| !header.name.trim().is_empty());
+    for header in headers.iter_mut() {
+        header.name = header.name.trim().to_string();
+        header.value = header.value.trim().to_string();
+    }
+}
+
+pub fn normalize_locations(locations: &mut [Location]) {
+    for location in locations.iter_mut() {
+        location.path = location.path.trim().to_string();
+        location.upstream = location.upstream.trim().to_string();
+        normalize_options(&mut location.options);
+    }
+}
+
 /// API input validation. Returns the error message for the panel.
 pub fn validate(host: &Host) -> Result<(), String> {
     let hostname = host.hostname.trim();
@@ -496,6 +611,28 @@ pub fn validate(host: &Host) -> Result<(), String> {
     {
         return Err("hostname only allows letters, numbers, dot, hyphen and asterisk".into());
     }
+    // Aliases end up inside `server_name ...;`, so only DNS names and wildcards: a
+    // semicolon, brace or whitespace there would be nginx config injection.
+    for alias in &host.aliases {
+        let alias = alias.trim();
+        if alias.is_empty() {
+            return Err("an alias cannot be empty".into());
+        }
+        if alias.len() > 253 {
+            return Err(format!("alias \"{alias}\" is longer than 253 characters"));
+        }
+        if !alias
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' || c == '*')
+        {
+            return Err(format!(
+                "alias \"{alias}\" only allows letters, numbers, dot, hyphen and asterisk"
+            ));
+        }
+    }
+    validate_options(&host.upstream_options, "host")?;
+    validate_headers(&host.headers)?;
+
     if !host.id.is_empty()
         && (host.id.len() > 64
             || !host
@@ -610,6 +747,69 @@ fn validate_locations(host: &Host) -> Result<(), String> {
             return Err(format!("path \"{path}\" is duplicated"));
         }
         seen.push(path);
+        validate_options(&location.options, &format!("location \"{path}\""))?;
+    }
+    Ok(())
+}
+
+/// Timeouts above a day make no sense; the body cap keeps the panel from writing absurd values.
+const MAX_TIMEOUT_MS: u32 = 24 * 60 * 60 * 1000;
+const MAX_BODY_KIB: u64 = 10 * 1024 * 1024;
+
+fn validate_options(options: &UpstreamOptions, who: &str) -> Result<(), String> {
+    for (label, value) in [
+        ("connect", options.connect_timeout_ms),
+        ("read", options.read_timeout_ms),
+        ("send", options.send_timeout_ms),
+    ] {
+        if value > MAX_TIMEOUT_MS {
+            return Err(format!("{who}: the {label} timeout cannot exceed 24 hours"));
+        }
+    }
+    if options.max_body_kib > MAX_BODY_KIB {
+        return Err(format!("{who}: the body limit cannot exceed 10 GiB"));
+    }
+    let sni = options.sni.trim();
+    if !sni.is_empty()
+        && (sni.len() > 253
+            || !sni
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_'))
+    {
+        return Err(format!(
+            "{who}: the SNI must be a domain name (no scheme, port or wildcard)"
+        ));
+    }
+    Ok(())
+}
+
+/// Headers go straight into nginx, so name/value are checked for syntax and injection.
+fn validate_headers(headers: &[Header]) -> Result<(), String> {
+    if headers.len() > 32 {
+        return Err("at most 32 headers per host".into());
+    }
+    for header in headers {
+        let name = header.name.trim();
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(format!("header name \"{name}\" is not valid"));
+        }
+        if header.value.len() > 1024 {
+            return Err(format!("header \"{name}\" cannot exceed 1024 characters"));
+        }
+        if header
+            .value
+            .chars()
+            .any(|c| c == '\r' || c == '\n' || c == '"' || c == '\\')
+        {
+            return Err(format!(
+                "header \"{name}\" cannot contain line breaks, quotes or backslashes"
+            ));
+        }
     }
     Ok(())
 }
@@ -729,6 +929,41 @@ mod tests {
     }
 
     #[test]
+    fn los_alias_se_validan_como_dominios() {
+        // nginx writes aliases into `server_name`, so they cannot carry separators.
+        let mut web = host("http://127.0.0.1:3000", true, false);
+        web.aliases = vec!["www.a.local".into(), "*.a.local".into()];
+        assert!(validate(&web).is_ok(), "{:?}", validate(&web));
+
+        web.aliases = vec!["a.local; include /etc/passwd".into()];
+        assert!(validate(&web).is_err());
+
+        web.aliases = vec!["a.local}".into()];
+        assert!(validate(&web).is_err());
+
+        web.aliases = vec!["a.local, b.local".into()];
+        assert!(validate(&web).is_err());
+
+        web.aliases = vec!["x".repeat(254)];
+        assert!(validate(&web).is_err());
+    }
+
+    #[test]
+    fn los_alias_se_normalizan() {
+        let mut aliases = vec![
+            " WWW.A.Local ".into(),
+            "www.a.local".into(),
+            "".into(),
+            "b.a.local".into(),
+        ];
+        normalize_aliases(&mut aliases);
+        assert_eq!(
+            aliases,
+            vec!["www.a.local".to_string(), "b.a.local".to_string()]
+        );
+    }
+
+    #[test]
     fn el_host_default_siempre_existe_y_no_se_borra() {
         let path = temp_path("default");
         let _ = std::fs::remove_file(&path);
@@ -774,12 +1009,16 @@ mod tests {
         web.locations = vec![Location {
             path: "api".into(),
             upstream: "http://10.0.0.5:8080".into(),
+            strip_prefix: false,
+            options: Default::default(),
         }];
         assert!(validate(&web).is_err(), "no leading slash");
 
         web.locations = vec![Location {
             path: "/api".into(),
             upstream: "10.0.0.5:8080".into(),
+            strip_prefix: false,
+            options: Default::default(),
         }];
         assert!(validate(&web).is_err(), "no scheme");
 
@@ -787,10 +1026,14 @@ mod tests {
             Location {
                 path: "/api".into(),
                 upstream: "http://10.0.0.5:8080".into(),
+                strip_prefix: false,
+                options: Default::default(),
             },
             Location {
                 path: "/api".into(),
                 upstream: "http://10.0.0.6:8080".into(),
+                strip_prefix: false,
+                options: Default::default(),
             },
         ];
         assert!(validate(&web).is_err(), "duplicated path");
@@ -798,12 +1041,16 @@ mod tests {
         web.locations = vec![Location {
             path: "/".into(),
             upstream: "http://10.0.0.5:8080".into(),
+            strip_prefix: false,
+            options: Default::default(),
         }];
         assert!(validate(&web).is_err(), "the root already exists");
 
         web.locations = vec![Location {
             path: "/api".into(),
             upstream: "http://10.0.0.5:8080".into(),
+            strip_prefix: false,
+            options: Default::default(),
         }];
         assert!(validate(&web).is_ok(), "{:?}", validate(&web));
     }
