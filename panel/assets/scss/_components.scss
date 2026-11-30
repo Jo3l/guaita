@@ -185,7 +185,7 @@
       background-color 0.15s;
   }
 
-  // ── Hover: relleno animado original de tron
+  // ── Hover: tron's original animated fill
   &:hover:not(:disabled),
   &:focus-visible {
     .button-inside {
@@ -211,7 +211,7 @@
     }
   }
 
-  // ── Texto
+  // ── Text
   .button-text {
     display: inline-flex;
     align-items: center;

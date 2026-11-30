@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Motor de acciones: reglas que vigilan las peticiones que pasan por el core y actúan sobre
-//! ellas (bloquear, responder, redirigir, banear o solo registrar).
+//! Actions engine: rules that watch the requests passing through the core and act on them
+//! (block, respond, redirect, ban or just log).
 //!
-//! Dos familias en el mismo modelo, porque en la práctica son la misma cosa:
+//! Two families in the same model, because in practice they are the same thing:
 //!
-//! - **Por atributos**: se evalúan al recibir la petición (método, ruta, query, agente).
-//! - **Por comportamiento**: se evalúan al recibir la respuesta (status) y cuentan por IP en una
-//!   ventana deslizante, como `findtime`/`maxretry`/`bantime` de fail2ban.
+//! - **By attributes**: evaluated when the request arrives (method, path, query, agent).
+//! - **By behaviour**: evaluated when the response arrives (status) and counted per IP over a
+//!   sliding window, like fail2ban's `findtime`/`maxretry`/`bantime`.
 //!
-//! Las reglas `builtin` vienen sembradas de serie (exploits comunes, escáneres, fuerza bruta en
-//! login). Se pueden desactivar o editar, pero no borrar: son la documentación viva de lo que se
-//! puede hacer con el motor.
+//! The `builtin` rules ship seeded (common exploits, scanners, login brute force). They can be
+//! disabled or edited, but not deleted: they are the living documentation of what the engine can
+//! do.
 //!
-//! El estado vivo (contadores, bans, últimas muestras) está en memoria; las reglas y los bans se
-//! persisten en JSON junto a `hosts.json` para sobrevivir a un reinicio.
+//! Live state (counters, bans, recent samples) lives in memory; rules and bans are persisted to
+//! JSON next to `hosts.json` so they survive a restart.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
@@ -27,19 +27,19 @@ use serde_json::{Value, json};
 
 use crate::flows::FlowSummary;
 
-/// Tope de reglas: más que esto no se revisa en el camino caliente.
+/// Rule cap: nothing beyond this is checked on the hot path.
 pub const MAX_RULES: usize = 200;
-/// Tope de claves (regla, IP) en seguimiento. 100k ≈ 12 MB, el presupuesto del informe.
+/// Cap on tracked (rule, IP) keys. 100k ≈ 12 MB, the budget from the report.
 pub const MAX_TRACKED: usize = 100_000;
-/// Muestras de actividad que guarda el panel.
+/// Activity samples kept for the panel.
 const MAX_HITS: usize = 500;
-/// Cuerpo máximo que se bufferiza para una reescritura dom por defecto.
+/// Maximum body buffered for a DOM rewrite by default.
 pub const DOM_DEFAULT_BYTES: u64 = 1024 * 1024;
-/// Techo duro: por encima de esto no se reescribe, se deja pasar (la memoria manda).
+/// Hard ceiling: above this nothing is rewritten, the response is let through (memory rules).
 pub const DOM_MAX_BYTES: u64 = 8 * 1024 * 1024;
-/// Evidencias que se adjuntan a un ban.
+/// Evidence entries attached to a ban.
 const EVIDENCE: usize = 5;
-/// Una ventana mínima y máxima razonables; por debajo no hay señal, por encima es memoria tirada.
+/// A sensible minimum and maximum window; below there is no signal, above it wastes memory.
 const MIN_WINDOW_S: u64 = 5;
 const MAX_WINDOW_S: u64 = 7 * 24 * 3600;
 
@@ -55,36 +55,36 @@ fn day_index() -> u64 {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Modelo
+// Model
 // ---------------------------------------------------------------------------------------------
 
-/// Qué hace la regla cuando dispara.
+/// What the rule does when it fires.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionKind {
-    /// `403` sin cuerpo: puerta cerrada.
+    /// `403` with no body: door closed.
     Block,
-    /// Status y cuerpo propios.
+    /// Custom status and body.
     Status,
-    /// Redirección con `Location`.
+    /// Redirect with `Location`.
     Redirect,
-    /// Blocklist con TTL (y escalado por reincidencia).
+    /// Blocklist with TTL (and escalation on repeat offences).
     Ban,
-    /// Solo cuenta y deja evidencia en el panel.
+    /// Only counts and leaves evidence in the panel.
     Log,
-    /// Reescribe el cuerpo de la respuesta (HTML/texto): añade un script, cambia un texto…
+    /// Rewrites the response body (HTML/text): adds a script, changes a piece of text…
     Dom,
 }
 
 impl ActionKind {
     pub fn label(self) -> &'static str {
         match self {
-            ActionKind::Block => "Bloquear",
-            ActionKind::Status => "Responder",
-            ActionKind::Redirect => "Redirigir",
-            ActionKind::Ban => "Banear",
-            ActionKind::Log => "Registrar",
-            ActionKind::Dom => "Reescribir",
+            ActionKind::Block => "Block",
+            ActionKind::Status => "Respond",
+            ActionKind::Redirect => "Redirect",
+            ActionKind::Ban => "Ban",
+            ActionKind::Log => "Log",
+            ActionKind::Dom => "Rewrite",
         }
     }
 
@@ -93,22 +93,22 @@ impl ActionKind {
     }
 }
 
-/// Condiciones. Una lista de `status` no vacía convierte la regla en «de respuesta».
+/// Conditions. A non-empty `status` list turns the rule into a response rule.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Conditions {
-    /// Regex sobre la ruta (sin query). Vacío = cualquiera.
+    /// Regex on the path (without the query). Empty = any.
     #[serde(default)]
     pub path: String,
-    /// Regex sobre la query string.
+    /// Regex on the query string.
     #[serde(default)]
     pub query: String,
-    /// Método exacto (`POST`); vacío = cualquiera.
+    /// Exact method (`POST`); empty = any.
     #[serde(default)]
     pub method: String,
-    /// Regex sobre `User-Agent`.
+    /// Regex on `User-Agent`.
     #[serde(default)]
     pub agent: String,
-    /// Status de respuesta que cuentan. No vacío = regla de respuesta.
+    /// Response statuses that count. Non-empty = response rule.
     #[serde(default)]
     pub status: Vec<u16>,
 }
@@ -127,35 +127,35 @@ impl Conditions {
     }
 }
 
-/// Efecto concreto.
+/// Concrete effect.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Action {
     pub kind: ActionKind,
-    /// Para `status` y `redirect`.
+    /// For `status` and `redirect`.
     #[serde(default)]
     pub status: u16,
-    /// Cuerpo de la respuesta para `status`.
+    /// Response body for `status`.
     #[serde(default)]
     pub body: String,
-    /// Destino de la redirección.
+    /// Redirect target.
     #[serde(default)]
     pub to: String,
-    /// Regex sobre el cuerpo de la respuesta (solo `dom`).
+    /// Regex on the response body (`dom` only).
     #[serde(default)]
     pub find: String,
-    /// Sustitución para `find`; admite `$1`, `$2`… de los grupos.
+    /// Replacement for `find`; accepts `$1`, `$2`… from the groups.
     #[serde(default)]
     pub replace: String,
-    /// Tope de cuerpo que se reescribe. 0 = 1 MiB.
+    /// Body cap for rewriting. 0 = 1 MiB.
     #[serde(default)]
     pub max_bytes: u64,
-    /// Duración base del ban.
+    /// Base ban duration.
     #[serde(default = "default_ttl")]
     pub ttl_s: u64,
-    /// Escalado por reincidencia: 1er ban, 2º, 3º… Si se acaba la lista, se usa `ttl_s`.
+    /// Escalation on repeat offences: 1st ban, 2nd, 3rd… When the list runs out, `ttl_s` is used.
     #[serde(default = "default_escalate")]
     pub escalate: Vec<u64>,
-    /// Tope de bans automáticos por día para una misma IP (0 = sin tope).
+    /// Cap on automatic bans per day for a single IP (0 = no cap).
     #[serde(default = "default_max_per_day")]
     pub max_per_day: u32,
 }
@@ -189,7 +189,7 @@ impl Default for Action {
     }
 }
 
-/// Una regla tal como viaja por la API y se persiste.
+/// A rule as it travels over the API and is persisted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rule {
     #[serde(default)]
@@ -199,25 +199,25 @@ pub struct Rule {
     pub description: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Cuenta y muestra lo que habría hecho, sin bloquear nada.
+    /// Counts and shows what it would have done, without blocking anything.
     #[serde(default)]
     pub dry_run: bool,
-    /// Semilla de serie. No se borra.
+    /// Builtin seed. It is not deleted.
     #[serde(default)]
     pub builtin: bool,
-    /// Revisión del texto de serie. Si el fichero trae una más vieja, al arrancar se refrescan
-    /// nombre y descripción: son texto de producto, no datos del usuario.
+    /// Revision of the builtin text. If the file carries an older one, name and description are
+    /// refreshed at startup: they are product text, not user data.
     #[serde(default)]
     pub builtin_rev: u32,
-    /// Host al que se limita la regla. Vacío = todos.
+    /// Host the rule is limited to. Empty = all.
     #[serde(default)]
     pub host_id: String,
     #[serde(default)]
     pub when: Conditions,
-    /// Umbral de impactos dentro de `window_s` para disparar. 0 = a la primera.
+    /// Hit threshold within `window_s` to fire. 0 = on the first one.
     #[serde(default)]
     pub threshold: u32,
-    /// Ventana deslizante en segundos.
+    /// Sliding window in seconds.
     #[serde(default)]
     pub window_s: u64,
     #[serde(default)]
@@ -230,7 +230,7 @@ fn default_true() -> bool {
     true
 }
 
-/// Campos opcionales para `PATCH /api/rules/{id}`: lo que no llega no se toca.
+/// Optional fields for `PATCH /api/rules/{id}`: what does not arrive is not touched.
 #[derive(Debug, Default, Deserialize)]
 pub struct RulePatch {
     #[serde(default)]
@@ -254,7 +254,7 @@ pub struct RulePatch {
 }
 
 impl Rule {
-    /// Regla de biblioteca: se activa por host con un `Binding`.
+    /// Library rule: enabled per host with a `Binding`.
     fn is_global(&self) -> bool {
         self.host_id.trim().is_empty()
     }
@@ -263,37 +263,37 @@ impl Rule {
         self.action.kind == ActionKind::Dom
     }
 
-    /// Regla de respuesta en el sentido fail2ban (status + ban/log). Una regla dom puede
-    /// llevar status, pero solo como filtro de qué respuestas reescribe.
+    /// Response rule in the fail2ban sense (status + ban/log). A DOM rule may
+    /// carry a status, but only as a filter for which responses it rewrites.
     fn is_response_rule(&self) -> bool {
         !self.when.status.is_empty() && !self.is_dom()
     }
 
-    /// Regla fijada a un host concreto desde la API (compatibilidad); las de biblioteca
-    /// necesitan un vínculo explícito.
+    /// Rule pinned to a specific host from the API (compatibility); library rules need an
+    /// explicit binding.
     fn pinned_to(&self, host_id: &str) -> bool {
         !self.is_global() && self.host_id == host_id
     }
 }
 
-/// Activación de una regla de la biblioteca en un host, con parámetros solo para ese host.
+/// Enabling a library rule on a host, with parameters for that host only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Binding {
     #[serde(default)]
     pub rule_id: String,
-    /// Apagada aquí aunque la regla esté activa en la biblioteca.
+    /// Switched off here even if the rule is active in the library.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Sobrescribe la simulación solo en este host.
+    /// Overrides the simulation for this host only.
     #[serde(default)]
     pub dry_run: Option<bool>,
-    /// Sobrescribe los parámetros de la acción (cuerpo, destino, find/replace…) sin cambiar
-    /// el tipo: la biblioteca manda sobre qué hace la regla.
+    /// Overrides the action parameters (body, target, find/replace…) without changing the
+    /// kind: the library decides what the rule does.
     #[serde(default)]
     pub action: Option<Action>,
 }
 
-/// Una reescritura dom ya compilada, lista para aplicarse al cuerpo de una respuesta.
+/// An already compiled DOM rewrite, ready to be applied to a response body.
 #[derive(Clone)]
 pub struct Rewrite {
     pub rule_id: String,
@@ -301,14 +301,14 @@ pub struct Rewrite {
     pub find: regex::bytes::Regex,
     pub replace: String,
     pub max_bytes: usize,
-    /// Filtro de status; vacío = cualquier respuesta.
+    /// Status filter; empty = any response.
     pub statuses: Vec<u16>,
     pub dry_run: bool,
 }
 
 impl Rewrite {
-    /// Aplica la sustitución. El reemplazo admite `$1`, `$2`… y se expande en bytes para no
-    /// romper cuerpos que no son UTF-8.
+    /// Applies the substitution. The replacement accepts `$1`, `$2`… and is expanded in bytes so
+    /// that bodies which are not UTF-8 do not break.
     pub fn apply(&self, body: &[u8]) -> Vec<u8> {
         let template = self.replace.as_bytes();
         self.find
@@ -321,7 +321,7 @@ impl Rewrite {
     }
 }
 
-/// Lo que el plano de datos necesita para reescribir una respuesta concreta.
+/// What the data plane needs to rewrite a given response.
 pub struct RewritePlan {
     pub rewrites: Vec<Rewrite>,
     pub host_id: String,
@@ -331,7 +331,7 @@ pub struct RewritePlan {
 }
 
 impl RewritePlan {
-    /// Tope de buffer: el mayor de las reglas que tocan esta respuesta.
+    /// Buffer cap: the largest among the rules touching this response.
     pub fn cap(&self) -> usize {
         self.rewrites
             .iter()
@@ -342,7 +342,7 @@ impl RewritePlan {
     }
 }
 
-/// Datos de una reescritura para dejar el impacto en la actividad.
+/// Data of a rewrite to record the hit in the activity.
 pub struct RewriteEvent<'a> {
     pub rule_id: &'a str,
     pub host_id: &'a str,
@@ -353,7 +353,7 @@ pub struct RewriteEvent<'a> {
     pub simulated: bool,
 }
 
-/// Vínculo de una regla con un host concreto, si existe.
+/// Binding of a rule to a specific host, if it exists.
 fn binding_for<'a>(
     bindings: &'a HashMap<String, Vec<Binding>>,
     rule_id: &str,
@@ -365,7 +365,7 @@ fn binding_for<'a>(
         .find(|binding| binding.rule_id == rule_id)
 }
 
-/// ¿La regla está activa en este host? La biblioteca sola no actúa: hace falta un vínculo.
+/// Is the rule active on this host? The library alone does nothing: a binding is required.
 fn applies(bindings: &HashMap<String, Vec<Binding>>, rule: &Rule, host_id: &str) -> bool {
     if !rule.enabled {
         return false;
@@ -377,7 +377,7 @@ fn applies(bindings: &HashMap<String, Vec<Binding>>, rule: &Rule, host_id: &str)
     }
 }
 
-/// Copia de la regla con los parámetros que el host sobrescribe.
+/// Copy of the rule with the parameters the host overrides.
 fn effective(rule: &Rule, binding: Option<&Binding>) -> Rule {
     let mut effective = rule.clone();
     if let Some(binding) = binding {
@@ -391,19 +391,19 @@ fn effective(rule: &Rule, binding: Option<&Binding>) -> Rule {
     effective
 }
 
-/// Decisión del motor para una petición.
+/// Engine decision for a request.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Decision {
-    /// Sigue el camino normal.
+    /// Follows the normal path.
     Pass,
-    /// El core responde sin tocar el upstream.
+    /// The core responds without touching the upstream.
     Respond {
         status: u16,
         body: String,
         rule_id: String,
         rule_name: String,
     },
-    /// Redirección.
+    /// Redirect.
     Redirect {
         status: u16,
         to: String,
@@ -430,7 +430,7 @@ impl Decision {
     }
 }
 
-/// Lo que el motor necesita saber de una petición.
+/// What the engine needs to know about a request.
 #[derive(Debug, Clone, Copy)]
 pub struct RequestInfo<'a> {
     pub host_id: &'a str,
@@ -441,22 +441,22 @@ pub struct RequestInfo<'a> {
     pub user_agent: &'a str,
 }
 
-/// Un ban activo.
+/// An active ban.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Ban {
     pub ip: String,
-    /// Host por el que entró el bloqueo. Vacío = ban manual (no es de un host).
+    /// Host the block came through. Empty = manual ban (not from a host).
     #[serde(default)]
     pub host_id: String,
     pub rule_id: String,
     pub rule_name: String,
     pub reason: String,
-    /// Un ban manual cancela y sustituye al automático.
+    /// A manual ban cancels and replaces the automatic one.
     #[serde(default)]
     pub manual: bool,
     pub created_at_ms: u64,
     pub until_ms: u64,
-    /// Cuántas veces se ha baneado a esta IP (para el escalado).
+    /// How many times this IP has been banned (for escalation).
     pub strikes: u32,
     #[serde(default)]
     pub evidence: Vec<Evidence>,
@@ -472,7 +472,7 @@ pub struct Evidence {
     pub status: Option<u16>,
 }
 
-/// Muestra reciente para la pestaña de actividad.
+/// Recent sample for the activity tab.
 #[derive(Debug, Clone, Serialize)]
 pub struct Hit {
     pub ts_ms: u64,
@@ -484,7 +484,7 @@ pub struct Hit {
     pub path: String,
     pub status: Option<u16>,
     pub action: &'static str,
-    /// `true` si la regla está en `dry_run`: se registró pero no se aplicó.
+    /// `true` if the rule is in `dry_run`: it was recorded but not applied.
     pub simulated: bool,
 }
 
@@ -516,15 +516,15 @@ struct BanFile {
 #[derive(Default)]
 struct Inner {
     rules: Vec<Compiled>,
-    /// Clave `(rule_id, ip)`, instantes de los impactos dentro de la ventana.
+    /// Key `(rule_id, ip)`, instants of the hits inside the window.
     counters: HashMap<(String, String), VecDeque<Instant>>,
     bans: HashMap<String, Ban>,
     strikes: HashMap<String, Strike>,
     activity: HashMap<String, RuleActivity>,
     recent: VecDeque<Hit>,
-    /// host_id -> reglas de la biblioteca activas (y sus parámetros) en ese host.
+    /// host_id -> active library rules (and their parameters) on that host.
     bindings: HashMap<String, Vec<Binding>>,
-    /// Regex de las reglas dom ya compiladas; se invalida al editar reglas o vínculos.
+    /// Compiled regexes of the DOM rules; invalidated when rules or bindings are edited.
     dom_cache: HashMap<(String, String), DomCompiled>,
 }
 
@@ -546,19 +546,19 @@ pub struct RuleStore {
 }
 
 impl RuleStore {
-    /// Carga reglas y bans. Si no hay fichero de reglas, siembra las de serie.
+    /// Loads rules and bans. If there is no rules file, it seeds the builtin ones.
     pub fn load(rules_path: &Path, bans_path: &Path) -> RuleStore {
         let (loaded, bindings) = read_rules_file(rules_path);
         let seeded = loaded.is_empty();
         let mut rules = if seeded { builtin_rules() } else { loaded };
-        // Una versión nueva puede traer reglas de ejemplo que el fichero aún no tiene.
+        // A new version may bring example rules the file does not have yet.
         for builtin in builtin_rules() {
             if !rules.iter().any(|rule| rule.id == builtin.id) {
                 rules.push(builtin);
             }
         }
-        // Nombre y descripción de las reglas de serie son texto de producto: si el fichero
-        // trae una revisión vieja, se refresca el texto sin tocar condiciones, acción ni estado.
+        // Name and description of builtin rules are product text: if the file carries an
+        // old revision, the text is refreshed without touching conditions, action or state.
         let mut refreshed = false;
         for builtin in builtin_rules() {
             if let Some(stored) = rules.iter_mut().find(|rule| rule.id == builtin.id)
@@ -618,8 +618,8 @@ impl RuleStore {
             .map(|compiled| compiled.rule.clone())
     }
 
-    /// Un host sin vínculos es un host nuevo o migrado: adopta las reglas de serie para no
-    /// perder la protección de fábrica. Un host con la lista vacía ya se configuró a mano.
+    /// A host without bindings is a new or migrated host: it adopts the builtin rules so the
+    /// factory protection is not lost. A host with an empty list was configured by hand already.
     pub fn ensure_host(&self, host_id: &str) {
         if host_id.trim().is_empty() {
             return;
@@ -643,14 +643,14 @@ impl RuleStore {
         self.persist_rules_locked(&inner);
     }
 
-    /// Siembra los vínculos de todos los hosts al arrancar (migración de instalaciones).
+    /// Seeds the bindings of every host at startup (migrating installations).
     pub fn sync_hosts(&self, hosts: &[crate::hosts::Host]) {
         for host in hosts {
             self.ensure_host(&host.id);
         }
     }
 
-    /// Vínculos activos de un host, ya filtrados a reglas que existen.
+    /// Active bindings of a host, already filtered to rules that exist.
     pub fn host_bindings(&self, host_id: &str) -> Vec<Binding> {
         let inner = self.inner.lock().unwrap();
         inner
@@ -670,11 +670,11 @@ impl RuleStore {
             .unwrap_or_default()
     }
 
-    /// Activa o reconfigura una regla en un host. El tipo de acción no se puede cambiar:
-    /// eso se hace en la biblioteca.
+    /// Enables or reconfigures a rule on a host. The action kind cannot be changed:
+    /// that is done in the library.
     pub fn upsert_binding(&self, host_id: &str, binding: Binding) -> Result<Binding, String> {
         if host_id.trim().is_empty() {
-            return Err("host inválido".to_string());
+            return Err("invalid host".to_string());
         }
         let mut inner = self.inner.lock().unwrap();
         let rule = inner
@@ -682,11 +682,11 @@ impl RuleStore {
             .iter()
             .find(|compiled| compiled.rule.id == binding.rule_id)
             .map(|compiled| compiled.rule.clone())
-            .ok_or_else(|| "regla no encontrada".to_string())?;
+            .ok_or_else(|| "rule not found".to_string())?;
         if let Some(action) = &binding.action
             && action.kind != rule.action.kind
         {
-            return Err("la configuración por host no puede cambiar el tipo de acción".to_string());
+            return Err("per-host configuration cannot change the action kind".to_string());
         }
         validate(&effective(&rule, Some(&binding)))?;
         {
@@ -701,7 +701,7 @@ impl RuleStore {
         Ok(binding)
     }
 
-    /// Olvida los vínculos de un host borrado.
+    /// Forgets the bindings of a deleted host.
     pub fn forget_host(&self, host_id: &str) {
         let mut inner = self.inner.lock().unwrap();
         if inner.bindings.remove(host_id).is_some() {
@@ -710,7 +710,7 @@ impl RuleStore {
         }
     }
 
-    /// Quita la regla de un host. Devuelve `false` si no estaba.
+    /// Removes the rule from a host. Returns `false` if it was not there.
     pub fn remove_binding(&self, host_id: &str, rule_id: &str) -> bool {
         let mut inner = self.inner.lock().unwrap();
         let removed = inner
@@ -729,7 +729,7 @@ impl RuleStore {
         removed
     }
 
-    /// Reglas dom que tocan esta petición, compiladas contra el catálogo y los vínculos.
+    /// DOM rules touching this request, compiled against the catalogue and the bindings.
     pub fn rewrites(&self, req: &RequestInfo<'_>) -> Vec<Rewrite> {
         let mut inner = self.inner.lock().unwrap();
         let indexes: Vec<usize> = inner
@@ -761,7 +761,7 @@ impl RuleStore {
                     Ok(regex) => {
                         inner.dom_cache.insert(key.clone(), DomCompiled { regex });
                     }
-                    // Una regla que llegó corrupta no tumba el camino caliente.
+                    // A rule that arrived corrupt does not take the hot path down.
                     Err(_) => continue,
                 }
             }
@@ -781,7 +781,7 @@ impl RuleStore {
         out
     }
 
-    /// Deja constancia de una reescritura aplicada (o simulada) en la actividad.
+    /// Records an applied (or simulated) rewrite in the activity.
     pub fn note_rewrite(&self, event: &RewriteEvent<'_>) {
         let mut inner = self.inner.lock().unwrap();
         let Some(rule) = inner
@@ -803,11 +803,11 @@ impl RuleStore {
         record_hit(&mut inner, &rule, &req, Some(event.status), event.simulated);
     }
 
-    /// Crea una regla. El id se deriva del nombre si no viene.
+    /// Creates a rule. The id is derived from the name if none is given.
     pub fn create(&self, mut rule: Rule) -> Result<Rule, String> {
         let mut inner = self.inner.lock().unwrap();
         if inner.rules.len() >= MAX_RULES {
-            return Err(format!("máximo de {MAX_RULES} reglas"));
+            return Err(format!("maximum of {MAX_RULES} rules"));
         }
         rule.builtin = false;
         rule.builtin_rev = 0;
@@ -820,14 +820,14 @@ impl RuleStore {
         Ok(rule)
     }
 
-    /// Actualiza solo lo que llega.
+    /// Updates only what arrives.
     pub fn update(&self, id: &str, patch: RulePatch) -> Result<Rule, String> {
         let mut inner = self.inner.lock().unwrap();
         let index = inner
             .rules
             .iter()
             .position(|compiled| compiled.rule.id == id)
-            .ok_or_else(|| "regla no encontrada".to_string())?;
+            .ok_or_else(|| "rule not found".to_string())?;
         let mut rule = inner.rules[index].rule.clone();
         if let Some(name) = patch.name {
             rule.name = name;
@@ -858,14 +858,14 @@ impl RuleStore {
         }
         validate(&rule)?;
         inner.rules[index] = Compiled::try_new(rule.clone())?;
-        // Al cambiar una regla, sus contadores viejos solo confunden.
+        // When a rule changes, its old counters only confuse.
         inner.counters.retain(|(rule_id, _), _| rule_id != id);
         inner.dom_cache.clear();
         self.persist_rules_locked(&inner);
         Ok(rule)
     }
 
-    /// Borra una regla propia. Las de serie se desactivan, no se borran.
+    /// Deletes a user rule. Builtin ones are disabled, not deleted.
     pub fn delete(&self, id: &str) -> Result<bool, String> {
         let mut inner = self.inner.lock().unwrap();
         let Some(index) = inner
@@ -876,7 +876,7 @@ impl RuleStore {
             return Ok(false);
         };
         if inner.rules[index].rule.builtin {
-            return Err("las reglas de ejemplo se desactivan, no se borran".to_string());
+            return Err("builtin rules are disabled, not deleted".to_string());
         }
         inner.rules.remove(index);
         inner.counters.retain(|(rule_id, _), _| rule_id != id);
@@ -888,7 +888,7 @@ impl RuleStore {
         Ok(true)
     }
 
-    /// Ban activo para una IP, si lo hay.
+    /// Active ban for an IP, if there is one.
     pub fn is_banned(&self, ip: &str) -> Option<Ban> {
         if ip.trim().is_empty() {
             return None;
@@ -904,7 +904,7 @@ impl RuleStore {
         }
     }
 
-    /// Evalúa las reglas de petición. Registra impacto y, si toca, devuelve la acción.
+    /// Evaluates the request rules. Records the hit and, when due, returns the action.
     pub fn check_request(&self, req: &RequestInfo<'_>) -> Decision {
         if is_allowlisted(req.client_ip) {
             return Decision::Pass;
@@ -975,10 +975,10 @@ impl RuleStore {
                     }
                 }
                 ActionKind::Log => {}
-                // Las dom no responden aquí: se aplican al cuerpo de la respuesta.
+                // DOM rules do not respond here: they apply to the response body.
                 ActionKind::Dom => {}
             }
-            // Una respuesta del core corta la cadena: la siguiente regla no tiene nada que ver.
+            // A core response cuts the chain: the next rule has nothing to do with it.
             if !matches!(decision, Decision::Pass) {
                 break;
             }
@@ -986,7 +986,7 @@ impl RuleStore {
         decision
     }
 
-    /// Evalúa las reglas de respuesta (contadores tipo fail2ban) y devuelve el ban nuevo si lo hay.
+    /// Evaluates the response rules (fail2ban-style counters) and returns the new ban, if any.
     pub fn observe_response(&self, req: &RequestInfo<'_>, status: u16) -> Option<Ban> {
         if is_allowlisted(req.client_ip) {
             return None;
@@ -1033,11 +1033,11 @@ impl RuleStore {
         let now = now_ms();
         inner.bans.retain(|_, ban| ban.until_ms > now);
         let mut list: Vec<Ban> = inner.bans.values().cloned().collect();
-        list.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+        list.sort_by_key(|ban| std::cmp::Reverse(ban.created_at_ms));
         list
     }
 
-    /// Levanta un ban. Devuelve `false` si no existía.
+    /// Lifts a ban. Returns `false` if it did not exist.
     pub fn unban(&self, ip: &str) -> bool {
         let mut inner = self.inner.lock().unwrap();
         let removed = inner.bans.remove(ip).is_some();
@@ -1047,11 +1047,11 @@ impl RuleStore {
         removed
     }
 
-    /// Ban manual: cancela el automático para esa IP hasta que expire.
+    /// Manual ban: cancels the automatic one for that IP until it expires.
     pub fn ban_manual(&self, ip: &str, ttl_s: u64, reason: &str) -> Result<Ban, String> {
         let ip = ip.trim();
         if ip.parse::<IpAddr>().is_err() {
-            return Err("IP inválida".to_string());
+            return Err("invalid IP".to_string());
         }
         let mut inner = self.inner.lock().unwrap();
         let strikes = inner.strikes.entry(ip.to_string()).or_default();
@@ -1073,7 +1073,7 @@ impl RuleStore {
         Ok(ban)
     }
 
-    /// Resumen completo para el panel: reglas, actividad, bans y totales.
+    /// Full summary for the panel: rules, activity, bans and totals.
     pub fn overview(&self) -> Value {
         let mut inner = self.inner.lock().unwrap();
         let now = now_ms();
@@ -1089,7 +1089,7 @@ impl RuleStore {
             .collect();
         let enabled = rules.iter().filter(|rule| rule.enabled).count();
         let mut bans: Vec<Ban> = inner.bans.values().cloned().collect();
-        bans.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+        bans.sort_by_key(|ban| std::cmp::Reverse(ban.created_at_ms));
         let recent: Vec<Hit> = inner.recent.iter().rev().cloned().collect();
         let hits_24h = recent.len();
         let blocked = recent
@@ -1114,7 +1114,7 @@ impl RuleStore {
         })
     }
 
-    /// Prueba una regla contra flujos ya vistos, sin tocar contadores ni bans.
+    /// Tests a rule against flows already seen, without touching counters or bans.
     pub fn simulate(&self, id: &str, flows: &[FlowSummary]) -> Result<Value, String> {
         let (compiled, bindings) = {
             let inner = self.inner.lock().unwrap();
@@ -1122,7 +1122,7 @@ impl RuleStore {
                 .rules
                 .iter()
                 .find(|compiled| compiled.rule.id == id)
-                .ok_or_else(|| "regla no encontrada".to_string())?;
+                .ok_or_else(|| "rule not found".to_string())?;
             (
                 Compiled::try_new(found.rule.clone())?,
                 inner.bindings.clone(),
@@ -1137,7 +1137,7 @@ impl RuleStore {
             if !applies(&bindings, rule, &flow.host_id) {
                 continue;
             }
-            // El resumen guarda `path` con query: se separa aquí para aplicar las dos condiciones.
+            // The summary stores `path` with the query: it is split here to apply both conditions.
             let (path, query) = flow
                 .path
                 .split_once('?')
@@ -1153,7 +1153,7 @@ impl RuleStore {
             if !matches_request(&compiled, &req) {
                 continue;
             }
-            // Status no vacío = filtro (reglas de respuesta y reglas dom con status).
+            // Non-empty status = filter (response rules and DOM rules with a status).
             if !rule.when.status.is_empty() {
                 let counts = flow
                     .status
@@ -1248,7 +1248,7 @@ impl Compiled {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Evaluación
+// Evaluation
 // ---------------------------------------------------------------------------------------------
 
 fn matches_request(compiled: &Compiled, req: &RequestInfo<'_>) -> bool {
@@ -1274,7 +1274,7 @@ fn matches_request(compiled: &Compiled, req: &RequestInfo<'_>) -> bool {
     true
 }
 
-/// Suma un impacto y dice si la regla alcanza su umbral. Sin umbral, siempre dispara.
+/// Adds a hit and says whether the rule reaches its threshold. Without one it always fires.
 fn crosses_threshold(inner: &mut Inner, rule: &Rule, ip: &str, now: Instant) -> bool {
     if rule.threshold == 0 || rule.window_s == 0 {
         return true;
@@ -1291,8 +1291,8 @@ fn crosses_threshold(inner: &mut Inner, rule: &Rule, ip: &str, now: Instant) -> 
             }
         }
         entry.push_back(now);
-        // Solo se guardan los últimos `threshold` impactos: la memoria no crece con el tráfico y
-        // el umbral sigue midiendo la misma ventana.
+        // Only the last `threshold` hits are kept: memory does not grow with traffic and the
+        // threshold still measures the same window.
         while entry.len() > rule.threshold as usize {
             entry.pop_front();
         }
@@ -1320,7 +1320,7 @@ fn record_hit(
     if inner.recent.len() >= MAX_HITS {
         inner.recent.pop_front();
     }
-    // Código estable: la etiqueta la pone el panel en su idioma.
+    // Stable code: the panel supplies the label in its own language.
     let action = match rule.action.kind {
         ActionKind::Block => "block",
         ActionKind::Status => "respond",
@@ -1345,7 +1345,7 @@ fn record_hit(
 
 fn place_ban(inner: &mut Inner, rule: &Rule, req: &RequestInfo<'_>) -> Option<Ban> {
     let ip = req.client_ip.to_string();
-    // Si ya está baneada, no se suma otro strike: el ban vigente manda hasta que expire.
+    // If it is already banned, no extra strike is added: the current ban rules until it expires.
     if let Some(existing) = inner.bans.get(&ip)
         && existing.until_ms > now_ms()
     {
@@ -1369,7 +1369,7 @@ fn place_ban(inner: &mut Inner, rule: &Rule, req: &RequestInfo<'_>) -> Option<Ba
         .unwrap_or(rule.action.ttl_s)
         .max(60);
 
-    // Tope diario: un ban cada X no puede convertirse en una escalada infinita.
+    // Daily cap: one ban every X cannot turn into an endless escalation.
     if rule.action.max_per_day > 0 && today > rule.action.max_per_day {
         return None;
     }
@@ -1402,7 +1402,7 @@ fn place_ban(inner: &mut Inner, rule: &Rule, req: &RequestInfo<'_>) -> Option<Ba
         strikes: count,
         evidence,
     };
-    // El contador se vacía: la IP ya está bloqueada, no hace falta seguir acumulando.
+    // The counter is cleared: the IP is already blocked, there is no need to keep accumulating.
     inner
         .counters
         .retain(|(_, key_ip), _| key_ip.as_str() != ip.as_str());
@@ -1410,10 +1410,10 @@ fn place_ban(inner: &mut Inner, rule: &Rule, req: &RequestInfo<'_>) -> Option<Ba
     Some(ban)
 }
 
-/// Rangos privados y loopback: la allowlist siempre gana (AGENTS.md).
+/// Private ranges and loopback: the allowlist always wins (AGENTS.md).
 pub fn is_allowlisted(ip: &str) -> bool {
     let Ok(addr) = ip.trim().parse::<IpAddr>() else {
-        // Sin IP fiable (petición sin X-Forwarded-For) no se banea a ciegas.
+        // Without a reliable IP (request with no X-Forwarded-For) nothing is banned blindly.
         return true;
     };
     match addr {
@@ -1446,7 +1446,7 @@ fn normalize_status(status: u16, fallback: u16) -> u16 {
     }
 }
 
-/// Máximo de marcas dentro de una ventana deslizante, en cualquier punto de la serie.
+/// Maximum number of marks inside a sliding window, at any point of the series.
 fn max_in_window(times: &[u64], window_ms: u64) -> usize {
     if window_ms == 0 || times.is_empty() {
         return times.len();
@@ -1463,30 +1463,30 @@ fn max_in_window(times: &[u64], window_ms: u64) -> usize {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Validación y utilidades
+// Validation and utilities
 // ---------------------------------------------------------------------------------------------
 
 pub fn validate(rule: &Rule) -> Result<(), String> {
     if rule.name.trim().is_empty() {
-        return Err("la regla necesita un nombre".to_string());
+        return Err("the rule needs a name".to_string());
     }
     if rule.name.chars().count() > 80 {
-        return Err("el nombre no puede pasar de 80 caracteres".to_string());
+        return Err("the name cannot exceed 80 characters".to_string());
     }
     if rule.host_id.contains('/') || rule.host_id.contains('\\') {
-        return Err("host_id inválido".to_string());
+        return Err("invalid host_id".to_string());
     }
     if rule.when.is_empty() {
-        return Err("la regla no tiene ninguna condición".to_string());
+        return Err("the rule has no conditions".to_string());
     }
     if rule.threshold > 0 && rule.window_s < MIN_WINDOW_S {
         return Err(format!(
-            "una regla con umbral necesita una ventana de al menos {MIN_WINDOW_S} s"
+            "a rule with a threshold needs a window of at least {MIN_WINDOW_S} s"
         ));
     }
     if rule.window_s > MAX_WINDOW_S {
         return Err(format!(
-            "la ventana no puede pasar de {} días",
+            "the window cannot exceed {} days",
             MAX_WINDOW_S / 86_400
         ));
     }
@@ -1497,74 +1497,72 @@ pub fn validate(rule: &Rule) -> Result<(), String> {
             .iter()
             .any(|status| !(100..=599).contains(status))
     {
-        return Err("status fuera de rango".to_string());
+        return Err("status out of range".to_string());
     }
     if rule.is_response_rule() && !rule.action.kind.can_run_on_response() {
         return Err(
-            "una regla de respuesta solo puede banear o registrar: la respuesta ya se envió"
-                .to_string(),
+            "a response rule can only ban or log: the response has already been sent".to_string(),
         );
     }
     match rule.action.kind {
         ActionKind::Status => {
             if !(100..=599).contains(&rule.action.status) {
-                return Err("la respuesta necesita un status entre 100 y 599".to_string());
+                return Err("the response needs a status between 100 and 599".to_string());
             }
         }
         ActionKind::Redirect => {
             if !(300..=399).contains(&rule.action.status) {
-                return Err("una redirección necesita un status 3xx".to_string());
+                return Err("a redirect needs a 3xx status".to_string());
             }
             let to = rule.action.to.trim();
             if to.is_empty() {
-                return Err("la redirección necesita un destino".to_string());
+                return Err("the redirect needs a target".to_string());
             }
             if !(to.starts_with("http://") || to.starts_with("https://") || to.starts_with('/')) {
-                return Err("el destino debe ser http(s):// o una ruta absoluta".to_string());
+                return Err("the target must be http(s):// or an absolute path".to_string());
             }
         }
         ActionKind::Ban => {
             if rule.action.ttl_s < 60 {
-                return Err("un ban de menos de 60 s no sirve de nada".to_string());
+                return Err("a ban shorter than 60 s is pointless".to_string());
             }
             for step in &rule.action.escalate {
                 if *step < 60 {
-                    return Err("cada escalón del ban debe durar al menos 60 s".to_string());
+                    return Err("each ban step must last at least 60 s".to_string());
                 }
             }
         }
         ActionKind::Dom => {
             if rule.when.path.trim().is_empty() && rule.when.query.trim().is_empty() {
                 return Err(
-                    "una regla dom necesita una ruta o una query que decida cuándo reescribir"
-                        .to_string(),
+                    "a DOM rule needs a path or a query that decides when to rewrite".to_string(),
                 );
             }
             if rule.threshold > 0 || rule.window_s > 0 {
                 return Err(
-                    "una regla dom se aplica a cada respuesta: no lleva umbral ni ventana"
+                    "a DOM rule applies to every response: it carries no threshold or window"
                         .to_string(),
                 );
             }
             let find = rule.action.find.trim();
             if find.is_empty() {
-                return Err("la regla dom necesita un patrón que buscar en el cuerpo".to_string());
+                return Err("the DOM rule needs a pattern to look for in the body".to_string());
             }
-            regex::bytes::Regex::new(find).map_err(|err| format!("patrón dom inválido: {err}"))?;
+            regex::bytes::Regex::new(find).map_err(|err| format!("invalid DOM pattern: {err}"))?;
             if rule.action.replace.len() > 8192 {
-                return Err("el texto de reemplazo no puede pasar de 8 KiB".to_string());
+                return Err("the replacement text cannot exceed 8 KiB".to_string());
             }
             if rule.action.max_bytes > DOM_MAX_BYTES {
                 return Err(format!(
-                    "el tope de reescritura no puede pasar de {} MiB",
+                    "the rewrite cap cannot exceed {} MiB",
                     DOM_MAX_BYTES / (1024 * 1024)
                 ));
             }
         }
         ActionKind::Block | ActionKind::Log => {}
     }
-    // Compilar una vez aquí convierte un patrón roto en un error de formulario, no en una regla
-    // que nunca coincide.
+    // Compiling once here turns a broken pattern into a form error, not into a rule
+    // that never matches.
     Compiled::try_new(rule.clone())?;
     Ok(())
 }
@@ -1576,7 +1574,7 @@ fn unique_id(inner: &Inner, wanted: &str, name: &str) -> Result<String, String> 
         slug(wanted)
     };
     if base.is_empty() {
-        return Err("no se pudo derivar un id del nombre".to_string());
+        return Err("could not derive an id from the name".to_string());
     }
     let mut candidate = base.clone();
     let mut suffix = 2;
@@ -1588,7 +1586,7 @@ fn unique_id(inner: &Inner, wanted: &str, name: &str) -> Result<String, String> 
         candidate = format!("{base}-{suffix}");
         suffix += 1;
         if suffix > 999 {
-            return Err("demasiadas reglas con el mismo nombre".to_string());
+            return Err("too many rules with the same name".to_string());
         }
     }
     Ok(candidate)
@@ -1671,11 +1669,11 @@ fn compile_all(rules: &[Rule]) -> Vec<Compiled> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Reglas de serie
+// Builtin rules
 // ---------------------------------------------------------------------------------------------
 
-/// Versión del texto de las reglas de serie. Subirla al retocar nombres o descripciones hace
-/// que las instalaciones existentes adopten el texto nuevo al arrancar.
+/// Version of the builtin rule text. Bumping it when names or descriptions are touched makes
+/// existing installations adopt the new text at startup.
 const BUILTIN_REV: u32 = 1;
 
 fn rule(
@@ -1704,9 +1702,9 @@ fn rule(
     }
 }
 
-/// Las reglas que vienen con el producto. Son la respuesta a «¿qué puedo hacer con esto?»:
-/// los exploits comunes de Nginx Proxy Manager, el caso fail2ban del login y un ejemplo en
-/// simulación de escáneres conocidos.
+/// The rules that ship with the product. They answer "what can I do with this?":
+/// the common exploits from Nginx Proxy Manager, the fail2ban login case and a
+/// simulated example of known scanners.
 pub fn builtin_rules() -> Vec<Rule> {
     let mut list = vec![
         rule(
@@ -1809,7 +1807,7 @@ pub fn builtin_rules() -> Vec<Rule> {
             },
         ),
     ];
-    // El ejemplo de escáneres se entrega en simulación: es la lección de «mira antes de activar».
+    // The scanner example ships in simulation: it is the "look before you enable" lesson.
     if let Some(scanner) = list.iter_mut().find(|rule| rule.id == "scanner-agents") {
         scanner.dry_run = true;
     }
@@ -1821,7 +1819,7 @@ mod tests {
     use super::*;
 
     fn temp_store() -> (RuleStore, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("temporal");
+        let dir = tempfile::tempdir().expect("temporary");
         let store = RuleStore::load(
             &dir.path().join("rules.json"),
             &dir.path().join("bans.json"),
@@ -1888,10 +1886,10 @@ mod tests {
         assert!(store.observe_response(&req, 401).is_none());
         let ban = store
             .observe_response(&req, 401)
-            .expect("ban al tercer fallo");
+            .expect("ban on the third failure");
         assert_eq!(ban.rule_id, "login-bruteforce");
         assert_eq!(ban.strikes, 1);
-        // 1 h de ban y el cuarto intento ni llega al motor.
+        // 1 h ban, and the fourth attempt never even reaches the engine.
         assert!(ban.until_ms - ban.created_at_ms >= 3_600_000);
         assert!(store.is_banned("203.0.113.9").is_some());
     }
@@ -1912,7 +1910,7 @@ mod tests {
                 store.observe_response(&req, 401);
             }
             if let Some(ban) = store.is_banned("203.0.113.10") {
-                // El ban de la ronda anterior se sustituye por el nuevo
+                // The ban from the previous round is replaced by the new one
                 assert!(ban.until_ms - ban.created_at_ms >= expected_ttl);
             }
             store.unban("203.0.113.10");
@@ -1939,7 +1937,7 @@ mod tests {
     #[test]
     fn dry_run_registra_sin_bloquear() {
         let (store, _dir) = temp_store();
-        // El escáner viene en simulación.
+        // The scanner ships in simulation.
         let scanner = RequestInfo {
             host_id: "web",
             method: "GET",
@@ -1962,8 +1960,10 @@ mod tests {
     #[test]
     fn reglas_de_serie_no_se_borran() {
         let (store, _dir) = temp_store();
-        let err = store.delete("login-bruteforce").expect_err("no se borra");
-        assert!(err.contains("desactivan"));
+        let err = store
+            .delete("login-bruteforce")
+            .expect_err("it is not deleted");
+        assert!(err.contains("disabled"));
     }
 
     #[test]
@@ -2008,7 +2008,9 @@ mod tests {
             error: None,
         })
         .collect();
-        let result = store.simulate("login-bruteforce", &flows).expect("simula");
+        let result = store
+            .simulate("login-bruteforce", &flows)
+            .expect("simulates");
         let offenders = result["offenders"].as_array().expect("offenders");
         assert_eq!(offenders.len(), 1);
         assert_eq!(offenders[0]["ip"], "203.0.113.20");
@@ -2051,9 +2053,9 @@ mod tests {
             client_ip: "203.0.113.40",
             user_agent: "curl/8",
         };
-        // Un host sin vínculos no hereda la biblioteca.
+        // A host without bindings does not inherit the library.
         assert_eq!(store.check_request(&otro), Decision::Pass);
-        // Al sembrarlo adopta las reglas de serie; al quitar una, deja de verla.
+        // Seeding it makes it adopt the builtin rules; removing one makes it stop seeing it.
         store.ensure_host("otro");
         assert_eq!(store.check_request(&otro).status(), Some(404));
         assert!(store.remove_binding("otro", "exploits-paths"));
@@ -2063,7 +2065,7 @@ mod tests {
     #[test]
     fn el_host_puede_sobrescribir_los_parametros() {
         let (store, _dir) = temp_store();
-        let rule = store.get("exploits-paths").expect("regla");
+        let rule = store.get("exploits-paths").expect("rule");
         let mut action = rule.action.clone();
         action.status = 410;
         store
@@ -2076,10 +2078,10 @@ mod tests {
                     action: Some(action),
                 },
             )
-            .expect("vínculo");
+            .expect("binding");
         let decision = store.check_request(&info("/.git/config", "", "203.0.113.41"));
         assert_eq!(decision.status(), Some(410));
-        // Otro host conserva el 404 de la biblioteca.
+        // Another host keeps the library's 404.
         store.ensure_host("otro");
         let otro = RequestInfo {
             host_id: "otro",
@@ -2119,8 +2121,8 @@ mod tests {
                 },
                 created_at_ms: 0,
             })
-            .expect("regla dom");
-        // Sin vínculo no toca nada.
+            .expect("DOM rule");
+        // Without a binding it touches nothing.
         assert!(store.rewrites(&info("/", "", "203.0.113.50")).is_empty());
         store
             .upsert_binding(
@@ -2132,13 +2134,13 @@ mod tests {
                     action: None,
                 },
             )
-            .expect("vínculo");
+            .expect("binding");
         let rewrites = store.rewrites(&info("/", "", "203.0.113.50"));
         assert_eq!(rewrites.len(), 1);
-        let body = rewrites[0].apply(b"<html><body>hola</body></html>");
+        let body = rewrites[0].apply(b"<html><body>hello</body></html>");
         let text = String::from_utf8_lossy(&body);
         assert!(text.contains("banner.js"));
-        // Una ruta que no casa no reescribe.
+        // A path that does not match does not rewrite.
         assert!(
             store
                 .rewrites(&info("/otra", "", "203.0.113.50"))
@@ -2154,7 +2156,7 @@ mod tests {
         rule.action.find = "(".to_string();
         assert!(validate(&rule).is_err());
         rule.action.find = "</body>".to_string();
-        // El builtin solo tiene path: vale; sin path ni query, no.
+        // The builtin only has a path: that is fine; with neither path nor query, no.
         rule.when.path.clear();
         assert!(validate(&rule).is_err());
     }

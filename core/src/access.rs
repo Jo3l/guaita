@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Listas de acceso: usuarios con contraseña (basic auth de nginx) y listas que agrupan usuarios
-//! con reglas de IP.
+//! Access lists: users with a password (nginx basic auth) and lists that group users
+//! with IP rules.
 //!
-//! nginx no entiende argon2, y la contraseña del panel no se reutiliza: aquí se guarda el hash
-//! `$apr1$` (el MD5 de Apache), que es el que `auth_basic` valida sin módulos extra. El fichero
-//! `htpasswd` de cada host se regenera en cada apply, antes de `nginx -t`.
+//! nginx does not understand argon2, and the panel password is not reused: the `$apr1$` hash
+//! (Apache's MD5) is stored here, the one `auth_basic` validates without extra modules. Each
+//! host's `htpasswd` file is regenerated on every apply, before `nginx -t`.
 //!
-//! Un host puede vincular listas enteras y usuarios sueltos: el resultado es la unión.
+//! A host can link whole lists and standalone users: the result is the union.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -17,13 +17,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::hosts::Host;
 
-/// Topes: una lista con cientos de usuarios es señal de que algo se está haciendo mal.
+/// Limits: a list with hundreds of users means something is being done wrong.
 pub const MAX_USERS: usize = 200;
 pub const MAX_LISTS: usize = 100;
-/// Contraseña mínima de un usuario de acceso (no es la del panel).
+/// Minimum password length for an access user (it is not the panel one).
 const MIN_PASSWORD: usize = 4;
 const MAX_NAME: usize = 64;
-/// Caracteres que rompen el fichero `htpasswd` (separador y saltos de línea).
+/// Characters that break the `htpasswd` file (separator and line breaks).
 const BAD_NAME: [char; 3] = [':', '\n', '\r'];
 
 fn now_ms() -> u64 {
@@ -33,12 +33,12 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-/// Usuario de acceso. La contraseña no se guarda: solo el hash `$apr1$`.
+/// Access user. The password is not stored: only the `$apr1$` hash.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccessUser {
     #[serde(default)]
     pub id: String,
-    /// Nombre de usuario que se teclea en el diálogo del navegador.
+    /// User name typed in the browser dialog.
     pub name: String,
     /// `$apr1$<salt>$<hash>`.
     #[serde(default)]
@@ -47,19 +47,19 @@ pub struct AccessUser {
     pub created_at_ms: u64,
 }
 
-/// Lista de acceso: un grupo de usuarios y, opcionalmente, reglas de IP.
+/// Access list: a group of users and, optionally, IP rules.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct AccessList {
     #[serde(default)]
     pub id: String,
     pub name: String,
-    /// Ids de usuario.
+    /// User ids.
     #[serde(default)]
     pub users: Vec<String>,
-    /// IPs o redes que pasan sin contraseña (`10.0.0.0/8`, `192.168.1.20`).
+    /// IPs or networks that get through without a password (`10.0.0.0/8`, `192.168.1.20`).
     #[serde(default)]
     pub allow: Vec<String>,
-    /// IPs o redes que se rechazan siempre.
+    /// IPs or networks that are always rejected.
     #[serde(default)]
     pub deny: Vec<String>,
 }
@@ -72,7 +72,7 @@ struct AccessFile {
     lists: Vec<AccessList>,
 }
 
-/// Lo que nginx necesita de un host: usuarios para `auth_basic` y reglas de IP.
+/// What nginx needs from a host: users for `auth_basic` and IP rules.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HostAccess {
     pub users: Vec<AccessUser>,
@@ -123,7 +123,7 @@ impl AccessStore {
         lists
     }
 
-    /// Un usuario con la contraseña ya cifrada. `password` vacío al editar conserva la actual.
+    /// A user with the password already hashed. An empty `password` when editing keeps the current one.
     pub fn upsert_user(
         &self,
         user: AccessUser,
@@ -131,11 +131,11 @@ impl AccessStore {
     ) -> Result<AccessUser, String> {
         let name = user.name.trim().to_string();
         if name.is_empty() {
-            return Err("el usuario necesita un nombre".into());
+            return Err("the user needs a name".into());
         }
         if name.chars().count() > MAX_NAME || name.chars().any(|c| BAD_NAME.contains(&c)) {
             return Err(format!(
-                "el nombre no puede pasar de {MAX_NAME} caracteres ni llevar «:»"
+                "the name cannot exceed {MAX_NAME} characters nor contain \":\""
             ));
         }
         let mut data = self.data.lock().unwrap();
@@ -151,14 +151,14 @@ impl AccessStore {
             data.users.iter().position(|u| u.id == out.id)
         };
         if let Some(index) = existing {
-            // Renombrar a un nombre ya usado por otro id no vale.
+            // Renaming to a name already used by another id is not allowed.
             if data
                 .users
                 .iter()
                 .enumerate()
                 .any(|(i, u)| i != index && u.name.eq_ignore_ascii_case(&name))
             {
-                return Err(format!("ya hay un usuario llamado {name}"));
+                return Err(format!("there is already a user named {name}"));
             }
             out.created_at_ms = data.users[index].created_at_ms;
             if let Some(password) = password {
@@ -169,16 +169,16 @@ impl AccessStore {
             data.users[index] = out.clone();
         } else {
             if data.users.len() >= MAX_USERS {
-                return Err(format!("máximo de {MAX_USERS} usuarios"));
+                return Err(format!("maximum of {MAX_USERS} users"));
             }
             if data
                 .users
                 .iter()
                 .any(|u| u.name.eq_ignore_ascii_case(&name))
             {
-                return Err(format!("ya hay un usuario llamado {name}"));
+                return Err(format!("there is already a user named {name}"));
             }
-            let password = password.ok_or("el usuario necesita una contraseña")?;
+            let password = password.ok_or("the user needs a password")?;
             out.hash = hash_password(password)?;
             out.id = unique_id(&data, &out.id, &name);
             out.created_at_ms = now_ms();
@@ -188,7 +188,7 @@ impl AccessStore {
         Ok(out)
     }
 
-    /// Borra el usuario y lo quita de todas las listas.
+    /// Deletes the user and removes it from every list.
     pub fn delete_user(&self, id: &str) -> Result<bool, String> {
         let mut data = self.data.lock().unwrap();
         let before = data.users.len();
@@ -206,10 +206,10 @@ impl AccessStore {
     pub fn upsert_list(&self, list: AccessList) -> Result<AccessList, String> {
         let name = list.name.trim().to_string();
         if name.is_empty() {
-            return Err("la lista necesita un nombre".into());
+            return Err("the list needs a name".into());
         }
         if name.chars().count() > MAX_NAME {
-            return Err(format!("el nombre no puede pasar de {MAX_NAME} caracteres"));
+            return Err(format!("the name cannot exceed {MAX_NAME} characters"));
         }
         let allow = clean_nets(&list.allow)?;
         let deny = clean_nets(&list.deny)?;
@@ -218,7 +218,7 @@ impl AccessStore {
         let mut users: Vec<String> = Vec::new();
         for id in &list.users {
             if !known.contains(id) {
-                return Err(format!("el usuario {id} no existe"));
+                return Err(format!("user {id} does not exist"));
             }
             if !users.contains(id) {
                 users.push(id.clone());
@@ -243,19 +243,19 @@ impl AccessStore {
                 .enumerate()
                 .any(|(i, item)| i != index && item.name.eq_ignore_ascii_case(&name))
             {
-                return Err(format!("ya hay una lista llamada {name}"));
+                return Err(format!("there is already a list named {name}"));
             }
             data.lists[index] = out.clone();
         } else {
             if data.lists.len() >= MAX_LISTS {
-                return Err(format!("máximo de {MAX_LISTS} listas"));
+                return Err(format!("maximum of {MAX_LISTS} lists"));
             }
             if data
                 .lists
                 .iter()
                 .any(|item| item.name.eq_ignore_ascii_case(&name))
             {
-                return Err(format!("ya hay una lista llamada {name}"));
+                return Err(format!("there is already a list named {name}"));
             }
             out.id = unique_id(&data, &out.id, &name);
             data.lists.push(out.clone());
@@ -275,7 +275,7 @@ impl AccessStore {
         Ok(true)
     }
 
-    /// Usuarios y reglas de IP que le tocan a un host (unión de sus listas y sus usuarios sueltos).
+    /// Users and IP rules that apply to a host (union of its lists and its standalone users).
     pub fn resolve(&self, host: &Host) -> HostAccess {
         let data = self.data.lock().unwrap();
         let mut users: Vec<AccessUser> = Vec::new();
@@ -313,16 +313,16 @@ impl AccessStore {
                 }
             }
         }
-        // Una IP permitida y denegada a la vez: gana el deny, que es la lectura prudente.
+        // An IP both allowed and denied: deny wins, which is the cautious reading.
         allow.retain(|net| !deny.contains(net));
-        // Orden estable: el htpasswd sale idéntico entre applies.
+        // Stable order: the htpasswd comes out identical across applies.
         users.sort_by(|a, b| a.name.cmp(&b.name));
         HostAccess { users, allow, deny }
     }
 
-    /// Escribe `<dir>/<host_id>.htpasswd` para cada host con usuarios y borra los huérfanos.
+    /// Writes `<dir>/<host_id>.htpasswd` for each host with users and deletes the orphans.
     pub fn sync(&self, hosts: &[Host], dir: &Path) -> Result<(), String> {
-        std::fs::create_dir_all(dir).map_err(|err| format!("acceso: {err}"))?;
+        std::fs::create_dir_all(dir).map_err(|err| format!("access: {err}"))?;
         let mut keep: BTreeSet<String> = BTreeSet::new();
         for host in hosts {
             let access = self.resolve(host);
@@ -339,8 +339,8 @@ impl AccessStore {
                 .map(|user| format!("{}:{}\n", user.name, user.hash))
                 .collect();
             let path = dir.join(&file);
-            std::fs::write(&path, body).map_err(|err| format!("acceso: {err}"))?;
-            // nginx lee el fichero como www-data en cada petición.
+            std::fs::write(&path, body).map_err(|err| format!("access: {err}"))?;
+            // nginx reads the file as www-data on every request.
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -370,7 +370,7 @@ impl AccessStore {
     }
 }
 
-/// Id estable a partir del nombre, sin chocar con los existentes.
+/// Stable id from the name, without clashing with the existing ones.
 fn unique_id(data: &AccessFile, given: &str, name: &str) -> String {
     let exists = |candidate: &str| -> bool {
         data.users.iter().any(|user| user.id == candidate)
@@ -413,7 +413,7 @@ pub fn safe_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Normaliza y valida una lista de IPs/redes.
+/// Normalizes and validates a list of IPs/networks.
 fn clean_nets(raw: &[String]) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     for entry in raw {
@@ -422,7 +422,7 @@ fn clean_nets(raw: &[String]) -> Result<Vec<String>, String> {
             continue;
         }
         if !valid_net(text) {
-            return Err(format!("«{text}» no es una IP ni una red válida"));
+            return Err(format!("\"{text}\" is not a valid IP or network"));
         }
         if !out.contains(&text.to_string()) {
             out.push(text.to_string());
@@ -452,21 +452,21 @@ fn valid_net(text: &str) -> bool {
     }
 }
 
-/// Hash `$apr1$` de Apache, que nginx valida con `auth_basic`.
+/// Apache `$apr1$` hash, the one nginx validates with `auth_basic`.
 pub fn hash_password(password: &str) -> Result<String, String> {
     if password.chars().count() < MIN_PASSWORD {
         return Err(format!(
-            "la contraseña necesita al menos {MIN_PASSWORD} caracteres"
+            "the password needs at least {MIN_PASSWORD} characters"
         ));
     }
     if password.chars().any(|c| c.is_control()) {
-        return Err("la contraseña no puede llevar caracteres de control".into());
+        return Err("the password cannot contain control characters".into());
     }
     let salt = random_salt();
     Ok(apr1(password, &salt))
 }
 
-/// ¿La contraseña corresponde al hash guardado?
+/// Does the password match the stored hash?
 pub fn verify_password(password: &str, hash: &str) -> bool {
     let Some(rest) = hash.strip_prefix("$apr1$") else {
         return false;
@@ -474,7 +474,7 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
     let Some((salt, _)) = rest.split_once('$') else {
         return false;
     };
-    // Comparación de tiempo constante: el hash no es secreto, pero no cuesta nada.
+    // Constant-time comparison: the hash is not secret, but it costs nothing.
     let candidate = apr1(password, salt);
     let a = candidate.as_bytes();
     let b = hash.as_bytes();
@@ -488,7 +488,7 @@ fn random_salt() -> String {
     use std::fmt::Write as _;
     let mut bytes = [0u8; 6];
     if getrandom::fill(&mut bytes).is_err() {
-        // Sin entropía no se emite un hash débil: se usa el reloj, que al menos varía.
+        // Without entropy a weak hash is not issued: the clock is used instead, which at least varies.
         let now = now_ms().to_le_bytes();
         bytes[..6].copy_from_slice(&now[..6]);
     }
@@ -505,7 +505,7 @@ fn random_salt() -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
-// MD5 + apr1 (Apache). nginx no entiende argon2; esto es lo que lee `auth_basic_user_file`.
+// MD5 + apr1 (Apache). nginx does not understand argon2; this is what `auth_basic_user_file` reads.
 // ---------------------------------------------------------------------------------------------
 
 const MD5_SHIFT: [u32; 64] = [
@@ -592,19 +592,19 @@ fn b64(a: u8, b: u8, c: u8, count: usize) -> String {
     to64(value, count)
 }
 
-/// `apr1` de Apache con un salt dado (hasta 8 caracteres).
+/// Apache `apr1` with a given salt (up to 8 characters).
 pub fn apr1(password: &str, salt: &str) -> String {
     let password = password.as_bytes();
     let salt: String = salt.chars().take(8).collect();
 
-    // El contexto del primer resumen sigue vivo: sobre él se siguen añadiendo trozos.
+    // The context of the first digest stays alive: pieces keep being appended to it.
     let mut ctx = Vec::new();
     ctx.extend_from_slice(password);
     ctx.extend_from_slice(b"$apr1$");
     ctx.extend_from_slice(salt.as_bytes());
     let mut digest = md5(&ctx);
 
-    // Suma alternativa: MD5(password + salt + password).
+    // Alternative sum: MD5(password + salt + password).
     let mut alt = Vec::new();
     alt.extend_from_slice(password);
     alt.extend_from_slice(salt.as_bytes());
@@ -617,7 +617,7 @@ pub fn apr1(password: &str, salt: &str) -> String {
         ctx.extend_from_slice(&alt_sum[..take]);
         left -= take;
     }
-    // Un byte por cada bit de la longitud: 0 si el bit está puesto, el primer carácter si no.
+    // One byte per bit of the length: 0 if the bit is set, the first character if not.
     let mut bits = password.len();
     while bits > 0 {
         if bits & 1 == 1 {
@@ -675,7 +675,7 @@ mod tests {
 
     #[test]
     fn apr1_coincide_con_openssl() {
-        // Vectores sacados de `openssl passwd -apr1 -salt <salt> <clave>`.
+        // Vectors taken from `openssl passwd -apr1 -salt <salt> <password>`.
         assert_eq!(
             apr1("password", "salttest"),
             "$apr1$salttest$Z3kPvrOm2Ll.ihlOFP4c0."
@@ -714,9 +714,9 @@ mod tests {
                 },
                 Some("clave-larga"),
             )
-            .expect("usuario");
+            .expect("user");
         assert_eq!(user.id, "ana");
-        // La segunda vez, con el mismo nombre, choca.
+        // The second time, with the same name, it clashes.
         let dup = store.upsert_user(
             AccessUser {
                 id: String::new(),
@@ -736,10 +736,10 @@ mod tests {
                 allow: vec!["10.0.0.0/8".into(), "192.168.1.20".into()],
                 deny: vec!["10.9.9.9".into()],
             })
-            .expect("lista");
+            .expect("list");
         assert_eq!(list.id, "internos");
 
-        // Recargado de disco: misma verdad.
+        // Reloaded from disk: same truth.
         let reloaded = AccessStore::load(&dir.path().join("access.json"));
         assert_eq!(reloaded.users().len(), 1);
         assert_eq!(reloaded.lists().len(), 1);
@@ -805,7 +805,7 @@ mod tests {
         let access = store.resolve(&web);
         let names: Vec<&str> = access.users.iter().map(|u| u.name.as_str()).collect();
         assert_eq!(names, vec!["ana", "luis"]);
-        // La misma red permitida y denegada: gana el deny.
+        // The same network allowed and denied: deny wins.
         assert!(access.allow.is_empty());
         assert_eq!(access.deny, vec!["10.0.0.0/8"]);
     }
@@ -832,7 +832,7 @@ mod tests {
         let body = std::fs::read_to_string(out.join("web.htpasswd")).unwrap();
         assert!(body.starts_with("ana:$apr1$"), "{body}");
 
-        // Sin usuarios, el fichero del host desaparece.
+        // Without users, the host file disappears.
         web.access_users.clear();
         store.sync(&[web], &out).unwrap();
         assert!(!out.join("web.htpasswd").exists());

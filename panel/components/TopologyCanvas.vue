@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-// Diagrama del plano de datos: clientes → nginx → hosts → destinos. Canvas con paneo, zoom,
-// resaltado de la ruta al pasar el ratón y navegación al host al pulsarlo.
+// Data plane diagram: clients → nginx → hosts → targets. Canvas with panning, zoom,
+// path highlighting on hover and navigation to the host on click.
 import type { DiagramHost, NginxStatus, UpstreamTarget } from "~/types/hosts";
 import type { NetworkInterface } from "~/types/network";
 
@@ -60,7 +60,7 @@ let nodes: Node[] = [];
 let edges: Edge[] = [];
 let worldH = 240;
 
-// Vista: `scale` combina el ajuste inicial con el zoom del usuario.
+// View: `scale` combines the initial fit with the user zoom.
 const view = { scale: 1, zoom: 1, tx: 0, ty: 0, fit: 1 };
 let W = 0;
 let H = 0;
@@ -77,14 +77,14 @@ function balanceLabel(balance: string): string {
   return t("diagram.balanceRoundRobin");
 }
 
-/** Los destinos se etiquetan sin esquema: `127.0.0.1:3000`; la URL completa va en el globo. */
+/** Targets are labelled without a scheme: `127.0.0.1:3000`; the full URL goes in the tooltip. */
 function shortUrl(url: string): string {
   return url.replace(/^https?:\/\//, "").replace(/\/$/, "");
 }
 
 function badgesOf(host: DiagramHost): string {
   const tags: string[] = [];
-  // La estrategia primero: si hay que recortar, se pierde lo menos útil.
+  // Strategy first: if something must be cut, the least useful goes.
   if (targetsOf(host).length > 1) tags.push(balanceLabel(host.balance));
   if (host.tls) tags.push("TLS");
   if (host.acme) tags.push("ACME");
@@ -99,7 +99,7 @@ function layout() {
   edges = [];
   const hosts = props.hosts;
 
-  // Bandas verticales: una por host, con sus destinos apilados a la derecha.
+  // Vertical bands: one per host, with its targets stacked on the right.
   const bands: { id: string; top: number; height: number; targets: Target[] }[] = [];
   let y = PAD;
   for (const host of hosts) {
@@ -276,7 +276,7 @@ function draw(t: number) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
 
-  // Rejilla tenue para dar profundidad al lienzo.
+  // Faint grid to give the canvas depth.
   ctx.save();
   ctx.strokeStyle = c.border;
   ctx.globalAlpha = 0.35;
@@ -313,7 +313,7 @@ function draw(t: number) {
     linked.add(hovered);
   }
 
-  // Aristas.
+  // Edges.
   for (const edge of edges) {
     const a = byKey.get(edge.from);
     const b = byKey.get(edge.to);
@@ -334,7 +334,7 @@ function draw(t: number) {
     ctx.moveTo(x1, y1);
     ctx.bezierCurveTo(mid, y1, mid, y2, x2, y2);
     ctx.stroke();
-    // Pulso de tráfico recorriendo la arista.
+    // Traffic pulse travelling along the edge.
     if (edge.tone !== "muted") {
       const phase = ((t / 1400) + (edge.to.length % 7) * 0.13) % 1;
       const px = bezier(x1, mid, mid, x2, phase);
@@ -349,7 +349,7 @@ function draw(t: number) {
     ctx.restore();
   }
 
-  // Nodos.
+  // Nodes.
   for (const node of nodes) {
     const isHover = node.key === hovered;
     if (node.kind === "ingress") {
@@ -402,7 +402,7 @@ function draw(t: number) {
   }
   ctx.restore();
 
-  // Globo de detalles en coordenadas de pantalla: el texto no se escala con el zoom.
+  // Detail tooltip in screen coordinates: the text does not scale with the zoom.
   const hoveredNode = hoverKey.value ? byKey.get(hoverKey.value) : undefined;
   if (hoveredNode) {
     const lines = tooltipLines(hoveredNode);
@@ -410,13 +410,13 @@ function draw(t: number) {
     ctx.font = "11.5px system-ui, sans-serif";
     const width = Math.max(...lines.map((line) => ctx.measureText(line).width)) + 18;
     const height = lines.length * 16 + 12;
-    // Pegado al nodo (no al cursor): estable y sin tapar lo que se está mirando.
+    // Attached to the node (not the cursor): stable and without covering what is being looked at.
     const nodeX = hoveredNode.x * view.scale + view.tx;
     const nodeY = hoveredNode.y * view.scale + view.ty;
     const nodeW = hoveredNode.w * view.scale;
     const nodeH = hoveredNode.h * view.scale;
-    // A la izquierda del nodo: a la derecha están sus destinos y las aristas. Si no cabe
-    // (nodo más a la izquierda), debajo, y solo entonces a la derecha.
+    // To the left of the node: its targets and edges are on the right. If it does not fit
+    // (leftmost node), below, and only then to the right.
     let x = nodeX - width - 10;
     let y = nodeY;
     if (x < 6) {
@@ -446,7 +446,7 @@ function draw(t: number) {
   }
 }
 
-/** La caja negra de "The IT Crowd": perspectiva isométrica, rótulo y un led rojo que parpadea. */
+/** The black box from "The IT Crowd": isometric perspective, label and a blinking red led. */
 function drawInternetBox(
   ctx: CanvasRenderingContext2D,
   node: Node,
@@ -457,7 +457,7 @@ function drawInternetBox(
   const cx = node.x + node.w / 2;
   const by = node.y + 50;
 
-  // Cara frontal: 108 × 26; el fondo se desplaza con el vector de profundidad.
+  // Front face: 108 × 26; the background shifts with the depth vector.
   const half = 54;
   const frontH = 26;
   const depth = { x: 17, y: -14 };
@@ -480,12 +480,12 @@ function drawInternetBox(
     ctx.stroke();
   };
 
-  // Orden: caras laterales primero y la superior al final (luz desde arriba).
+  // Order: side faces first and the top one last (light from above).
   face([a, b, e, d], "#2a2a31");
   face([b, e, e2, { x: b.x + depth.x, y: b.y + depth.y }], "#1d1d24");
   face([d, e, e2, d2], hovered ? "#5a5a68" : "#4a4a55");
 
-  // Led en la cara superior: encendido 0,9 s de cada 1,6 s.
+  // Led on the top face: on for 0.9 s out of every 1.6 s.
   const led = { x: cx + 9, y: by - 5 };
   const on = t % 1600 < 900;
   if (on) {
@@ -693,7 +693,7 @@ onBeforeUnmount(() => {
   observer?.disconnect();
 });
 
-// La firma evita recolocar (y perder el zoom) cuando el sondeo devuelve lo mismo.
+// The signature avoids re-laying out (and losing the zoom) when polling returns the same thing.
 function signature() {
   const hosts = props.hosts
     .map((h) =>

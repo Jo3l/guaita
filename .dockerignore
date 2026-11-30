@@ -1,4 +1,4 @@
-# Contexto mínimo: el build solo necesita core/, panel/ y docker/.
+# Minimal context: the build only needs core/, panel/ and docker/.
 .git
 .github
 data

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-// Ubicaciones propias del host: rutas con su propio destino, antes del `location /`.
+// Host-specific locations: paths with their own target, before `location /`.
 import type { HostLocation } from "~/types/hosts";
 
 const { t } = useI18n();

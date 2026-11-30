@@ -1,12 +1,12 @@
-# Entorno de desarrollo: nginx + toolchain Rust + cargo-watch en un solo contenedor,
-# igual que produccion (ADR 0006). El codigo se monta desde el repo.
-FROM rust:1.94-slim-bookworm
+# Development environment: nginx + Rust toolchain + cargo-watch in a single container,
+# same as production (ADR 0006). The code is mounted from the repo.
+FROM rust:1.100-slim-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive \
     CARGO_TERM_COLOR=always
 
-# nginx del repo oficial, fijado a la rama 1.29 del plan: la de Debian (1.22) no tiene
-# `http2 on;` y en ella abrir HTTP/2 deja el listener sin HTTP/1.1.
+# nginx from the official repo, pinned to the 1.29 branch per the plan: Debian's (1.22) lacks
+# `http2 on;` and opening HTTP/2 on it leaves the listener without HTTP/1.1.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates gnupg \
     && curl -fsSL https://nginx.org/keys/nginx_signing.key \
@@ -18,8 +18,8 @@ RUN apt-get update \
         nginx=1.29.8-1~bookworm procps less vim-tiny iproute2 gettext-base \
     && rm -rf /var/lib/apt/lists/*
 
-# clippy y rustfmt forman parte de la puerta de calidad (AGENTS.md); el toolchain de la imagen
-# no los trae y `rustup component add` se pierde en cada recreación del contenedor.
+# clippy and rustfmt are part of the quality gate (AGENTS.md); the image toolchain does
+# not ship them and `rustup component add` is lost on every container recreation.
 RUN rustup component add clippy rustfmt \
     && cargo install cargo-watch --locked
 

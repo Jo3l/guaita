@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Certificados TLS por host.
+//! TLS certificates per host.
 //!
-//! `/data/certs/<host_id>/{fullchain.pem,privkey.pem}`. Si un host activa TLS y no hay
-//! certificado, se genera uno autofirmado con `rcgen` (válido para el `hostname` y sus alias).
-//! ACME (F4) escribirá en este mismo almacén, así que el generador de nginx no cambia.
+//! `/data/certs/<host_id>/{fullchain.pem,privkey.pem}`. If a host enables TLS and there is no
+//! certificate, a self-signed one is generated with `rcgen` (valid for the `hostname` and its aliases).
+//! ACME (F4) will write into this same store, so the nginx generator does not change.
 //!
-//! La verdad definitiva es `nginx -t`: aquí solo se comprueba que el PEM tiene la pinta mínima
-//! y que el fichero no es gigante.
+//! The final truth is `nginx -t`: here it is only checked that the PEM has the minimum look
+//! and that the file is not huge.
 
 use std::path::{Path, PathBuf};
 
@@ -17,13 +17,13 @@ use crate::hosts::Host;
 
 const MAX_PEM: usize = 256 * 1024;
 
-/// Lo que el panel enseña del certificado vigente.
+/// What the panel shows about the current certificate.
 #[derive(Debug, Clone, Serialize)]
 pub struct CertInfo {
     pub subject: String,
     pub issuer: String,
     pub san: Vec<String>,
-    /// Segundos desde epoch; 0 si no se pudo leer.
+    /// Seconds since epoch; 0 if it could not be read.
     pub not_after: u64,
     pub not_before: u64,
     pub self_signed: bool,
@@ -54,7 +54,7 @@ impl CertStore {
         self.dir.join(host_id).join("privkey.pem")
     }
 
-    /// Lee el certificado instalado y extrae CN, SAN y fechas. `None` si no hay o no parsea.
+    /// Reads the installed certificate and extracts CN, SAN and dates. `None` if missing or unparsable.
     pub fn info(&self, host_id: &str) -> Option<CertInfo> {
         let raw = std::fs::read(self.cert_path(host_id)).ok()?;
         let (_, pem) = x509_parser::pem::parse_x509_pem(&raw).ok()?;
@@ -74,7 +74,7 @@ impl CertStore {
                 }
             }
         }
-        // ACME emite sin CN (solo SAN): el nombre visible sale del primer SAN.
+        // ACME issues without CN (SAN only): the visible name comes from the first SAN.
         let mut subject = cn(cert.subject());
         if subject.is_empty() {
             subject = san.first().cloned().unwrap_or_default();
@@ -94,26 +94,26 @@ impl CertStore {
         self.cert_path(host_id).exists() && self.key_path(host_id).exists()
     }
 
-    /// Guarda un par certificado/clave. Devuelve error legible si el PEM no parece válido.
+    /// Saves a certificate/key pair. Returns a readable error if the PEM does not look valid.
     pub fn save(&self, host_id: &str, cert: &str, key: &str) -> Result<(), String> {
         let Some(dir) = self.host_dir(host_id) else {
-            return Err("id de host no válido".into());
+            return Err("invalid host id".into());
         };
         validate_pem(cert, "CERTIFICATE")?;
         validate_pem(key, "PRIVATE KEY")?;
-        std::fs::create_dir_all(&dir).map_err(|err| format!("certificados: {err}"))?;
+        std::fs::create_dir_all(&dir).map_err(|err| format!("certificates: {err}"))?;
         write_private(&dir.join("fullchain.pem"), cert.as_bytes())?;
         write_private(&dir.join("privkey.pem"), key.as_bytes())?;
         Ok(())
     }
 
-    /// Genera un autofirmado si el host no tiene certificado. `false` si ya lo tenía.
+    /// Generates a self-signed certificate if the host has none. `false` if it already had one.
     pub fn ensure_self_signed(&self, host: &Host) -> Result<bool, String> {
         if self.has(&host.id) {
             return Ok(false);
         }
         let Some(dir) = self.host_dir(&host.id) else {
-            return Err("id de host no válido".into());
+            return Err("invalid host id".into());
         };
         let mut names = vec![host.hostname.clone()];
         names.extend(host.aliases.iter().cloned());
@@ -121,21 +121,21 @@ impl CertStore {
         names.sort();
         names.dedup();
         if names.is_empty() {
-            return Err("hostname no válido para el certificado".into());
+            return Err("invalid hostname for the certificate".into());
         }
         let mut params = rcgen::CertificateParams::new(names)
-            .map_err(|err| format!("certificado autofirmado: {err}"))?;
+            .map_err(|err| format!("self-signed certificate: {err}"))?;
         params
             .distinguished_name
             .push(rcgen::DnType::CommonName, host.hostname.clone());
         let key_pair =
-            rcgen::KeyPair::generate().map_err(|err| format!("certificado autofirmado: {err}"))?;
+            rcgen::KeyPair::generate().map_err(|err| format!("self-signed certificate: {err}"))?;
         let certified = params
             .self_signed(&key_pair)
-            .map_err(|err| format!("certificado autofirmado: {err}"))?;
+            .map_err(|err| format!("self-signed certificate: {err}"))?;
         let cert = certified.pem();
         let key = key_pair.serialize_pem();
-        std::fs::create_dir_all(&dir).map_err(|err| format!("certificados: {err}"))?;
+        std::fs::create_dir_all(&dir).map_err(|err| format!("certificates: {err}"))?;
         write_private(&dir.join("fullchain.pem"), cert.as_bytes())?;
         write_private(&dir.join("privkey.pem"), key.as_bytes())?;
         Ok(true)
@@ -151,21 +151,21 @@ impl CertStore {
 
 fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, data).map_err(|err| format!("certificados: {err}"))?;
+    std::fs::write(path, data).map_err(|err| format!("certificates: {err}"))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|err| format!("certificados: {err}"))
+        .map_err(|err| format!("certificates: {err}"))
 }
 
 fn validate_pem(pem: &str, marker: &str) -> Result<(), String> {
     if pem.trim().is_empty() {
-        return Err("el PEM está vacío".into());
+        return Err("the PEM is empty".into());
     }
     if pem.len() > MAX_PEM {
-        return Err("el PEM es demasiado grande".into());
+        return Err("the PEM is too large".into());
     }
     let begin = format!("BEGIN {marker}");
     if !pem.contains(&begin) {
-        return Err(format!("falta {begin} en el PEM"));
+        return Err(format!("{begin} is missing from the PEM"));
     }
     Ok(())
 }
@@ -230,7 +230,7 @@ mod tests {
         let key = std::fs::read_to_string(store.key_path("app")).unwrap();
         assert!(key.contains("PRIVATE KEY"));
 
-        // La segunda vez no lo regenera.
+        // The second time it is not regenerated.
         assert!(!store.ensure_self_signed(&host).unwrap());
     }
 
@@ -260,7 +260,7 @@ mod tests {
         let cert = std::fs::read_to_string(store.cert_path("app")).unwrap();
         let key = std::fs::read_to_string(store.key_path("app")).unwrap();
 
-        store.save("otro", &cert, &key).expect("par válido");
+        store.save("otro", &cert, &key).expect("valid pair");
         assert!(store.has("otro"));
 
         assert!(store.save("malo", "", &key).is_err());

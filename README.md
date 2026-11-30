@@ -1,66 +1,64 @@
 # Guaita
 
-Proxy inverso gestionado con panel web, inspección de tráfico por host y anti-abuso.
-nginx en el camino de datos; núcleo propio en Rust. Todo el producto es **GPL-3.0-only**.
+Managed reverse proxy with a web panel, per-host traffic inspection and anti-abuse.
+nginx on the data path; a purpose-built core in Rust.
 
-> Estado: **MVP funcional**. Proxy, panel, certificados con ACME, reglas, bans, listas de
-> acceso y proxies TCP/UDP. Para producción hay imagen multi-arquitectura; ver
-> [`docs/despliegue.md`](docs/despliegue.md).
+> Status: **functional MVP**. Proxy, panel, ACME certificates, rules, bans, access lists and
+> TCP/UDP proxies. A multi-architecture image is available for production; see
+> [`docs/deployment.md`](docs/deployment.md).
 
-## Documentos
+## Documents
 
-| Documento | Contenido |
+| Document | Contents |
 |---|---|
-| [`docs/despliegue.md`](docs/despliegue.md) | Imagen, RouterOS (ARM 32 bits), variables, `/data` y actualización |
-| [`docs/INFORME.md`](docs/INFORME.md) | Informe v2: requisitos, análisis de wirust/NPM/TransMule, arquitectura, licencia, nombres, riesgos |
-| [`docs/plans/2026-11-25-mvp.md`](docs/plans/2026-11-25-mvp.md) | Plan de implementación (fases 0–3 en detalle) |
-| [`docs/adr/0002-nginx-en-el-camino.md`](docs/adr/0002-nginx-en-el-camino.md) | Decisión vigente: nginx delante, core propio, UI portada de TransMule |
-| [`docs/adr/0005-licencia-gpl-3.md`](docs/adr/0005-licencia-gpl-3.md) | Licencia GPL-3.0-only para todo el producto |
-| [`docs/adr/0003-configuracion-avanzada.md`](docs/adr/0003-configuracion-avanzada.md) | Snippet nginx validado contra el binario real, versión visible, historial y preflight |
-| [`docs/adr/0004-stack-rust-y-typescript.md`](docs/adr/0004-stack-rust-y-typescript.md) | Rust en el core, TypeScript en el panel; Node no se ejecuta en producción |
-| [`docs/adr/0001-plano-de-datos.md`](docs/adr/0001-plano-de-datos.md) | Decisión anterior, sustituida |
+| [`docs/deployment.md`](docs/deployment.md) | Image, RouterOS (32-bit ARM), variables, `/data` and upgrades |
+| [`docs/REPORT.md`](docs/REPORT.md) | Report v2: requirements, analysis of wirust/NPM/TransMule, architecture, naming, risks |
+| [`docs/plans/2026-11-25-mvp.md`](docs/plans/2026-11-25-mvp.md) | Implementation plan (phases 0–3 in detail) |
+| [`docs/adr/0002-nginx-on-the-path.md`](docs/adr/0002-nginx-on-the-path.md) | Current decision: nginx in front, own core, UI ported from TransMule |
+| [`docs/adr/0003-advanced-configuration.md`](docs/adr/0003-advanced-configuration.md) | nginx snippet validated against the real binary, visible version, history and preflight |
+| [`docs/adr/0004-rust-and-typescript-stack.md`](docs/adr/0004-rust-and-typescript-stack.md) | Rust in the core, TypeScript in the panel; Node does not run in production |
+| [`docs/adr/0001-data-plane.md`](docs/adr/0001-data-plane.md) | Earlier decision, superseded |
 
-## La idea en cuatro líneas
+## The idea in four lines
 
-1. **nginx** termina TLS, sirve estáticos y aplica la configuración real por host. El snippet
-   avanzado se edita en CodeMirror 6 y se valida en vivo con `nginx -t`, con la versión y los
-   módulos a la vista, historial con rollback y preflight antes de actualizar la imagen.
-2. **core** (Rust) va detrás por socket Unix: ve el HTTP completo, guarda flujos por host,
-   aplica reglas y bloquea.
-3. **panel** Nuxt 3 SPA, con los componentes `S*` y los temas tron/sark/florida portados de TransMule.
-4. **bans** en el core, en nginx (`geo` + recarga en lote) y, en RouterOS, en el firewall del
-   router por address-list.
+1. **nginx** terminates TLS, serves static files and applies the real per-host configuration. The
+   advanced snippet is edited in CodeMirror 6 and validated live with `nginx -t`, with the version
+   and modules on screen, history with rollback, and a preflight before updating the image.
+2. **core** (Rust) sits behind it over a Unix socket: it sees the full HTTP exchange, stores flows
+   per host, applies rules and blocks clients.
+3. **panel** is a Nuxt 3 SPA, with the `S*` components and the tron/sark/florida themes ported from
+   TransMule. English and Spanish, switchable in Settings → Language.
+4. **bans** live in the core, in nginx (`geo` + batched reload) and, on RouterOS, in the router
+   firewall via address-list.
 
-## Decisiones pendientes
+## Open decisions
 
-Ver §23 del informe: nombre (**Guaita** recomendado), inspección por defecto, soporte armv5 y
-momento de los streams L4.
+See §23 of the report: name (**Guaita** recommended), inspection on by default, armv5 support and
+the timing of L4 streams.
 
-## Desarrollo
+## Development
 
 ```bash
-./dev.sh            # levanta nginx + core y el panel en :3000 (Ctrl-C para todo)
-./dev.sh net        # interfaces y IP de LAN detectadas
-./dev.sh logs core  # logs del contenedor
-./dev.sh shell      # shell dentro del contenedor (nginx + cargo)
-./dev.sh down       # para y elimina el contenedor, conserva data/
-./dev.sh status     # estado del contenedor + salud del core
-./dev.sh reset      # borra contenedor, volúmenes de cargo y data/dev
+./dev.sh            # starts nginx + core and the panel on :3000 (Ctrl-C stops everything)
+./dev.sh net        # detected interfaces and LAN IP
+./dev.sh logs core  # container logs
+./dev.sh shell      # shell inside the container (nginx + cargo)
+./dev.sh down       # stops and removes the container, keeps data/
+./dev.sh status     # container state + core health
+./dev.sh reset      # removes container, cargo volumes and data/dev
 ```
 
-| URL | Qué es |
+| URL | What it is |
 |---|---|
-| `http://127.0.0.1:8090/admin/` | panel a través de nginx (la ruta de producción) |
-| `http://127.0.0.1:3000/admin/` | panel directo con HMR |
-| `http://127.0.0.1:8091/` | hosts gestionados (cada uno por su `Host`; `dev.guaita.local`) |
-| `http://127.0.0.1:3080/api/health` | API del core (solo loopback) |
+| `http://127.0.0.1:8090/admin/` | panel through nginx (the production path) |
+| `http://127.0.0.1:3000/admin/` | panel directly with HMR |
+| `http://127.0.0.1:8091/` | managed hosts (each by its `Host`; `dev.guaita.local`) |
+| `http://127.0.0.1:3080/api/health` | core API (loopback only) |
 
-Desde otro dispositivo de la LAN, `./dev.sh net` da la IP con la que entrar
-(`http://192.168.x.x:8090/admin/`). Detalles en
-[`docs/adr/0006-entorno-de-desarrollo.md`](docs/adr/0006-entorno-de-desarrollo.md).
+From another device on the LAN, `./dev.sh net` prints the IP to use
+(`http://192.168.x.x:8090/admin/`). Details in
+[`docs/adr/0006-development-environment.md`](docs/adr/0006-development-environment.md).
 
-## Licencia
+## Licence
 
-**GPL-3.0-only**, decidido (ver [`LICENSE`](LICENSE) y ADR 0005). El panel porta el código de
-TransMule —misma licencia, mismo licenciante—, y el core se escribe desde cero en Rust. nginx es
-el único componente de terceros en ejecución. Código AGPL (nginx-ui, pangolin) queda fuera.
+GPL-3.0-only. See [`LICENSE`](LICENSE).

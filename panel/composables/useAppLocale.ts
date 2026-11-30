@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Idiomas disponibles. La preferencia se guarda en este navegador (localStorage);
-// no viaja al servidor, igual que el tema.
+// Available languages. The preference is stored in this browser (localStorage);
+// it does not travel to the server, same as the theme.
 export const LOCALES = [
   { code: "en", name: "English" },
   { code: "es", name: "Español" },

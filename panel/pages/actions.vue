@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-// Reglas de acción: vigilan el tráfico de los hosts inspeccionados y actúan solas.
+// Action rules: they watch the traffic of inspected hosts and act on their own.
 import type { Rule, RulesOverview, SimulateResult } from "~/types/rules";
 import { formatDuration, whenText } from "~/utils/rules";
 

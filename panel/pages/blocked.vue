@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-// IPs bloqueadas: bans automáticos de las reglas y bloqueos manuales, en un solo sitio.
+// Blocked IPs: automatic bans from the rules and manual blocks, all in one place.
 import type { Ban, RulesOverview } from "~/types/rules";
 import { actionLabelKey, formatDuration } from "~/utils/rules";
 

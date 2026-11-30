@@ -8,7 +8,7 @@ services:
     image: guaita-dev:local
     init: true
     stop_grace_period: 5s
-    # Host networking: el core ve las interfaces reales (enp1s0) y no hay que publicar puertos.
+    # Host networking: the core sees the real interfaces (enp1s0) and no ports need publishing.
     network_mode: host
     working_dir: /src
     environment:
@@ -25,7 +25,7 @@ services:
       GUAITA_HOSTS: /data/hosts.json
       GUAITA_NGINX_CONF: /data/nginx/nginx.conf
       GUAITA_ACME_DIR: /data/acme
-      # Por defecto Let's Encrypt; ACME_DIRECTORY/ACME_CA permiten Pebble en pruebas.
+      # Let's Encrypt by default; ACME_DIRECTORY/ACME_CA allow Pebble for testing.
       GUAITA_ACME_DIRECTORY: "${ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}"
       GUAITA_ACME_CA: "${ACME_CA:-}"
       RUST_LOG: guaita=debug,info

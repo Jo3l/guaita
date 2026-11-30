@@ -38,7 +38,7 @@ const { resolve, flag } = useGeo();
 
 const health = ref<Health | null>(null);
 const hosts = ref<DiagramHost[]>([]);
-// El diagrama solo pinta hosts que reenvían; el default y los 404/444 no tienen destino.
+// The diagram only draws hosts that forward; the default and the 404/444 ones have no target.
 const diagramHosts = computed(() =>
   hosts.value.filter((host) => (host.response ?? "proxy") === "proxy" && host.upstream.trim()),
 );
@@ -47,7 +47,7 @@ const network = ref<NetworkSnapshot | null>(null);
 const error = ref<string | null>(null);
 const loading = ref(true);
 
-// ─── Estadísticas acumuladas en este navegador desde que se abre el dashboard ───
+// ─── Statistics accumulated in this browser since the dashboard was opened ───
 const total = ref(0);
 const errors = ref(0);
 const beganAt = ref(Date.now());
@@ -130,12 +130,12 @@ function connect() {
         const data = JSON.parse((event as MessageEvent).data) as FlowEvent;
         if (data.flow) account(data.flow, kind);
       } catch {
-        // evento mal formado: se ignora
+        // malformed event: ignored
       }
     });
   }
   source.onerror = () => {
-    // EventSource reconecta solo.
+    // EventSource reconnects on its own.
   };
 }
 

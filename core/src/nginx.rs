@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Generador y aplicador de la configuracion de nginx.
+//! nginx configuration generator and applier.
 //!
-//! Pipeline obligatorio: render a `.tmp` -> `nginx -t` sobre el fichero completo -> `rename`
-//! atomico -> reload. Si algo falla se conserva la configuracion anterior, el error se devuelve
-//! al panel y el host culpable queda marcado; nunca se deja el proxy a medias.
+//! Mandatory pipeline: render to `.tmp` -> `nginx -t` on the whole file -> atomic `rename`
+//! -> reload. If anything fails, the previous configuration is kept, the error is returned
+//! to the panel and the offending host is flagged; the proxy is never left half-applied.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,16 +22,16 @@ pub struct State {
     pub last_error: Option<String>,
     pub last_applied_ms: Option<u64>,
     pub server_blocks: usize,
-    /// IPs activas en el mapa `geo` del borde.
+    /// Active IPs in the edge `geo` map.
     pub banned_ips: usize,
     pub version: Option<String>,
     pub running: bool,
     pub conf_path: String,
-    /// Error por host (`id` -> mensaje), vaciado cuando la configuracion vuelve a ser valida.
+    /// Per-host error (`id` -> message), cleared once the configuration is valid again.
     pub host_errors: HashMap<String, String>,
 }
 
-/// Tramo de lineas del fichero generado que ocupa el snippet de un host.
+/// Line range of the generated file covered by a host's snippet.
 struct Span {
     start: usize,
     end: usize,
@@ -51,23 +51,23 @@ pub struct NginxConfig {
     pub admin_port: u16,
     pub api_port: u16,
     pub panel_port: u16,
-    /// Panel estático ya generado. `None` = proxy al servidor de desarrollo de Nuxt.
+    /// Pre-built static panel. `None` = proxy to the Nuxt dev server.
     panel_dir: Option<PathBuf>,
-    /// Raíz de los datos: de aquí cuelgan `logs/` y `nginx/tmp/`. Sin esto, el render no puede
-    /// apuntar a otro sitio (`GUAITA_DATA_DIR`) ni validarse fuera de una instalación real.
+    /// Data root: `logs/` and `nginx/tmp/` hang from here. Without it the render cannot
+    /// point somewhere else (`GUAITA_DATA_DIR`) or be validated outside a real install.
     data_dir: PathBuf,
-    /// Puertos públicos mutables en caliente desde Networking.
+    /// Public ports, mutable at runtime from Networking.
     hosts_port: AtomicU16,
     https_port: AtomicU16,
     certs_dir: PathBuf,
-    /// Raíz que nginx publica para los retos ACME.
+    /// Root nginx serves for ACME challenges.
     acme_root: PathBuf,
     socket: PathBuf,
     state: Mutex<State>,
 }
 
-/// `http://host:puerto` → `host:puerto`, que es lo que nginx admite en un `server` del bloque
-/// `upstream`. Un `unix:` se queda igual.
+/// `http://host:port` → `host:port`, which is what nginx accepts in an `upstream`
+/// block `server`. A `unix:` one is left as is.
 fn upstream_server(url: &str) -> String {
     let url = url.trim();
     if url.starts_with("unix:") {
@@ -108,7 +108,7 @@ impl NginxConfig {
         }
     }
 
-    /// Puertos públicos actuales (HTTP, HTTPS).
+    /// Current public ports (HTTP, HTTPS).
     pub fn public_ports(&self) -> (u16, u16) {
         (
             self.hosts_port.load(Ordering::Relaxed),
@@ -116,7 +116,7 @@ impl NginxConfig {
         )
     }
 
-    /// Cambia los puertos públicos; el llamador debe reaplicar la configuración.
+    /// Changes the public ports; the caller must re-apply the configuration.
     pub fn set_public_ports(&self, hosts_port: u16, https_port: u16) {
         self.hosts_port.store(hosts_port, Ordering::Relaxed);
         self.https_port.store(https_port, Ordering::Relaxed);
@@ -130,7 +130,7 @@ impl NginxConfig {
         state
     }
 
-    /// Mapa `geo` con las IPs baneadas. Vive junto a `nginx.conf` y se regenera en lote.
+    /// `geo` map with the banned IPs. It lives next to `nginx.conf` and is regenerated in batches.
     pub fn bans_map_path(&self) -> PathBuf {
         self.conf_path
             .parent()
@@ -138,7 +138,7 @@ impl NginxConfig {
             .unwrap_or_else(|| PathBuf::from("/data/nginx/bans.map"))
     }
 
-    /// IPs con entrada propia en el mapa (las cabeceras y líneas vacías no cuentan).
+    /// IPs with their own entry in the map (comment headers and blank lines do not count).
     fn bans_map_count(&self) -> usize {
         std::fs::read_to_string(self.bans_map_path())
             .map(|text| {
@@ -149,7 +149,7 @@ impl NginxConfig {
             .unwrap_or(0)
     }
 
-    /// El `include` del mapa falla si el fichero no existe: se crea vacío antes del primer test.
+    /// The map `include` fails if the file is missing: it is created empty before the first test.
     fn ensure_bans_map(&self) {
         let path = self.bans_map_path();
         if let Some(dir) = path.parent() {
@@ -167,18 +167,18 @@ impl NginxConfig {
             .unwrap_or_else(|| PathBuf::from("/data/nginx/nginx.pid"))
     }
 
-    /// Renderiza la configuracion completa y anota donde cae el snippet de cada host.
+    /// Renders the full configuration and records where each host's snippet lands.
     fn render(&self, hosts: &[Host]) -> (String, Vec<Span>) {
         self.render_with(hosts, None, &[])
     }
 
-    /// Carpeta de los `htpasswd` que nginx lee para `auth_basic`.
-    /// `logs/` de la raíz de datos: ahí van los access_log y el error_log.
+    /// Directory of the `htpasswd` files nginx reads for `auth_basic`.
+    /// `logs/` of the data root: the access_log and error_log live there.
     pub fn log_dir(&self) -> PathBuf {
         self.data_dir.join("logs")
     }
 
-    /// `nginx/tmp/`: los temp_path de nginx. Tienen que existir antes de `nginx -t`.
+    /// `nginx/tmp/`: the nginx temp_paths. They must exist before `nginx -t`.
     fn tmp_dir(&self) -> PathBuf {
         self.data_dir.join("nginx").join("tmp")
     }
@@ -203,7 +203,7 @@ impl NginxConfig {
             .map(|dir| dir.join("nginx.pid").display().to_string())
             .unwrap_or_else(|| "/data/nginx/nginx.pid".to_string());
 
-        // gRPC necesita h2c; con nginx >= 1.25.1 `http2 on` convive con HTTP/1.1 en el listener.
+        // gRPC needs h2c; on nginx >= 1.25.1 `http2 on` coexists with HTTP/1.1 on the listener.
         let grpc_any = hosts
             .iter()
             .any(|host| host.enabled && host.response == ResponseMode::Proxy && host.grpc);
@@ -212,7 +212,7 @@ impl NginxConfig {
             ($($arg:tt)*) => { lines.push(format!($($arg)*)) };
         }
 
-        line!("# generado por guaita — no editar a mano");
+        line!("# generated by guaita — do not edit by hand");
         line!("worker_processes 1;");
         line!(
             "error_log {} warn;",
@@ -242,7 +242,7 @@ impl NginxConfig {
             .iter()
             .any(|host| host.enabled && host.tls && host.ocsp)
         {
-            // OCSP stapling necesita resolver: nginx consulta el OCSP del emisor.
+            // OCSP stapling needs a resolver: nginx queries the issuer's OCSP.
             line!("    resolver 1.1.1.1 9.9.9.9 valid=300s;");
             line!("    resolver_timeout 5s;");
         }
@@ -260,16 +260,16 @@ impl NginxConfig {
         line!("        ''      close;");
         line!("    }}");
         line!("");
-        // Blocklist del borde: el core también responde 403, esto corta antes de llegar a él.
-        line!("    # bans activos — se regenera en lote y se recarga con debounce");
+        // Edge blocklist: the core answers 403 too, this cuts traffic before it gets there.
+        line!("    # active bans — regenerated in batches and reloaded with debounce");
         line!("    geo $guaita_blocked {{");
         line!("        default 0;");
         line!("        include {};", self.bans_map_path().display());
         line!("    }}");
         line!("");
 
-        // Panel + API: siempre presente, es la via de administracion.
-        line!("    # panel + API (siempre)");
+        // Panel + API: always present, this is the administration path.
+        line!("    # panel + API (always)");
         line!("    server {{");
         line!("        listen {} default_server;", self.admin_port);
         line!("        server_name _;");
@@ -284,19 +284,19 @@ impl NginxConfig {
         line!("            proxy_set_header X-Real-IP         $remote_addr;");
         line!("            proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;");
         line!("            proxy_set_header X-Forwarded-Proto $scheme;");
-        // SSE (flujos en vivo): sin buffer y sin cortar la conexión a los 60 s.
+        // SSE (live flows): no buffering and no cutting the connection at 60 s.
         line!("            proxy_buffering off;");
         line!("            proxy_read_timeout 1h;");
         line!("        }}");
         line!("");
         match &self.panel_dir {
-            // Producción: el panel es estático y sale del disco, sin Node detrás.
+            // Production: the panel is static and served from disk, with no Node behind it.
             Some(dir) => {
                 line!("        location = /admin {{ return 301 /admin/; }}");
                 line!("        location /admin/ {{");
                 line!("            alias {}/;", dir.display());
                 line!("            index index.html;");
-                // SPA con rutas del navegador: lo que no es fichero cae en el index.
+                // SPA with browser routes: anything that is not a file falls back to index.
                 line!("            try_files $uri $uri/ /admin/index.html;");
                 line!("            access_log off;");
                 line!("        }}");
@@ -322,20 +322,20 @@ impl NginxConfig {
 
         let mut spans = Vec::new();
         let enabled: Vec<&Host> = hosts.iter().filter(|h| h.enabled).collect();
-        // El `default_server` es el host marcado como default; si aún no hay ninguno
-        // (config antigua), el primero mantiene el comportamiento anterior.
+        // The `default_server` is the host flagged as default; if there is none yet
+        // (older config), the first one keeps the previous behavior.
         let default_id = enabled
             .iter()
             .find(|h| h.is_default_host())
             .or_else(|| enabled.first())
             .map(|h| h.id.clone());
 
-        // Varios destinos e inspección apagada: reparte nginx con su bloque `upstream`.
-        // Con la inspección encendida el cliente es el core y el reparto lo hace él.
+        // Several targets and inspection off: nginx balances with its `upstream` block.
+        // With inspection on the client is the core and it does the balancing.
         for host in enabled.iter().filter(|h| h.balanced() && !h.inspect) {
             let targets = host.targets();
             line!(
-                "    # upstream de {} — {} destinos",
+                "    # upstream for {} — {} targets",
                 host.hostname,
                 targets.len()
             );
@@ -374,9 +374,9 @@ impl NginxConfig {
             let hosts_port = self.hosts_port.load(Ordering::Relaxed);
             let https_port = self.https_port.load(Ordering::Relaxed);
 
-            // Solo HTTPS: el puerto de hosts queda para el reto ACME y para el 301.
+            // HTTPS only: the hosts port is left for the ACME challenge and the 301.
             if only_https {
-                line!("    # host {} — {} (solo HTTPS)", host.id, host.hostname);
+                line!("    # host {} — {} (HTTPS only)", host.id, host.hostname);
                 line!("    server {{");
                 if is_default_listen {
                     line!("        listen {hosts_port} default_server;");
@@ -385,7 +385,7 @@ impl NginxConfig {
                 }
                 line!("        server_name {names_line};");
                 line!("");
-                line!("        # el reto http-01 se valida aquí, antes del salto");
+                line!("        # the http-01 challenge is validated here, before the redirect");
                 line!("        location ^~ /.well-known/acme-challenge/ {{");
                 if !host_access.is_empty() {
                     line!("            auth_basic off;");
@@ -412,7 +412,7 @@ impl NginxConfig {
                 } else {
                     line!("        listen {https_port} ssl;");
                 }
-                // Un host forzado a HTTPS ya no atiende en claro: el bloque de arriba redirige.
+                // A host forced to HTTPS no longer listens in clear: the block above redirects.
                 if !only_https {
                     if is_default_listen {
                         line!("        listen {hosts_port} default_server;");
@@ -444,11 +444,11 @@ impl NginxConfig {
             }
 
             line!("        if ($guaita_blocked) {{ return 403; }}");
-            // `satisfy any`: una IP permitida pasa sin contraseña; el resto, con ella.
+            // `satisfy any`: an allowed IP gets through without a password; the rest need one.
             if !host_access.allow.is_empty() && host_access.needs_auth() {
                 line!("        satisfy any;");
             }
-            // Reglas de IP de las listas de acceso: lo permitido primero, luego el resto fuera.
+            // IP rules from the access lists: allows first, then everything else out.
             if host_access.has_ip_rules() {
                 for net in &host_access.allow {
                     line!("        allow {net};");
@@ -489,10 +489,10 @@ impl NginxConfig {
             }
 
             line!("");
-            line!("        # reto ACME (http-01): sale del disco, nunca del upstream");
+            line!("        # ACME challenge (http-01): served from disk, never from the upstream");
             line!("        location ^~ /.well-known/acme-challenge/ {{");
             if !host_access.is_empty() {
-                // Let's Encrypt no sabe autenticarse: el reto queda fuera de auth e IPs.
+                // Let's Encrypt cannot authenticate: the challenge is left out of auth and IPs.
                 line!("            auth_basic off;");
                 line!("            allow all;");
             }
@@ -502,7 +502,7 @@ impl NginxConfig {
             line!("            access_log off;");
             line!("        }}");
             line!("");
-            // Ubicaciones propias: van antes del `location /` y no pasan por el core.
+            // Custom locations: they go before `location /` and do not pass through the core.
             for location in &host.locations {
                 let path = location.path.trim();
                 if path.starts_with("= ") {
@@ -544,7 +544,7 @@ impl NginxConfig {
                         } else if host.balanced() {
                             line!("            grpc_pass grpc://{};", host.pool_name());
                         } else {
-                            // grpc_pass no admite el esquema http://; el resto de destinos valen tal cual.
+                            // grpc_pass does not accept the http:// scheme; other targets are valid as is.
                             let target = host
                                 .upstream
                                 .strip_prefix("http://")
@@ -605,8 +605,8 @@ impl NginxConfig {
                     line!("            default_type text/html;");
                     let html_lines: Vec<&str> = host.html.lines().collect();
                     if let Some((first, rest)) = html_lines.split_first() {
-                        // Una línea física por elemento para que el mapeo de errores del
-                        // snippet siga apuntando a la línea correcta.
+                        // One physical line per element so the snippet error mapping
+                        // keeps pointing at the right line.
                         if rest.is_empty() {
                             line!("            return 200 '{}';", escape_nginx(first, true));
                         } else {
@@ -633,13 +633,13 @@ impl NginxConfig {
         line!("}}");
         line!("");
 
-        // ── capa 4: TCP/UDP. Comparte `nginx -t` y recarga con los vhosts.
+        // ── layer 4: TCP/UDP. Shares `nginx -t` and the reload with the vhosts.
         let live: Vec<&crate::streams::StreamProxy> =
             streams.iter().filter(|item| item.enabled).collect();
         if !live.is_empty() {
-            line!("# proxies de capa 4 (TCP/UDP): no pasan por el core");
+            line!("# layer 4 proxies (TCP/UDP): they do not pass through the core");
             line!("stream {{");
-            // El `combined` de http no existe aquí: el log de stream necesita su formato.
+            // http's `combined` does not exist here: the stream log needs its own format.
             line!(
                 "    log_format guaita_stream '$remote_addr [$time_local] $protocol $status $bytes_sent/$bytes_received $session_time';"
             );
@@ -684,13 +684,13 @@ impl NginxConfig {
         (lines.join("\n"), spans)
     }
 
-    /// Valida y aplica. Devuelve el estado nuevo o el error de `nginx -t` (ya mapeado al snippet).
+    /// Validates and applies. Returns the new state or the `nginx -t` error (already mapped to the snippet).
     pub fn apply(&self, hosts: &[Host]) -> Result<State, String> {
         self.apply_with(hosts, None, &[])
     }
 
-    /// Igual que [`Self::apply`], resolviendo las listas de acceso del host. Los `htpasswd` ya
-    /// tienen que estar escritos: el llamador los sincroniza antes (ver `App::apply`).
+    /// Same as [`Self::apply`], resolving the host access lists. The `htpasswd` files must
+    /// already be written: the caller syncs them first (see `App::apply`).
     pub fn apply_with(
         &self,
         hosts: &[Host],
@@ -699,23 +699,22 @@ impl NginxConfig {
     ) -> Result<State, String> {
         self.ensure_bans_map();
         let (rendered, spans) = self.render_with(hosts, access, streams);
-        // Cada host activo puede generar dos bloques (HTTP que redirige + HTTPS).
+        // Each enabled host may generate two blocks (HTTP that redirects + HTTPS).
         let expected = 1 + hosts
             .iter()
             .filter(|host| host.enabled)
             .map(|host| 1 + usize::from(host.tls && host.force_https))
             .sum::<usize>();
-        // Solo los bloques que genera el render en `http{}`, no un `server {` del HTML propio
-        // ni los de `stream{}` (esos van con otra sangría y otro conteo).
+        // Only the blocks the render generates in `http{}`, not a `server {` from custom HTML
+        // nor those in `stream{}` (those use another indent and another count).
         let http_part = rendered.split("\nstream {").next().unwrap_or(&rendered);
         let blocks = http_part
             .lines()
             .filter(|line| *line == "    server {")
             .count();
         if blocks != expected {
-            let msg = format!(
-                "conteo de server{{}} inesperado: {blocks} para {expected} bloques previstos"
-            );
+            let msg =
+                format!("unexpected server{{}} count: {blocks} for {expected} expected blocks");
             self.set_error(&msg, None);
             return Err(msg);
         }
@@ -760,12 +759,12 @@ impl NginxConfig {
             state.banned_ips = self.bans_map_count();
             state.host_errors.clear();
         }
-        // `status()` rellena version y running, que no viven en el estado guardado.
+        // `status()` fills in version and running, which do not live in the stored state.
         Ok(self.status())
     }
 
-    /// Escribe el mapa de bans y recarga, con el mismo pipeline que la config: `.tmp` ->
-    /// `nginx -t` sobre la config viva -> `rename` -> reload. Sin cambios no toca nada.
+    /// Writes the bans map and reloads, with the same pipeline as the config: `.tmp` ->
+    /// `nginx -t` on the live config -> `rename` -> reload. With no changes it touches nothing.
     pub fn apply_bans(&self, ips: &[String]) -> Result<Option<State>, String> {
         self.ensure_bans_map();
         let path = self.bans_map_path();
@@ -797,13 +796,13 @@ impl NginxConfig {
         Ok(Some(self.status()))
     }
 
-    /// Config completa renderizada para los hosts indicados, sin validar ni instalar.
+    /// Full configuration rendered for the given hosts, without validating or installing.
     pub fn render_config(&self, hosts: &[Host]) -> String {
         self.render(hosts).0
     }
 
-    /// Pasa `nginx -t` a cada vhost **por separado** con el binario indicado, sin tocar la
-    /// config activa. Devuelve solo los que fallan.
+    /// Runs `nginx -t` on each vhost **separately** with the given binary, without touching the
+    /// active config. Returns only the ones that fail.
     pub fn preflight(&self, hosts: &[Host], binary: &str) -> Vec<PreflightFailure> {
         let dir = self
             .conf_path
@@ -819,7 +818,7 @@ impl NginxConfig {
                 failures.push(PreflightFailure {
                     host_id: host.id.clone(),
                     hostname: host.hostname.clone(),
-                    error: "no se pudo escribir el fichero de prueba".to_string(),
+                    error: "could not write the test file".to_string(),
                 });
                 continue;
             }
@@ -853,8 +852,8 @@ impl NginxConfig {
     }
 }
 
-/// Literal seguro dentro de una cadena nginx entre comillas simples. nginx no admite
-/// escapar `$` con barra, así que en HTML se codifica como entidad y en URLs como `%24`.
+/// Safe literal inside a single-quoted nginx string. nginx does not allow
+/// escaping `$` with a backslash, so in HTML it is encoded as an entity and in URLs as `%24`.
 fn escape_nginx(value: &str, html: bool) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -868,8 +867,8 @@ fn escape_nginx(value: &str, html: bool) -> String {
     out
 }
 
-/// Contenido del mapa `geo`. Una IP por línea y siempre validada: una entrada con espacios o
-/// saltos de línea rompería la sintaxis de nginx (y sería inyección de configuración).
+/// `geo` map contents. One IP per line and always validated: an entry with spaces or
+/// newlines would break nginx syntax (and would be configuration injection).
 fn bans_map_text(ips: &[String]) -> String {
     let mut list: Vec<&str> = ips
         .iter()
@@ -878,7 +877,7 @@ fn bans_map_text(ips: &[String]) -> String {
         .collect();
     list.sort_unstable();
     list.dedup();
-    let mut out = String::from("# generado por guaita — IPs bloqueadas (recarga en lote)\n");
+    let mut out = String::from("# generated by guaita — blocked IPs (batched reload)\n");
     for ip in list {
         out.push_str(ip);
         out.push_str(" 1;\n");
@@ -893,8 +892,8 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-/// Traduce la salida de `nginx -t` a un mensaje util: si la linea del error cae dentro del
-/// snippet de un host, se cita esa linea del snippet y el host, no el fichero generado.
+/// Translates `nginx -t` output into a useful message: if the error line falls inside a
+/// host's snippet, that snippet line and the host are quoted, not the generated file.
 fn map_error(stderr: &str, spans: &[Span]) -> (String, Option<(String, String)>) {
     let mut messages: Vec<String> = Vec::new();
     let mut culprit: Option<(String, String)> = None;
@@ -912,7 +911,7 @@ fn map_error(stderr: &str, spans: &[Span]) -> (String, Option<(String, String)>)
         {
             let snippet_line = number - span.start + 1;
             let message = format!(
-                "snippet de {} (linea {snippet_line}): {}",
+                "snippet of {} (line {snippet_line}): {}",
                 span.hostname,
                 clean_stderr(text)
             );
@@ -924,13 +923,13 @@ fn map_error(stderr: &str, spans: &[Span]) -> (String, Option<(String, String)>)
     }
 
     if messages.is_empty() {
-        messages.push("nginx -t fallo sin salida".to_string());
+        messages.push("nginx -t failed with no output".to_string());
     }
     (messages.join(" | "), culprit)
 }
 
-/// Deja `[emerg] unknown directive "x"` a partir de una linea como
-/// `2026/11/25 16:38:46 [emerg] 649#649: unknown directive "x" in /ruta:12`.
+/// Leaves `[emerg] unknown directive "x"` from a line such as
+/// `2026/11/25 16:38:46 [emerg] 649#649: unknown directive "x" in /path:12`.
 fn clean_stderr(text: &str) -> String {
     let body = text.split(" in ").next().unwrap_or(text).trim();
     if let Some(start) = body.find('[')
@@ -944,7 +943,7 @@ fn clean_stderr(text: &str) -> String {
     body.trim_start_matches("nginx: ").to_string()
 }
 
-/// Ultimo `:<numero>` de la linea (el formato de nginx es `... in /ruta/fichero:42`).
+/// Last `:<number>` on the line (the nginx format is `... in /path/file:42`).
 fn line_number(text: &str) -> Option<usize> {
     let index = text.rfind(':')?;
     text[index + 1..].trim().parse().ok()
@@ -960,14 +959,14 @@ fn run_binary_t(binary: &str, conf: &Path) -> Result<(), String> {
         .arg("-c")
         .arg(conf)
         .output()
-        .map_err(|e| format!("no se pudo ejecutar {binary}: {e}"))?;
+        .map_err(|e| format!("could not run {binary}: {e}"))?;
     if out.status.success() {
         return Ok(());
     }
     Err(String::from_utf8_lossy(&out.stderr).to_string())
 }
 
-/// Une las lineas utiles del stderr de `nginx -t` en un solo mensaje.
+/// Joins the useful stderr lines of `nginx -t` into a single message.
 fn summarize_stderr(stderr: &str) -> String {
     let mut messages: Vec<String> = Vec::new();
     for raw in stderr.lines() {
@@ -981,7 +980,7 @@ fn summarize_stderr(stderr: &str) -> String {
         messages.push(clean_stderr(text));
     }
     if messages.is_empty() {
-        messages.push("nginx -t fallo sin salida".to_string());
+        messages.push("nginx -t failed with no output".to_string());
     }
     messages.join(" | ")
 }
@@ -991,7 +990,7 @@ fn run_nginx(args: &[&str], conf: &Path) -> Result<(), String> {
         .args(args)
         .arg(conf)
         .output()
-        .map_err(|e| format!("no se pudo ejecutar nginx: {e}"))?;
+        .map_err(|e| format!("could not run nginx: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
@@ -1051,20 +1050,20 @@ mod tests {
     #[test]
     fn el_render_bloquea_las_ips_baneadas_antes_del_upstream() {
         let text = config().render_config(&[host("web", "web.local", "")]);
-        // El mapa vive en `http{}` y se incluye con ruta absoluta.
+        // The map lives in `http{}` and is included with an absolute path.
         assert!(text.contains("geo $guaita_blocked {"), "{text}");
         assert!(text.contains("/tmp/guaita-test/bans.map"), "{text}");
-        // El `if` solo con `return`, que es el uso seguro en nginx.
+        // The `if` only with `return`, the safe use in nginx.
         assert!(
             text.contains("if ($guaita_blocked) { return 403; }"),
             "{text}"
         );
-        // El panel no se bloquea a sí mismo.
+        // The panel does not block itself.
         let panel_at = text.find("location /admin/api/").expect("panel");
         let ban_at = text.find("if ($guaita_blocked)").expect("ban");
         assert!(
             ban_at > panel_at,
-            "el if debe caer en los vhosts, no en el panel"
+            "the if must land on the vhosts, not on the panel"
         );
     }
 
@@ -1079,7 +1078,7 @@ mod tests {
             text.contains("return 301 https://$host$request_uri;"),
             "{text}"
         );
-        // Un bloque HTTP que redirige y otro HTTPS con la app: el 8091 aparece una sola vez.
+        // One HTTP block that redirects and another HTTPS one with the app: 8091 appears only once.
         assert_eq!(text.matches("listen 8091").count(), 1, "{text}");
         assert_eq!(text.matches("listen 8443 ssl").count(), 1, "{text}");
         assert_eq!(text.matches("    server {").count(), 3, "{text}");
@@ -1087,10 +1086,10 @@ mod tests {
             text.contains("add_header Strict-Transport-Security \"max-age=31536000\" always;"),
             "{text}"
         );
-        // El reto ACME sigue saliendo por HTTP antes del salto.
+        // The ACME challenge still goes out over HTTP before the redirect.
         let redirect = text.find("return 301 https://$host$request_uri;").unwrap();
         let challenge = text.find("/.well-known/acme-challenge/").unwrap();
-        assert!(challenge < redirect, "el reto va antes del 301");
+        assert!(challenge < redirect, "the challenge comes before the 301");
     }
 
     #[test]
@@ -1110,7 +1109,7 @@ mod tests {
             "{text}"
         );
 
-        // Sin OCSP no se mete resolver: no hace falta DNS.
+        // Without OCSP no resolver is added: no DNS is needed.
         let plain = host("web", "web.local", "");
         assert!(
             !config()
@@ -1155,9 +1154,9 @@ mod tests {
         assert!(text.contains("allow 10.0.0.0/8;"), "{text}");
         assert!(text.contains("deny 203.0.113.7;"), "{text}");
         assert!(text.contains("deny all;"), "{text}");
-        // Con IPs permitidas y usuarios, la IP permitida no necesita contraseña.
+        // With allowed IPs and users, the allowed IP needs no password.
         assert!(text.contains("satisfy any;"), "{text}");
-        // Let's Encrypt no puede autenticarse: el reto queda fuera.
+        // Let's Encrypt cannot authenticate: the challenge stays out.
         assert!(text.contains("auth_basic off;"), "{text}");
         assert!(text.contains("allow all;"), "{text}");
     }
@@ -1185,7 +1184,7 @@ mod tests {
         );
         let custom = text.find("location ^~ /api {").unwrap();
         let root = text.find("\n        location / {").unwrap();
-        assert!(custom < root, "las propias van antes de location /");
+        assert!(custom < root, "custom ones come before location /");
     }
 
     #[test]
@@ -1229,19 +1228,22 @@ mod tests {
             .render_with(&[host("web", "web.local", "")], None, &streams)
             .0;
         assert!(text.contains("\nstream {"), "{text}");
-        // Ni una ruta fija fuera de la raíz de datos: el render tiene que validar en cualquier
-        // máquina, no solo donde existe /data (fue el fallo del primer CI).
-        assert!(!text.contains("/data/"), "ruta fija en el render:\n{text}");
+        // Not a single hardcoded path outside the data root: the render must validate on any
+        // machine, not only where /data exists (that was the first CI failure).
+        assert!(
+            !text.contains("/data/"),
+            "hardcoded path in the render:\n{text}"
+        );
         assert!(text.contains("upstream guaita_stream_pg {"), "{text}");
         assert!(text.contains("least_conn;"), "{text}");
         assert!(text.contains("proxy_pass guaita_stream_pg;"), "{text}");
         assert!(text.contains("listen 5353 udp;"), "{text}");
         assert!(text.contains("proxy_protocol on;"), "{text}");
-        // Un destino suelto va directo, sin upstream.
+        // A single target goes direct, with no upstream.
         assert!(text.contains("proxy_pass 10.0.0.7:53;"), "{text}");
-        // Lo desactivado no se sirve.
+        // Disabled ones are not served.
         assert!(!text.contains("6379"), "{text}");
-        // El bloque http queda por delante y además el archivo sigue teniendo un solo http{}.
+        // The http block comes first and the file still has a single http{}.
         assert_eq!(text.matches("\nstream {").count(), 1);
     }
 
@@ -1288,13 +1290,13 @@ mod tests {
         assert_eq!(text.matches("1.2.3.4 1;").count(), 1, "{text}");
         assert!(text.contains("2001:db8::1 1;"), "{text}");
         assert!(!text.contains("no-es-una-ip"), "{text}");
-        // Una entrada con sintaxis nginx no puede colarse en el mapa.
+        // An entry with nginx syntax cannot slip into the map.
         assert!(!text.contains("return 200"), "{text}");
     }
 
     #[test]
     fn sin_cambios_en_el_mapa_no_se_recarga() {
-        let dir = tempfile::tempdir().expect("temporal");
+        let dir = tempfile::tempdir().expect("temp");
         let nginx = NginxConfig::new(
             dir.path().join("nginx.conf"),
             dir.path().join("app.sock"),
@@ -1312,12 +1314,12 @@ mod tests {
             nginx.bans_map_path(),
             bans_map_text(&["1.2.3.4".to_string()]),
         )
-        .expect("mapa");
-        // Mismo conjunto (y en otro orden): no hay nada que aplicar ni nginx que invocar.
+        .expect("map");
+        // Same set (in a different order): nothing to apply and no nginx to invoke.
         assert!(
             nginx
                 .apply_bans(&["1.2.3.4".to_string()])
-                .expect("sin cambios")
+                .expect("no changes")
                 .is_none()
         );
     }
@@ -1382,7 +1384,7 @@ mod tests {
         assert!(text.contains("ssl_certificate     /tmp/guaita-test/certs/a/fullchain.pem;"));
         assert!(text.contains("ssl_certificate_key /tmp/guaita-test/certs/a/privkey.pem;"));
         assert!(text.contains("ssl_protocols TLSv1.2 TLSv1.3;"));
-        // Sin TLS no aparece nada de ssl.
+        // Without TLS no ssl directives show up.
         let (plain, _) = config().render(&[host("b", "b.local", "")]);
         assert!(!plain.contains("ssl_certificate"));
     }
@@ -1410,10 +1412,7 @@ mod tests {
             span.start + 1
         );
         let (message, culprit) = map_error(&stderr, &spans);
-        assert!(
-            message.contains("snippet de a.local (linea 2)"),
-            "{message}"
-        );
+        assert!(message.contains("snippet of a.local (line 2)"), "{message}");
         assert_eq!(culprit.unwrap().0, "a");
     }
 
@@ -1471,7 +1470,7 @@ mod tests {
         def.upstream.clear();
         let app = host("app", "app.local", "");
         let (text, _) = config().render(&[def, app]);
-        // Panel (8090) + host default (8091); el host normal no lo repite.
+        // Panel (8090) + default host (8091); the normal host does not repeat it.
         assert_eq!(text.matches("default_server;").count(), 2, "{text}");
         assert!(text.contains("listen 8091 default_server;"), "{text}");
         assert!(text.contains("listen 8091;\n"), "{text}");

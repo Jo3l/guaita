@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# ─── Guaita — entorno de desarrollo ──────────────────────────────────────────
-# nginx + core dentro de un contenedor (el core se recompila al guardar) y el
-# panel Nuxt en el host con HMR. Punto de entrada único: ./dev.sh
+# ─── Guaita — development environment ──────────────────────────────────────────
+# nginx + core inside a container (the core is recompiled on save) and the
+# Nuxt panel on the host with HMR. Single entry point: ./dev.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,18 +22,18 @@ die()  { printf '%s✗%s %s\n' "$RED" "$NC" "$*" >&2; exit 1; }
 
 usage() {
   cat <<EOF
-${BOLD}guaita — entorno de desarrollo${NC}
+${BOLD}guaita — development environment${NC}
 
-  ./dev.sh              levanta nginx + core y el panel en :${ADMIN_PORT}
-  ./dev.sh down         para y elimina el contenedor (conserva data/)
-  ./dev.sh stop         para el contenedor sin eliminarlo
-  ./dev.sh logs [svc]   sigue los logs del contenedor
-  ./dev.sh shell        shell dentro del contenedor (nginx + cargo)
-  ./dev.sh net          interfaces del host y URLs de acceso
-  ./dev.sh status       estado del contenedor y salud del core
-  ./dev.sh reset        borra contenedor, volúmenes de cargo y data/dev
+  ./dev.sh              starts nginx + core and the panel on :${ADMIN_PORT}
+  ./dev.sh down         stops and removes the container (keeps data/)
+  ./dev.sh stop         stops the container without removing it
+  ./dev.sh logs [svc]   follows the container logs
+  ./dev.sh shell        shell inside the container (nginx + cargo)
+  ./dev.sh net          host interfaces and access URLs
+  ./dev.sh status       container state and core health
+  ./dev.sh reset        removes the container, cargo volumes and data/dev
 
-Puertos: ${ADMIN_PORT} panel por nginx (entrada) · ${HOSTS_PORT} vhosts gestionados · ${API_PORT} API · ${PANEL_PORT} HMR interno
+Ports: ${ADMIN_PORT} panel through nginx (entry) · ${HOSTS_PORT} managed vhosts · ${API_PORT} API · ${PANEL_PORT} internal HMR
 EOF
 }
 
@@ -43,40 +43,40 @@ lan_ips() {
 }
 
 cmd_net() {
-  printf '%sInterfaces IPv4 del host%s\n' "$BOLD" "$NC"
+  printf '%sHost IPv4 interfaces%s\n' "$BOLD" "$NC"
   ip -4 -o addr show scope global 2>/dev/null | awk '{printf "  %-14s %s\n", $2, $4}'
-  printf '\n%sPanel desde la LAN%s\n' "$BOLD" "$NC"
+  printf '\n%sPanel from the LAN%s\n' "$BOLD" "$NC"
   local found=0 iface ip
   while read -r iface ip; do
     [ -n "${ip:-}" ] || continue
     printf '  http://%s:%s/admin/  %s(%s)%s\n' "$ip" "$ADMIN_PORT" "$DIM" "$iface" "$NC"
     found=1
   done < <(lan_ips)
-  [ "$found" -eq 1 ] || warn "sin IPv4 de LAN utilizable"
+  [ "$found" -eq 1 ] || warn "no usable LAN IPv4"
   printf '  http://127.0.0.1:%s/admin/  %s(local)%s\n' "$ADMIN_PORT" "$DIM" "$NC"
-  printf '  http://127.0.0.1:%s/  %s(hosts gestionados, por Host: %s)%s\n' "$HOSTS_PORT" "$DIM" "dev.guaita.local" "$NC"
+  printf '  http://127.0.0.1:%s/  %s(managed hosts, by Host: %s)%s\n' "$HOSTS_PORT" "$DIM" "dev.guaita.local" "$NC"
 }
 
 preflight() {
-  docker info >/dev/null 2>&1 || die "no hay daemon de Docker accesible"
-  command -v node >/dev/null 2>&1 || die "falta Node 20+"
-  command -v lsof >/dev/null 2>&1 || die "falta lsof (se usa para liberar el puerto del panel)"
+  docker info >/dev/null 2>&1 || die "no accessible Docker daemon"
+  command -v node >/dev/null 2>&1 || die "missing Node 20+"
+  command -v lsof >/dev/null 2>&1 || die "missing lsof (used to free the panel port)"
   local major
   major="$(node --version | sed 's/v\([0-9]*\).*/\1/')"
-  [ "$major" -ge 20 ] || die "Node 20+ requerido (hay $(node --version))"
+  [ "$major" -ge 20 ] || die "Node 20+ required (found $(node --version))"
   mkdir -p "$ROOT/data/dev"
   if [ ! -f "$ROOT/data/dev/hosts.json" ]; then
     cp "$ROOT/docker/dev/hosts.dev.json" "$ROOT/data/dev/hosts.json"
   fi
   if [ ! -d "$ROOT/panel/node_modules" ]; then
-    say "instalando dependencias del panel"
+    say "installing panel dependencies"
     ( cd "$ROOT/panel" && npm install )
   fi
 }
 
 wait_health() {
   local tries="${1:-120}" i=0
-  printf '%s▸%s esperando al core' "$CYAN" "$NC"
+  printf '%s▸%s waiting for the core' "$CYAN" "$NC"
   while [ "$i" -lt "$tries" ]; do
     if curl -fsS "http://127.0.0.1:${API_PORT}/api/health" >/dev/null 2>&1; then
       printf ' %sok%s\n' "$GREEN" "$NC"
@@ -90,7 +90,7 @@ wait_health() {
   return 1
 }
 
-# npm lanza `sh -c nuxt dev` y este `node`: matar solo npm deja el servidor huérfano.
+# npm spawns `sh -c nuxt dev` and this `node`: killing only npm leaves the server orphaned.
 stop_panel() {
   local pids
   if [ -n "${PANEL_PID:-}" ] && kill -0 "$PANEL_PID" 2>/dev/null; then
@@ -110,12 +110,12 @@ stop_panel() {
 cleanup() {
   local code=$?
   trap - EXIT INT TERM
-  printf '\n%s▸%s parando…\n' "$YELLOW" "$NC"
+  printf '\n%s▸%s stopping…\n' "$YELLOW" "$NC"
   stop_panel
   rm -f "$PIDFILE"
-  printf '%s▸%s parando contenedor…\n' "$YELLOW" "$NC"
+  printf '%s▸%s stopping container…\n' "$YELLOW" "$NC"
   "${COMPOSE[@]}" stop >/dev/null 2>&1 || true
-  printf '%s✓%s parado. data/ se conserva; "%s./dev.sh reset%s" limpia del todo.\n' "$GREEN" "$NC" "$DIM" "$NC"
+  printf '%s✓%s stopped. data/ is kept; "%s./dev.sh reset%s" wipes everything.\n' "$GREEN" "$NC" "$DIM" "$NC"
   exit "$code"
 }
 
@@ -125,28 +125,28 @@ start() {
     local old
     old="$(cat "$PIDFILE" 2>/dev/null || true)"
     if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
-      die "ya hay una sesión de desarrollo viva (PID $old); rm -f $PIDFILE para forzar"
+      die "a development session is already running (PID $old); rm -f $PIDFILE to force"
     fi
     rm -f "$PIDFILE"
   fi
   echo $$ > "$PIDFILE"
   trap cleanup EXIT INT TERM
 
-  say "levantando nginx + core (la primera vez compila el core dentro del contenedor)"
+  say "starting nginx + core (the first run compiles the core inside the container)"
   "${COMPOSE[@]}" up -d --build
 
   if ! wait_health 180; then
     "${COMPOSE[@]}" logs --tail 60 guaita || true
-    die "el core no respondió en el tiempo esperado"
+    die "the core did not respond in time"
   fi
 
-  ok "core arriba"
+  ok "core up"
   echo
   cmd_net
   echo
-  say "panel en http://127.0.0.1:${ADMIN_PORT}/admin/  (HMR en :${PANEL_PORT}, solo local · Ctrl-C para parar todo)"
+  say "panel at http://127.0.0.1:${ADMIN_PORT}/admin/  (HMR on :${PANEL_PORT}, local only · Ctrl-C to stop everything)"
   echo
-  # El punto de entrada es nginx (:8090); el servidor de HMR solo escucha en local.
+  # The entry point is nginx (:8090); the HMR server only listens locally.
   ( cd "$ROOT/panel" && exec env NUXT_TELEMETRY_DISABLED=1 npm run dev -- --host 127.0.0.1 --port "$PANEL_PORT" ) &
   PANEL_PID=$!
   wait "$PANEL_PID"
@@ -154,21 +154,21 @@ start() {
 
 case "${1:-up}" in
   up|start) start ;;
-  down)     "${COMPOSE[@]}" down --remove-orphans; rm -f "$PIDFILE"; ok "abajo" ;;
-  stop)     "${COMPOSE[@]}" stop; rm -f "$PIDFILE"; ok "parado" ;;
+  down)     "${COMPOSE[@]}" down --remove-orphans; rm -f "$PIDFILE"; ok "down" ;;
+  stop)     "${COMPOSE[@]}" stop; rm -f "$PIDFILE"; ok "stopped" ;;
   logs)     shift; "${COMPOSE[@]}" logs -f --tail 100 "${@:-guaita}" ;;
   shell)    "${COMPOSE[@]}" exec guaita bash ;;
   net)      cmd_net ;;
   status)
     "${COMPOSE[@]}" ps
     echo
-    if curl -fsS "http://127.0.0.1:${API_PORT}/api/health"; then echo; else warn "core sin respuesta"; fi
+    if curl -fsS "http://127.0.0.1:${API_PORT}/api/health"; then echo; else warn "core not responding"; fi
     ;;
   reset)
-    warn "borrando contenedor, volúmenes de cargo y data/dev"
+    warn "removing container, cargo volumes and data/dev"
     "${COMPOSE[@]}" down -v --remove-orphans
     rm -rf "$ROOT/data/dev" "$ROOT/panel/.nuxt" "$ROOT/.dev.pid"
-    ok "limpio"
+    ok "clean"
     ;;
   help|-h|--help) usage ;;
   *) usage; exit 1 ;;

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Arranca el core (con recarga en caliente) y nginx con la configuracion que genera el core.
-# Si el core no llega a escribirla, se usa la plantilla de emergencia para no perder el panel.
+# Starts the core (with hot reload) and nginx with the config the core generates.
+# If the core never writes it, the emergency template is used so the panel is not lost.
 set -euo pipefail
 
 DATA="${GUAITA_DATA_DIR:-/data}"
@@ -13,27 +13,27 @@ export PANEL_PORT="${PANEL_PORT:-3000}"
 
 mkdir -p /data/nginx/tmp/{client_body,proxy,fastcgi,uwsgi,scgi} /data/logs
 
-echo "▸ core con cargo watch (se recompila al guardar)"
+echo "▸ core under cargo watch (rebuilds on save)"
 cargo watch --quiet --why --delay 0.3 -x run &
 WATCH_PID=$!
 
 trap 'kill "$WATCH_PID" ${NGINX_PID:-} 2>/dev/null; wait "$WATCH_PID" ${NGINX_PID:-} 2>/dev/null || true' EXIT INT TERM
 
-echo "▸ esperando a que el core escriba $CONF"
+echo "▸ waiting for the core to write $CONF"
 for _ in $(seq 1 90); do
   [ -f "$CONF" ] && break
   sleep 0.5
 done
 
 if [ ! -f "$CONF" ]; then
-  echo "▸ sin config del core: plantilla de emergencia"
+  echo "▸ no config from the core: emergency template"
   envsubst '${ADMIN_PORT} ${API_PORT} ${PANEL_PORT}' < "$TMPL" > "$CONF"
 fi
 
 nginx -c "$CONF" -t
-echo "▸ nginx arriba (:$ADMIN_PORT panel, hosts por Host)"
+echo "▸ nginx up (:$ADMIN_PORT panel, hosts by Host)"
 nginx -c "$CONF" -g 'daemon off;' &
 NGINX_PID=$!
 
 wait "$WATCH_PID" || true
-echo "▸ cargo watch terminó; parando nginx"
+echo "▸ cargo watch exited; stopping nginx"

@@ -26,7 +26,7 @@ export function useAuth() {
       const res = await fetch("/admin/api/auth/status", { headers: { accept: "application/json" } });
       if (res.ok) state.value = (await res.json()) as AuthStatus;
     } catch {
-      // Core caído: el gate enseña el formulario y el intento dará el error de red.
+      // Core down: the gate shows the form and the attempt will return the network error.
     } finally {
       ready.value = true;
     }
@@ -122,7 +122,7 @@ export function useAuth() {
   return { state, ready, refresh, login, setup, recover, reset, logout };
 }
 
-/// fetch que devuelve la sesión al login si el core responde 401.
+/// fetch that sends the session back to login if the core responds 401.
 export async function apiFetch(input: string, init: RequestInit = {}) {
   const res = await fetch(input, init);
   if (res.status === 401) {

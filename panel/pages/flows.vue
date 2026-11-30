@@ -73,7 +73,7 @@ function ipOf(flow: FlowSummary): string {
   return flow.client_ip && flow.client_ip.trim() ? flow.client_ip : t("dashboard.unknownIp");
 }
 
-/** IP más activa de un host, para seleccionarla por defecto sin esperar a los watchers. */
+/** Busiest IP of a host, to select it by default without waiting for the watchers. */
 function firstIpFor(id: string): string {
   const counts = new Map<string, number>();
   for (const flow of flows.value) {
@@ -241,7 +241,7 @@ function toggleLive() {
   }
 }
 
-// Solo rellena la selección si aún no hay ninguna (p. ej. al llegar el primer flujo).
+// Only fills the selection if there is none yet (e.g. when the first flow arrives).
 watch(ipGroups, (groups) => {
   if (selectedIp.value || !groups.length) return;
   selectedIp.value = groups[0].ip;

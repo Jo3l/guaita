@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-// Contenedor común del panel: sidebar de navegación, topbar y área de contenido.
+// Shared panel shell: navigation sidebar, topbar and content area.
 import logo from "~/assets/guaita-logo.png";
 import { APP_VERSION } from "~/utils/constants";
 
@@ -386,8 +386,8 @@ watch(() => route.path, closeMobile);
 .core-chip.down .dot { background: var(--s-danger); box-shadow: 0 0 8px var(--s-danger); }
 
 .content { flex: 1 1 auto; }
-/* Fluido como Zenith: el contenido ocupa todo el ancho del área principal,
-   sin contenedor centrado que deje huecos en monitores grandes. */
+/* Fluid like Zenith: the content fills the whole width of the main area,
+   with no centred container leaving gaps on large monitors. */
 .page-content {
   width: 100%;
   max-width: none;
@@ -395,7 +395,7 @@ watch(() => route.path, closeMobile);
   padding: 24px;
 }
 
-/* ── Collapsed (solo en escritorio) ────────────────────── */
+/* ── Collapsed (desktop only) ──────────────────────────── */
 @media (min-width: 901px) {
   .is-collapsed .sidebar { width: var(--sidebar-w-collapsed); }
   .is-collapsed .main { margin-left: var(--sidebar-w-collapsed); }

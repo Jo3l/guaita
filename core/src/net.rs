@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Descubrimiento de interfaces de red del host.
+//! Discovery of the host's network interfaces.
 //!
-//! El core corre dentro del contenedor (en desarrollo con `network_mode: host`) y necesita
-//! saber por qué direccion se le va a hablar: es lo primero que ve el usuario al abrir el panel.
+//! The core runs inside the container (in development with `network_mode: host`) and needs to
+//! know which address it will be reached on: it is the first thing the user sees when opening the panel.
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
@@ -28,9 +28,9 @@ pub struct InterfaceInfo {
     pub state: Option<String>,
     #[serde(rename = "virtual")]
     pub is_virtual: bool,
-    /// Oculta en los selectores del panel; nginx sigue escuchando en ella.
+    /// Hidden in the panel selectors; nginx still listens on it.
     pub disabled: bool,
-    /// `physical`, `virtual` o `tailscale`.
+    /// `physical`, `virtual` or `tailscale`.
     pub kind: &'static str,
     pub addresses: Vec<Address>,
 }
@@ -47,34 +47,34 @@ pub struct NetworkSnapshot {
     pub interfaces: Vec<InterfaceInfo>,
     pub suggested: Option<Suggestion>,
     pub admin_port: u16,
-    /// Puerto público HTTP efectivo (preferencia guardada o variable de entorno).
+    /// Effective public HTTP port (saved preference or environment variable).
     pub hosts_port: u16,
-    /// Puerto público HTTPS efectivo.
+    /// Effective public HTTPS port.
     pub https_port: u16,
     pub prefs: NetworkPrefs,
-    /// IPs de Tailscale activas (interfaz detectada + manuales).
+    /// Active Tailscale IPs (detected interface + manual ones).
     pub tailscale: Vec<String>,
     pub has_tailscale: bool,
 }
 
-/// Preferencias de red que el usuario edita desde el panel.
+/// Network preferences the user edits from the panel.
 #[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
 pub struct NetworkPrefs {
-    /// Interfaces que no deben aparecer en los selectores.
+    /// Interfaces that must not appear in the selectors.
     #[serde(default)]
     pub disabled: Vec<String>,
-    /// IPs de Tailscale dadas de alta a mano (por si la interfaz no está en el host).
+    /// Tailscale IPs registered by hand (in case the interface is not on the host).
     #[serde(default)]
     pub tailscale: Vec<String>,
-    /// Puerto público HTTP elegido en el panel. 0 = usar el valor inicial del entorno.
+    /// Public HTTP port chosen in the panel. 0 = use the environment's initial value.
     #[serde(default)]
     pub hosts_port: u16,
-    /// Puerto público HTTPS elegido en el panel. 0 = usar el valor inicial del entorno.
+    /// Public HTTPS port chosen in the panel. 0 = use the environment's initial value.
     #[serde(default)]
     pub https_port: u16,
 }
 
-/// Preferencias persistidas en JSON junto al resto del estado del core.
+/// Preferences persisted in JSON alongside the rest of the core state.
 pub struct NetworkStore {
     path: PathBuf,
     inner: Mutex<NetworkPrefs>,
@@ -190,7 +190,7 @@ fn sysfs(name: &str, leaf: &str) -> Option<String> {
     if value.is_empty() { None } else { Some(value) }
 }
 
-/// Enumera las interfaces y sugiere por cual se puede acceder desde la LAN.
+/// Enumerates the interfaces and suggests which one can be reached from the LAN.
 pub fn snapshot(
     admin_port: u16,
     hosts_port: u16,
@@ -247,13 +247,13 @@ pub fn snapshot(
             }
         }
         Err(err) => {
-            tracing::warn!(error = %err, "no se pudieron enumerar las interfaces");
+            tracing::warn!(error = %err, "could not enumerate the interfaces");
         }
     }
 
-    // Preferencias: marcar interfaces ocultas y añadir las IPs de Tailscale manuales.
+    // Preferences: mark hidden interfaces and add the manual Tailscale IPs.
     for iface in &mut interfaces {
-        // Tailscale usa el rango CGNAT 100.64.0.0/10 aunque la interfaz no se llame tailscale.
+        // Tailscale uses the CGNAT range 100.64.0.0/10 even when the interface is not named tailscale.
         if iface.kind != "tailscale"
             && iface
                 .addresses
@@ -327,7 +327,7 @@ pub fn snapshot(
 
     interfaces.sort_by(|a, b| a.name.cmp(&b.name));
 
-    // Preferimos IPv4 privada en una interfaz fisica: es la que alcanza otro dispositivo de la LAN.
+    // We prefer a private IPv4 on a physical interface: that is the one that reaches another LAN device.
     let mut best: Option<(u8, String, String)> = None;
     for iface in &interfaces {
         if iface.disabled {

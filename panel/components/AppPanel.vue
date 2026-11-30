@@ -4,7 +4,7 @@ withDefaults(
   defineProps<{
     title?: string;
     subtitle?: string;
-    /** Sin padding interno: para tablas que ya traen el suyo. */
+    /** No internal padding: for tables that already bring their own. */
     flush?: boolean;
   }>(),
   { title: "", subtitle: "", flush: false },

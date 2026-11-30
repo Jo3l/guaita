@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-// Parámetros de una regla de la biblioteca solo para este host.
+// Parameters of a library rule, for this host only.
 import type { Binding, Rule, RuleAction } from "~/types/rules";
 
 const props = defineProps<{ hostId: string; rule: Rule; binding: Binding }>();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! App de pruebas para el plano de datos: gRPC (h2c con trailers) y upgrade con eco.
+//! Test app for the data plane: gRPC (h2c with trailers) and upgrade with echo.
 //!
-//! Uso: `cargo run --example echo_app` (escucha en `ECHO_PORT`, 8093 por defecto).
+//! Usage: `cargo run --example echo_app` (listens on `ECHO_PORT`, 8093 by default).
 
 use std::convert::Infallible;
 
@@ -24,7 +24,7 @@ async fn handle(
         .is_some_and(|v| v.starts_with("application/grpc"));
 
     if is_grpc {
-        let body = req.into_body().collect().await.expect("cuerpo").to_bytes();
+        let body = req.into_body().collect().await.expect("body").to_bytes();
         let mut trailers = hyper::HeaderMap::new();
         trailers.insert("grpc-status", hyper::header::HeaderValue::from_static("0"));
         trailers.insert(
@@ -77,7 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(8093);
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
-    println!("echo_app escuchando en 127.0.0.1:{port}");
+    println!("echo_app listening on 127.0.0.1:{port}");
     loop {
         let (stream, _) = listener.accept().await?;
         tokio::spawn(async move {

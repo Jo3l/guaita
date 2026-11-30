@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-/** Formato humano de duraciones y resumen de condiciones de una regla. */
+/** Human formatting of durations and summary of a rule's conditions. */
 import type { ActionKind, Binding, Rule } from "~/types/rules";
 
 export function formatDuration(seconds: number): string {
@@ -30,17 +30,17 @@ export function actionKindKey(kind: ActionKind): string {
 }
 
 export function isResponseRule(rule: Rule): boolean {
-  // Una regla dom puede llevar status, pero solo como filtro de respuestas.
+  // A dom rule can carry status codes, but only as a response filter.
   return rule.action.kind !== "dom" && rule.when.status.length > 0;
 }
 
-/** Recorta un patrón o texto para la columna de acción. */
+/** Trims a pattern or text for the action column. */
 export function shortText(value: string, max = 32): string {
   const text = value.replace(/\s+/g, " ").trim();
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-/** Regla con los parámetros que el host sobrescribe, para pintarla en su tabla. */
+/** Rule with the parameters the host overrides, to render it in its table. */
 export function effectiveRule(rule: Rule, binding?: Binding | null): Rule {
   if (!binding) return rule;
   return {
@@ -50,7 +50,7 @@ export function effectiveRule(rule: Rule, binding?: Binding | null): Rule {
   };
 }
 
-/** Resumen legible de las condiciones, compartido por la biblioteca y la pestaña del host. */
+/** Readable summary of the conditions, shared by the library and the host tab. */
 export function whenText(
   rule: Rule,
   t: (key: string, named?: Record<string, unknown>) => string,
@@ -72,7 +72,7 @@ export function whenText(
   return parts.join(" · ");
 }
 
-/** Clave i18n para el efecto que dejó un impacto en la actividad. */
+/** i18n key for the effect an activity hit left behind. */
 export function actionLabelKey(action: string): string {
   const map: Record<string, string> = {
     block: "effectBlock",

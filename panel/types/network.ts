@@ -21,9 +21,9 @@ export type NetworkInterface = {
 export type NetworkPrefs = {
   disabled: string[];
   tailscale: string[];
-  /** 0 = usar el valor inicial del entorno. */
+  /** 0 = use the environment initial value. */
   hosts_port: number;
-  /** 0 = usar el valor inicial del entorno. */
+  /** 0 = use the environment initial value. */
   https_port: number;
 };
 
@@ -31,9 +31,9 @@ export type NetworkSnapshot = {
   interfaces: NetworkInterface[];
   suggested: { name: string; address: string; url: string } | null;
   admin_port: number;
-  /** Puerto público HTTP efectivo. */
+  /** Effective public HTTP port. */
   hosts_port: number;
-  /** Puerto público HTTPS efectivo. */
+  /** Effective public HTTPS port. */
   https_port: number;
   prefs: NetworkPrefs;
   tailscale: string[];

@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Decodificación de los cuerpos capturados según su `Content-Encoding`.
+//! Decoding of the captured bodies according to their `Content-Encoding`.
 //!
-//! Se trabaja siempre sobre la copia acotada del store, nunca sobre el cuerpo que se entrega al
-//! cliente. Dos topes protegen de las bombas de descompresión: un máximo absoluto de salida y un
-//! máximo de expansión respecto a lo capturado. Un cuerpo comprimido que llega cortado (porque la
-//! captura es parcial) devuelve lo que se pueda leer y no se marca como error.
+//! Work is always done on the bounded copy from the store, never on the body delivered to the
+//! client. Two caps protect against decompression bombs: an absolute output maximum and a
+//! maximum expansion relative to what was captured. A compressed body that arrives cut (because
+//! the capture is partial) returns whatever can be read and is not marked as an error.
 
 use std::io::Read;
 
 use serde::Serialize;
 
-/// Expansión máxima respecto a los bytes de entrada de cada etapa.
+/// Maximum expansion relative to the input bytes of each stage.
 const MAX_RATIO: usize = 200;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Decoded {
-    /// Texto decodificado. Vacío cuando el resultado es binario.
+    /// Decoded text. Empty when the result is binary.
     pub text: String,
     pub bytes: usize,
-    /// El resultado no es texto UTF-8 razonable.
+    /// The result is not reasonable UTF-8 text.
     pub binary: bool,
-    /// Se cortó por el tope de expansión o porque la captura ya venía recortada.
+    /// It was cut by the expansion cap or because the capture was already trimmed.
     pub truncated: bool,
     pub error: Option<String>,
 }
@@ -43,8 +43,8 @@ struct Stage {
     error: Option<String>,
 }
 
-/// Lista de codificaciones aplicadas, en el orden en que las aplicó el servidor.
-/// `identity` se ignora; el resto se aplica en orden inverso.
+/// List of encodings applied, in the order the server applied them.
+/// `identity` is ignored; the rest is applied in reverse order.
 pub fn encodings(header: Option<&str>) -> Vec<String> {
     header
         .unwrap_or("")
@@ -76,10 +76,10 @@ pub fn decode(
     for (index, enc) in encs.iter().rev().enumerate() {
         let limit = max_bytes.min(current.len().saturating_mul(MAX_RATIO).max(4 * 1024).max(1));
         let Some(stage) = decode_one(enc, &current, limit) else {
-            return Decoded::empty(Some(format!("codificación no soportada: {enc}")));
+            return Decoded::empty(Some(format!("unsupported encoding: {enc}")));
         };
         capped |= stage.capped;
-        // Un corte al final de la primera etapa es lo esperado si la captura ya venía recortada.
+        // A cut at the end of the first stage is expected if the capture was already trimmed.
         let expected_cut = index == 0 && capture_truncated && !stage.data.is_empty();
         if let Some(err) = stage.error
             && !expected_cut
@@ -103,7 +103,7 @@ fn decode_one(enc: &str, data: &[u8], limit: usize) -> Option<Stage> {
             Some(read_capped(&mut reader, limit))
         }
         "deflate" => {
-            // RFC 9110 dice zlib, pero hay servidores que mandan deflate en crudo.
+            // RFC 9110 says zlib, but some servers send raw deflate.
             let mut reader = flate2::read::ZlibDecoder::new(data);
             let first = read_capped(&mut reader, limit);
             if first.error.is_some() && first.data.is_empty() {
@@ -170,7 +170,7 @@ fn read_capped(reader: &mut dyn Read, limit: usize) -> Stage {
     }
 }
 
-/// Texto si es UTF-8 sin caracteres de control, binario en el resto de casos.
+/// Text if it is UTF-8 without control characters, binary otherwise.
 fn classify(bytes: Vec<u8>, truncated: bool) -> Decoded {
     let len = bytes.len();
     let Ok(text) = String::from_utf8(bytes) else {
@@ -209,7 +209,7 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    const PAYLOAD: &str = "hola guaita, cuerpo comprimido de prueba";
+    const PAYLOAD: &str = "hello guaita, compressed test body";
 
     fn gzip(data: &[u8]) -> Vec<u8> {
         let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -271,7 +271,7 @@ mod tests {
         ];
         for (enc, body) in cases {
             let out = decode(&body, Some(enc), false, MAX);
-            assert_eq!(out.text, PAYLOAD, "{enc} no decodificó");
+            assert_eq!(out.text, PAYLOAD, "{enc} did not decode");
             assert!(out.error.is_none(), "{enc}: {:?}", out.error);
         }
     }
@@ -321,12 +321,12 @@ mod tests {
     fn codificacion_desconocida_no_produce_texto() {
         let out = decode(PAYLOAD.as_bytes(), Some("compress"), false, MAX);
         assert!(out.text.is_empty());
-        assert!(out.error.unwrap().contains("no soportada"));
+        assert!(out.error.unwrap().contains("unsupported"));
     }
 
     #[test]
     fn cadenas_se_decodifican_en_orden_inverso() {
-        // Servidor: gzip y después brotli sobre el resultado.
+        // Server: gzip and then brotli over the result.
         let body = brotli(&gzip(PAYLOAD.as_bytes()));
         let out = decode(&body, Some("gzip, br"), false, MAX);
         assert_eq!(out.text, PAYLOAD);

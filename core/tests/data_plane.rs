@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Pruebas del plano de datos completo: cliente -> core -> upstream de prueba.
+//! Full data plane tests: client -> core -> test upstream.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -44,9 +44,9 @@ fn host(id: &str, upstream: &str, grpc: bool) -> Host {
     }
 }
 
-/// Arranca plano de datos y API en puertos efímeros.
+/// Starts the data plane and the API on ephemeral ports.
 async fn start_core(hosts: Vec<Host>) -> (SocketAddr, SocketAddr, Arc<App>, tempfile::TempDir) {
-    let dir = tempfile::tempdir().expect("temporal");
+    let dir = tempfile::tempdir().expect("tempdir");
     let hosts_path = dir.path().join("hosts.json");
     std::fs::write(
         &hosts_path,
@@ -54,7 +54,7 @@ async fn start_core(hosts: Vec<Host>) -> (SocketAddr, SocketAddr, Arc<App>, temp
     )
     .expect("hosts.json");
 
-    // Se enlazan antes de crear la App: nginx necesita el puerto real de la API (proxy_pass).
+    // They are bound before creating the App: nginx needs the real API port (proxy_pass).
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let api_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind api");
@@ -102,7 +102,7 @@ async fn start_core(hosts: Vec<Host>) -> (SocketAddr, SocketAddr, Arc<App>, temp
     (addr, api, app, dir)
 }
 
-/// Upstream HTTP/1.1 que cuenta conexiones aceptadas.
+/// HTTP/1.1 upstream that counts accepted connections.
 async fn upstream_h1(count: Arc<AtomicUsize>) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -127,7 +127,7 @@ async fn upstream_h1(count: Arc<AtomicUsize>) -> SocketAddr {
     addr
 }
 
-/// Upstream mínimo que responde con su propio nombre: sirve para ver a quién fue la petición.
+/// Minimal upstream that replies with its own name: useful to see where the request went.
 async fn upstream_named(tag: &'static str) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -153,7 +153,7 @@ async fn upstream_named(tag: &'static str) -> SocketAddr {
     addr
 }
 
-/// Upstream HTML mínimo: el cuerpo que las reglas dom reescriben.
+/// Minimal HTML upstream: the body that dom rules rewrite.
 async fn upstream_html() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -172,7 +172,7 @@ async fn upstream_html() -> SocketAddr {
                             .body(Full::new(Bytes::from_static(
                                 b"<html><body>hola</body></html>",
                             )))
-                            .expect("respuesta html"),
+                            .expect("html response"),
                     )
                 });
                 let _ = hyper::server::conn::http1::Builder::new()
@@ -192,7 +192,7 @@ async fn el_login_exige_el_correo_correcto() {
     let (mut sender, conn) = hyper::client::conn::http1::handshake::<_, Full<Bytes>>(TokioIo::new(
         tokio::net::TcpStream::connect(api)
             .await
-            .expect("conexión api"),
+            .expect("api connection"),
     ))
     .await
     .expect("handshake api");
@@ -208,7 +208,7 @@ async fn el_login_exige_el_correo_correcto() {
         .header("content-type", "application/json")
         .body(Full::new(Bytes::from(payload)))
         .expect("login");
-    let resp = sender.send_request(req).await.expect("respuesta login");
+    let resp = sender.send_request(req).await.expect("login response");
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -243,9 +243,9 @@ async fn el_core_reparte_en_round_robin_entre_dos_destinos() {
             .uri("/x")
             .header("x-host-id", "app")
             .body(Full::new(Bytes::new()))
-            .expect("peticion");
-        let resp = sender.send_request(req).await.expect("respuesta");
-        let body = resp.into_body().collect().await.expect("cuerpo").to_bytes();
+            .expect("request");
+        let resp = sender.send_request(req).await.expect("response");
+        let body = resp.into_body().collect().await.expect("body").to_bytes();
         bodies.push(String::from_utf8_lossy(&body).to_string());
     }
     assert_eq!(bodies, vec!["a", "b", "a", "b"]);
@@ -269,18 +269,18 @@ async fn cien_peticiones_usan_una_conexion_al_upstream() {
             .uri("/x")
             .header("x-host-id", "app")
             .body(Full::new(Bytes::new()))
-            .expect("peticion");
-        let resp = sender.send_request(req).await.expect("respuesta");
+            .expect("request");
+        let resp = sender.send_request(req).await.expect("response");
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = resp.into_body().collect().await.expect("cuerpo").to_bytes();
+        let body = resp.into_body().collect().await.expect("body").to_bytes();
         assert_eq!(&body[..], b"ok");
     }
 
-    // El pool del core reutiliza la conexión: el upstream solo vio el accept inicial.
+    // The core pool reuses the connection: the upstream only saw the initial accept.
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
 
-/// Upstream h2c que responde un frame de datos y otro de trailers (como gRPC).
+/// h2c upstream that replies with one data frame and one trailers frame (like gRPC).
 async fn upstream_grpc() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind grpc");
     let addr = listener.local_addr().expect("addr grpc");
@@ -291,7 +291,7 @@ async fn upstream_grpc() -> SocketAddr {
             };
             tokio::spawn(async move {
                 let service = service_fn(|req: Request<Incoming>| async move {
-                    let body = req.into_body().collect().await.expect("cuerpo").to_bytes();
+                    let body = req.into_body().collect().await.expect("body").to_bytes();
                     assert_eq!(&body[..], b"\x00\x00\x00\x00\x00");
                     let mut trailers = hyper::HeaderMap::new();
                     trailers.insert("grpc-status", hyper::header::HeaderValue::from_static("0"));
@@ -330,8 +330,8 @@ async fn grpc_llega_por_h2c_y_devuelve_trailers() {
         .header("content-type", "application/grpc")
         .header("te", "trailers")
         .body(Full::new(Bytes::from_static(b"\x00\x00\x00\x00\x00")))
-        .expect("peticion");
-    let resp = sender.send_request(req).await.expect("respuesta");
+        .expect("request");
+    let resp = sender.send_request(req).await.expect("response");
     assert_eq!(resp.status(), StatusCode::OK);
 
     let mut body = resp.into_body();
@@ -351,7 +351,7 @@ async fn grpc_llega_por_h2c_y_devuelve_trailers() {
     assert_eq!(trailers.get("grpc-status").expect("grpc-status"), "0");
 }
 
-/// Upstream HTTP/1.1 que acepta el upgrade y hace eco de los bytes.
+/// HTTP/1.1 upstream that accepts the upgrade and echoes the bytes.
 async fn upstream_upgrade() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -403,13 +403,13 @@ async fn el_upgrade_abre_un_tunel_bidireccional() {
 
     let mut stream = TcpStream::connect(addr).await.expect("front");
     let request = "GET /socket HTTP/1.1\r\nHost: ws.local\r\nX-Host-Id: ws\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n";
-    stream.write_all(request.as_bytes()).await.expect("envio");
+    stream.write_all(request.as_bytes()).await.expect("send");
 
     let mut buf = [0u8; 4096];
     let mut head = Vec::new();
     loop {
-        let n = stream.read(&mut buf).await.expect("lectura");
-        assert!(n > 0, "conexión cerrada antes del 101");
+        let n = stream.read(&mut buf).await.expect("read");
+        assert!(n > 0, "connection closed before the 101");
         head.extend_from_slice(&buf[..n]);
         if head.windows(4).any(|w| w == b"\r\n\r\n") {
             break;
@@ -421,17 +421,17 @@ async fn el_upgrade_abre_un_tunel_bidireccional() {
 
     for i in 0..10u8 {
         let message = [b'm', b's', b'g', i];
-        stream.write_all(&message).await.expect("envio tunel");
+        stream.write_all(&message).await.expect("tunnel send");
         let mut echo = [0u8; 4];
         tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut echo))
             .await
-            .expect("timeout del tunel")
-            .expect("eco");
+            .expect("tunnel timeout")
+            .expect("echo");
         assert_eq!(echo, message);
     }
 }
 
-/// Crea la cuenta del panel y devuelve la cookie de sesión.
+/// Creates the panel account and returns the session cookie.
 async fn setup_session(api: SocketAddr, password: &str) -> String {
     let stream = TcpStream::connect(api).await.expect("api");
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
@@ -446,8 +446,8 @@ async fn setup_session(api: SocketAddr, password: &str) -> String {
         .header("content-type", "application/json")
         .body(Full::new(Bytes::from(payload)))
         .expect("setup");
-    let resp = sender.send_request(req).await.expect("respuesta setup");
-    assert_eq!(resp.status(), StatusCode::OK, "setup falló");
+    let resp = sender.send_request(req).await.expect("setup response");
+    assert_eq!(resp.status(), StatusCode::OK, "setup failed");
     let cookie = resp
         .headers()
         .get("set-cookie")
@@ -455,10 +455,10 @@ async fn setup_session(api: SocketAddr, password: &str) -> String {
         .to_str()
         .expect("cookie")
         .to_string();
-    cookie.split(';').next().expect("valor").to_string()
+    cookie.split(';').next().expect("value").to_string()
 }
 
-/// Petición JSON a la API con la cookie de sesión.
+/// JSON request to the API with the session cookie.
 async fn api_json(
     api: SocketAddr,
     method: Method,
@@ -483,15 +483,15 @@ async fn api_json(
     }
     let request = builder
         .body(Full::new(Bytes::from(payload)))
-        .expect("peticion");
-    let resp = sender.send_request(request).await.expect("respuesta");
+        .expect("request");
+    let resp = sender.send_request(request).await.expect("response");
     let status = resp.status();
-    let bytes = resp.into_body().collect().await.expect("cuerpo").to_bytes();
+    let bytes = resp.into_body().collect().await.expect("body").to_bytes();
     let value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
     (status, value)
 }
 
-/// El panel enlaza cada host con su URL: el estado de nginx publica los puertos del borde.
+/// The panel links each host to its URL: the nginx status publishes the edge ports.
 #[tokio::test]
 async fn el_estado_de_nginx_publica_los_puertos_del_borde() {
     let (_addr, api, _app, _dir) = start_core(vec![]).await;
@@ -536,7 +536,7 @@ async fn el_historial_guarda_cada_guardado_y_permite_volver() {
     assert_eq!(entries[0]["author"], "test@ejemplo.com");
     assert_eq!(entries[1]["action"], "create");
 
-    // La versión 1 tiene el snippet vacío.
+    // Version 1 has the empty snippet.
     let (status, entry) = api_json(
         api,
         Method::GET,
@@ -548,7 +548,7 @@ async fn el_historial_guarda_cada_guardado_y_permite_volver() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(entry["host"]["snippet"], "");
 
-    // Volver a la 1 deshace el snippet.
+    // Rolling back to 1 undoes the snippet.
     let (status, payload) = api_json(
         api,
         Method::POST,
@@ -566,7 +566,7 @@ async fn el_historial_guarda_cada_guardado_y_permite_volver() {
         .expect("hosts")
         .iter()
         .find(|host| host["id"] == "nuevo")
-        .expect("host nuevo");
+        .expect("new host");
     assert_eq!(nuevo["snippet"], "");
 
     let (_, history) = api_json(api, Method::GET, "/api/hosts/nuevo/history", &cookie, None).await;
@@ -574,7 +574,7 @@ async fn el_historial_guarda_cada_guardado_y_permite_volver() {
     assert_eq!(entries.len(), 3);
     assert_eq!(entries[0]["action"], "rollback");
 
-    // Una versión que no existe no rompe nada.
+    // A version that does not exist breaks nothing.
     let (status, _) = api_json(
         api,
         Method::POST,
@@ -585,7 +585,7 @@ async fn el_historial_guarda_cada_guardado_y_permite_volver() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // Al borrar el host, su historial desaparece con él.
+    // Deleting the host deletes its history with it.
     let (status, _) = api_json(api, Method::DELETE, "/api/hosts/nuevo", &cookie, None).await;
     assert_eq!(status, StatusCode::OK);
     let (status, history) =
@@ -627,11 +627,11 @@ async fn el_host_con_tls_recibe_certificado_autofirmado() {
 
     let cert = dir.path().join("certs/seguro/fullchain.pem");
     let key = dir.path().join("certs/seguro/privkey.pem");
-    assert!(cert.exists() && key.exists(), "faltan los PEM");
+    assert!(cert.exists() && key.exists(), "missing the PEM files");
     let pem = std::fs::read_to_string(&cert).unwrap();
     assert!(pem.contains("BEGIN CERTIFICATE"));
 
-    // La info del certificado sale del propio PEM.
+    // The certificate info comes from the PEM itself.
     let (status, info) = api_json(
         api,
         Method::GET,
@@ -647,7 +647,7 @@ async fn el_host_con_tls_recibe_certificado_autofirmado() {
     let san = info["info"]["san"].as_array().expect("san");
     assert!(san.iter().any(|name| name == "seguro.local"));
 
-    // Un PEM que no lo es se rechaza sin tocar el certificado bueno.
+    // A PEM that is not one is rejected without touching the good certificate.
     let (status, _) = api_json(
         api,
         Method::PUT,
@@ -663,7 +663,7 @@ async fn el_host_con_tls_recibe_certificado_autofirmado() {
             .contains("BEGIN CERTIFICATE")
     );
 
-    // Al borrar el host se va el certificado.
+    // Deleting the host removes the certificate.
     let (status, _) = api_json(api, Method::DELETE, "/api/hosts/seguro", &cookie, None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(!cert.exists());
@@ -680,7 +680,7 @@ async fn el_preflight_prueba_los_vhosts_sin_tocar_la_config() {
     let (_, before) = api_json(api, Method::GET, "/api/nginx/status", &cookie, None).await;
     let generation = before["generation"].clone();
 
-    // /bin/false simula un binario que rechaza todos los vhosts.
+    // /bin/false simulates a binary that rejects every vhost.
     let (status, result) = api_json(
         api,
         Method::POST,
@@ -690,7 +690,7 @@ async fn el_preflight_prueba_los_vhosts_sin_tocar_la_config() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    // El host default se crea solo y también pasa por el preflight.
+    // The default host is created on its own and also goes through the preflight.
     assert_eq!(result["checked"], 2);
     let failures = result["failures"].as_array().expect("failures");
     assert_eq!(failures.len(), 2);
@@ -706,7 +706,7 @@ async fn el_preflight_prueba_los_vhosts_sin_tocar_la_config() {
             .all(|failure| !failure["error"].as_str().unwrap_or("").is_empty())
     );
 
-    // /bin/true los acepta todos.
+    // /bin/true accepts all of them.
     let (status, result) = api_json(
         api,
         Method::POST,
@@ -718,7 +718,7 @@ async fn el_preflight_prueba_los_vhosts_sin_tocar_la_config() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(result["failures"].as_array().expect("failures").len(), 0);
 
-    // Nada de binarios con argumentos ni rutas relativas raras.
+    // No binaries with arguments or odd relative paths.
     let (status, _) = api_json(
         api,
         Method::POST,
@@ -729,7 +729,7 @@ async fn el_preflight_prueba_los_vhosts_sin_tocar_la_config() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // La configuración viva no se ha tocado.
+    // The live configuration has not been touched.
     let (_, after) = api_json(api, Method::GET, "/api/nginx/status", &cookie, None).await;
     assert_eq!(after["generation"], generation);
 }
@@ -741,7 +741,7 @@ async fn la_api_exige_sesion() {
     let (_addr, api, _app, _dir) =
         start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
 
-    // Sin cookie: 401.
+    // Without cookie: 401.
     let stream = TcpStream::connect(api).await.expect("api");
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
@@ -750,11 +750,11 @@ async fn la_api_exige_sesion() {
     let req = Request::builder()
         .uri(format!("http://{api}/api/hosts"))
         .body(Full::new(Bytes::new()))
-        .expect("peticion");
-    let resp = sender.send_request(req).await.expect("respuesta");
+        .expect("request");
+    let resp = sender.send_request(req).await.expect("response");
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-    // Con sesión: 200.
+    // With session: 200.
     let cookie = setup_session(api, "contraseña-larga-123").await;
     let stream = TcpStream::connect(api).await.expect("api");
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
@@ -765,8 +765,8 @@ async fn la_api_exige_sesion() {
         .uri(format!("http://{api}/api/hosts"))
         .header("cookie", cookie)
         .body(Full::new(Bytes::new()))
-        .expect("peticion");
-    let resp = sender.send_request(req).await.expect("respuesta");
+        .expect("request");
+    let resp = sender.send_request(req).await.expect("response");
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
@@ -794,7 +794,7 @@ async fn el_login_rechaza_la_contrasena_mala() {
         .header("content-type", "application/json")
         .body(Full::new(Bytes::from(payload)))
         .expect("login");
-    let resp = sender.send_request(req).await.expect("respuesta login");
+    let resp = sender.send_request(req).await.expect("login response");
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -816,15 +816,15 @@ async fn el_cuerpo_de_peticion_llega_al_upstream_y_al_detalle() {
         .uri("/eco")
         .header("x-host-id", "app")
         .body(Full::new(Bytes::from_static(b"entrada de prueba")))
-        .expect("peticion");
-    let resp = sender.send_request(req).await.expect("respuesta");
+        .expect("request");
+    let resp = sender.send_request(req).await.expect("response");
     assert_eq!(resp.status(), StatusCode::OK);
-    let _ = resp.into_body().collect().await.expect("cuerpo");
+    let _ = resp.into_body().collect().await.expect("body");
 
     let (flows, _) = app.flows().list(10, None, None);
     let id = flows[0].id;
     assert_eq!(flows[0].request_bytes, 17);
-    let detail = app.flows().get(id).expect("detalle");
+    let detail = app.flows().get(id).expect("detail");
     assert_eq!(detail.request_body, "entrada de prueba");
     assert_eq!(detail.request_captured, 17);
 }
@@ -843,13 +843,13 @@ async fn sse_publica_el_inicio_y_el_fin_del_flujo() {
     );
     sse.write_all(request.as_bytes())
         .await
-        .expect("peticion sse");
+        .expect("sse request");
 
     let mut received = Vec::new();
     let mut buf = [0u8; 2048];
     loop {
-        let n = sse.read(&mut buf).await.expect("cabeceras sse");
-        assert!(n > 0, "la API cerró el stream");
+        let n = sse.read(&mut buf).await.expect("sse headers");
+        assert!(n > 0, "the API closed the stream");
         received.extend_from_slice(&buf[..n]);
         if received.windows(4).any(|w| w == b"\r\n\r\n") {
             break;
@@ -859,14 +859,14 @@ async fn sse_publica_el_inicio_y_el_fin_del_flujo() {
     assert!(head.starts_with("http/1.1 200"), "{head}");
     assert!(head.contains("text/event-stream"), "{head}");
 
-    // Una petición normal por el plano de datos debe generar begin + finish.
+    // A normal request through the data plane must produce begin + finish.
     let mut front = TcpStream::connect(addr).await.expect("front");
     front
         .write_all(
             b"GET /x HTTP/1.1\r\nHost: app.local\r\nX-Host-Id: app\r\nConnection: close\r\n\r\n",
         )
         .await
-        .expect("peticion");
+        .expect("request");
     let mut _drain = Vec::new();
     let _ = front.read_to_end(&mut _drain).await;
 
@@ -875,16 +875,16 @@ async fn sse_publica_el_inicio_y_el_fin_del_flujo() {
     while !(events.contains("event: begin") && events.contains("event: finish")) {
         assert!(
             tokio::time::Instant::now() < deadline,
-            "sin eventos SSE: {events}"
+            "no SSE events: {events}"
         );
-        let n = sse.read(&mut buf).await.expect("evento sse");
-        assert!(n > 0, "stream cerrado: {events}");
+        let n = sse.read(&mut buf).await.expect("sse event");
+        assert!(n > 0, "stream closed: {events}");
         events.push_str(&String::from_utf8_lossy(&buf[..n]));
     }
     assert!(events.contains("\"host_id\":\"app\""), "{events}");
 }
 
-/// Upstream que siempre responde con un status concreto (para probar contadores por respuesta).
+/// Upstream that always replies with a given status (to test per-response counters).
 async fn upstream_status(status: StatusCode) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -901,7 +901,7 @@ async fn upstream_status(status: StatusCode) -> SocketAddr {
                         Response::builder()
                             .status(status)
                             .body(Full::new(Bytes::from_static(b"denegado")))
-                            .expect("respuesta"),
+                            .expect("response"),
                     )
                 });
                 let _ = hyper::server::conn::http1::Builder::new()
@@ -913,7 +913,7 @@ async fn upstream_status(status: StatusCode) -> SocketAddr {
     addr
 }
 
-/// Una petición por el plano de datos con IP de cliente pública (las privadas van en allowlist).
+/// One request through the data plane with a public client IP (private ones are allowlisted).
 async fn data_request(
     addr: SocketAddr,
     method: Method,
@@ -931,10 +931,10 @@ async fn data_request(
         .header("x-host-id", "app")
         .header("x-forwarded-for", ip)
         .body(Full::new(Bytes::new()))
-        .expect("peticion");
-    let resp = sender.send_request(req).await.expect("respuesta");
+        .expect("request");
+    let resp = sender.send_request(req).await.expect("response");
     let status = resp.status();
-    let body = resp.into_body().collect().await.expect("cuerpo").to_bytes();
+    let body = resp.into_body().collect().await.expect("body").to_bytes();
     (status, String::from_utf8_lossy(&body).to_string())
 }
 
@@ -950,19 +950,19 @@ async fn las_reglas_bloquean_antes_de_llegar_al_upstream() {
     assert_eq!(
         count.load(Ordering::SeqCst),
         0,
-        "el upstream no debe recibir la petición"
+        "the upstream must not receive the request"
     );
 
-    // El flujo queda registrado como evidencia, con la regla que actuó.
+    // The flow is recorded as evidence, with the rule that acted.
     let (flows, _) = app.flows().list(10, None, None);
     let blocked = flows
         .iter()
         .find(|flow| flow.path == "/.git/config")
-        .expect("flujo del bloqueo");
+        .expect("block flow");
     assert_eq!(blocked.status, Some(404));
     assert_eq!(blocked.upstream, "regla:exploits-paths");
 
-    // Una ruta normal sí llega.
+    // A normal route does arrive.
     let (status, body) = data_request(addr, Method::GET, "/ok", "203.0.113.40").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "ok");
@@ -982,18 +982,18 @@ async fn tres_fallos_de_login_banean_la_ip() {
         let (status, _) = data_request(addr, Method::POST, "/login", ip).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         if attempt < 2 {
-            assert!(app.rules().is_banned(ip).is_none(), "ban antes de tiempo");
+            assert!(app.rules().is_banned(ip).is_none(), "ban too early");
         }
     }
-    let ban = app.rules().is_banned(ip).expect("ban tras tres fallos");
+    let ban = app.rules().is_banned(ip).expect("ban after three failures");
     assert_eq!(ban.rule_id, "login-bruteforce");
 
-    // El cuarto intento ni llega al upstream: 403 del core.
+    // The fourth attempt never reaches the upstream: 403 from the core.
     let (status, body) = data_request(addr, Method::POST, "/login", ip).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(body.contains("IP bloqueada"), "{body}");
+    assert!(body.contains("IP blocked"), "{body}");
 
-    // Las IPs privadas siguen pasando: la allowlist siempre gana.
+    // Private IPs still get through: the allowlist always wins.
     for _ in 0..5 {
         let (status, _) = data_request(addr, Method::POST, "/login", "192.168.1.7").await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -1006,14 +1006,14 @@ async fn la_api_de_acciones_gestiona_reglas_y_bans() {
     let (_addr, api, _app, _dir) = start_core(vec![]).await;
     let cookie = setup_session(api, "contraseña-larga-123").await;
 
-    // Las reglas de ejemplo vienen sembradas.
+    // The sample rules come seeded.
     let (status, body) = api_json(api, Method::GET, "/api/rules", &cookie, None).await;
     assert_eq!(status, StatusCode::OK);
     let rules = body["rules"].as_array().expect("rules");
     assert!(rules.iter().any(|rule| rule["id"] == "login-bruteforce"));
     assert!(rules.iter().any(|rule| rule["id"] == "exploits-paths"));
 
-    // Un PATCH parcial desactiva sin exigir la regla entera.
+    // A partial PATCH disables without requiring the whole rule.
     let (status, _) = api_json(
         api,
         Method::PATCH,
@@ -1032,7 +1032,7 @@ async fn la_api_de_acciones_gestiona_reglas_y_bans() {
         .expect("login-bruteforce");
     assert_eq!(rule["enabled"], false);
 
-    // Crear una regla propia: el id se deriva del nombre.
+    // Create a custom rule: the id is derived from the name.
     let created = serde_json::json!({
         "name": "Probar solo mi ruta",
         "when": { "path": "^/privado", "query": "", "method": "GET", "agent": "", "status": [] },
@@ -1048,7 +1048,7 @@ async fn la_api_de_acciones_gestiona_reglas_y_bans() {
     let id = body["rule"]["id"].as_str().expect("id").to_string();
     assert_eq!(id, "probar-solo-mi-ruta");
 
-    // La propia se borra; la de ejemplo no.
+    // The custom one is deleted; the sample one is not.
     let (status, _) = api_json(
         api,
         Method::DELETE,
@@ -1068,7 +1068,7 @@ async fn la_api_de_acciones_gestiona_reglas_y_bans() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // Ban manual y levantarlo.
+    // Manual ban and lifting it.
     let (status, body) = api_json(
         api,
         Method::POST,
@@ -1085,7 +1085,7 @@ async fn la_api_de_acciones_gestiona_reglas_y_bans() {
     let (_, body) = api_json(api, Method::GET, "/api/bans", &cookie, None).await;
     assert_eq!(body["count"], 0);
 
-    // Simulación: sin flujos todavía, pero responde.
+    // Simulation: no flows yet, but it responds.
     let (status, body) = api_json(
         api,
         Method::POST,
@@ -1118,16 +1118,16 @@ async fn una_regla_dom_reescribe_el_cuerpo_solo_donde_esta_vinculada() {
                     "max_bytes": 0, "ttl_s": 3600, "escalate": [], "max_per_day": 0
                 }
             }))
-            .expect("regla válida"),
+            .expect("valid rule"),
         )
-        .expect("crear regla dom");
+        .expect("create dom rule");
 
-    // La biblioteca sola no actúa: sin vínculo el cuerpo llega intacto.
+    // The library alone does not act: without a binding the body arrives intact.
     let (status, body) = data_request(addr, Method::GET, "/", "203.0.113.60").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "<html><body>hola</body></html>");
 
-    // Con el vínculo del host, se reescribe el cuerpo.
+    // With the host binding, the body is rewritten.
     app.rules()
         .upsert_binding(
             "app",
@@ -1138,16 +1138,16 @@ async fn una_regla_dom_reescribe_el_cuerpo_solo_donde_esta_vinculada() {
                 action: None,
             },
         )
-        .expect("vínculo");
+        .expect("binding");
     let (status, body) = data_request(addr, Method::GET, "/", "203.0.113.61").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("guaita.js"), "{body}");
     assert!(
         body.contains("hola"),
-        "el resto del cuerpo se conserva: {body}"
+        "the rest of the body is preserved: {body}"
     );
 
-    // El impacto queda en la actividad como reescritura.
+    // The impact shows up in the activity as a rewrite.
     let overview = app.rules().overview();
     assert!(
         overview["recent"]
@@ -1158,7 +1158,7 @@ async fn una_regla_dom_reescribe_el_cuerpo_solo_donde_esta_vinculada() {
         "{overview}"
     );
 
-    // Una ruta que no casa sigue intacta.
+    // A route that does not match stays intact.
     let (status, body) = data_request(addr, Method::GET, "/otra", "203.0.113.62").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "<html><body>hola</body></html>");
@@ -1169,7 +1169,7 @@ async fn la_api_gestiona_las_acciones_por_host() {
     let (_addr, api, app, _dir) = start_core(vec![host("app", "http://127.0.0.1:9", false)]).await;
     let cookie = setup_session(api, "clave-de-prueba-1234").await;
 
-    // Al arrancar, el host adopta las reglas de serie como vínculos.
+    // On startup, the host adopts the built-in rules as bindings.
     let (status, body) = api_json(api, Method::GET, "/api/hosts/app/actions", &cookie, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["inspect"], true);
@@ -1181,7 +1181,7 @@ async fn la_api_gestiona_las_acciones_por_host() {
     );
     assert!(!body["rules"].as_array().expect("rules").is_empty());
 
-    // Desactivarla aquí no la desactiva en la biblioteca ni en otro host.
+    // Disabling it here does not disable it in the library or on another host.
     let (status, body) = api_json(
         api,
         Method::PUT,
@@ -1201,7 +1201,7 @@ async fn la_api_gestiona_las_acciones_por_host() {
     };
     assert_eq!(app.rules().check_request(&info), Decision::Pass);
 
-    // Parámetros propios del host: un 410 en vez del 404 de la biblioteca.
+    // Host-specific parameters: a 410 instead of the library's 404.
     let (status, body) = api_json(
         api,
         Method::PUT,
@@ -1220,7 +1220,7 @@ async fn la_api_gestiona_las_acciones_por_host() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(app.rules().check_request(&info).status(), Some(410));
 
-    // Quitarla del host la saca de su lista pero no de la biblioteca.
+    // Removing it from the host takes it out of its list but not out of the library.
     let (status, _) = api_json(
         api,
         Method::DELETE,
@@ -1239,13 +1239,13 @@ async fn la_api_de_red_valida_los_puertos_publicos() {
     let (_addr, api, _app, _dir) = start_core(vec![]).await;
     let cookie = setup_session(api, "clave-de-prueba-1234").await;
 
-    // El snapshot expone los puertos efectivos (0 en pruebas: lo que diga el entorno).
+    // The snapshot exposes the effective ports (0 in tests: whatever the environment says).
     let (status, body) = api_json(api, Method::GET, "/api/system/network", &cookie, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["hosts_port"], 18091);
     assert_eq!(body["https_port"], 8443);
 
-    // Fuera de rango y repetidos se rechazan sin tocar nginx.
+    // Out of range and duplicates are rejected without touching nginx.
     let (status, _) = api_json(
         api,
         Method::PUT,
@@ -1265,7 +1265,7 @@ async fn la_api_de_red_valida_los_puertos_publicos() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // Guardar otras preferencias no pisa los puertos.
+    // Saving other preferences does not overwrite the ports.
     let (status, body) = api_json(
         api,
         Method::PUT,
@@ -1281,7 +1281,7 @@ async fn la_api_de_red_valida_los_puertos_publicos() {
 
 #[tokio::test]
 async fn cambiar_el_puerto_publico_reaplica_nginx_y_lo_persiste() {
-    // Sin binario de nginx no hay nada que aplicar; el resto de la suite no lo necesita.
+    // Without the nginx binary there is nothing to apply; the rest of the suite does not need it.
     if std::process::Command::new("nginx")
         .arg("-v")
         .output()
@@ -1303,13 +1303,13 @@ async fn cambiar_el_puerto_publico_reaplica_nginx_y_lo_persiste() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["hosts_port"], 8080);
 
-    // El estado de nginx y la configuración renderizada llevan el puerto nuevo.
+    // The nginx status and the rendered configuration carry the new port.
     let (_, state) = api_json(api, Method::GET, "/api/nginx/status", &cookie, None).await;
     assert_eq!(state["hosts_port"], 8080);
     let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).expect("nginx.conf");
     assert!(conf.contains("listen 8080"), "{conf}");
 
-    // La preferencia queda guardada para el próximo arranque.
+    // The preference is saved for the next startup.
     let prefs = std::fs::read_to_string(dir.path().join("network.json")).expect("network.json");
     let prefs: serde_json::Value = serde_json::from_str(&prefs).expect("json");
     assert_eq!(prefs["hosts_port"], 8080);
@@ -1320,7 +1320,7 @@ async fn la_api_gestiona_usuarios_y_listas_de_acceso() {
     let (_addr, api, _app, dir) = start_core(vec![host("app", "http://127.0.0.1:1", false)]).await;
     let cookie = setup_session(api, "contraseña-larga-123").await;
 
-    // Usuario con contraseña: se guarda el hash, nunca la clave.
+    // User with password: the hash is stored, never the password.
     let (status, payload) = api_json(
         api,
         Method::POST,
@@ -1341,7 +1341,7 @@ async fn la_api_gestiona_usuarios_y_listas_de_acceso() {
         .unwrap_or_default()
         .to_string();
 
-    // Lista con usuarios y una red permitida.
+    // List with users and one allowed network.
     let (status, payload) = api_json(
         api,
         Method::POST,
@@ -1361,7 +1361,7 @@ async fn la_api_gestiona_usuarios_y_listas_de_acceso() {
         .unwrap_or_default()
         .to_string();
 
-    // Vincular la lista al host: nginx recibe auth_basic y el htpasswd aparece.
+    // Bind the list to the host: nginx gets auth_basic and the htpasswd appears.
     let (status, payload) = api_json(
         api,
         Method::PATCH,
@@ -1372,7 +1372,7 @@ async fn la_api_gestiona_usuarios_y_listas_de_acceso() {
     .await;
     assert_eq!(status, StatusCode::OK, "{payload}");
     let htpasswd = dir.path().join("access/app.htpasswd");
-    assert!(htpasswd.exists(), "falta el htpasswd");
+    assert!(htpasswd.exists(), "missing the htpasswd");
     let body = std::fs::read_to_string(&htpasswd).unwrap();
     assert!(body.starts_with("ana:$apr1$"), "{body}");
     let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).unwrap();
@@ -1380,10 +1380,10 @@ async fn la_api_gestiona_usuarios_y_listas_de_acceso() {
     assert!(conf.contains("allow 10.0.0.0/8;"), "{conf}");
     assert!(
         conf.contains("auth_basic off;"),
-        "el reto ACME no se autentica"
+        "the ACME challenge does not authenticate"
     );
 
-    // Borrar el usuario lo quita de la lista y deja el host sin contraseña.
+    // Deleting the user removes it from the list and leaves the host without a password.
     let (status, _) = api_json(
         api,
         Method::DELETE,
@@ -1393,10 +1393,10 @@ async fn la_api_gestiona_usuarios_y_listas_de_acceso() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(!htpasswd.exists(), "el htpasswd del host debe desaparecer");
+    assert!(!htpasswd.exists(), "the host's htpasswd must disappear");
     let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).unwrap();
     assert!(!conf.contains("auth_basic \"guaita\";"), "{conf}");
-    // La regla de IP de la lista sigue vigente.
+    // The list's IP rule is still in force.
     assert!(conf.contains("allow 10.0.0.0/8;"), "{conf}");
 }
 
@@ -1420,7 +1420,7 @@ async fn forzar_https_activa_tls_y_redirige() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{payload}");
-    assert_eq!(payload["host"]["tls"], true, "forzar HTTPS enciende TLS");
+    assert_eq!(payload["host"]["tls"], true, "forcing HTTPS turns on TLS");
 
     let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).unwrap();
     assert!(
@@ -1429,15 +1429,15 @@ async fn forzar_https_activa_tls_y_redirige() {
     );
     assert!(
         conf.contains("add_header Strict-Transport-Security"),
-        "falta HSTS: {conf}"
+        "missing HSTS: {conf}"
     );
     assert!(
         conf.contains("location ^~ /api {"),
-        "falta la ubicación propia"
+        "missing the custom location"
     );
     assert!(
         dir.path().join("certs/app/fullchain.pem").exists(),
-        "sin TLS no hay certificado"
+        "without TLS there is no certificate"
     );
 }
 
@@ -1464,21 +1464,21 @@ async fn la_api_gestiona_proxies_de_capa_4() {
     assert_eq!(status, StatusCode::CREATED, "{payload}");
     assert_eq!(
         payload["ok"], true,
-        "nginx rechazó el bloque stream: {payload}"
+        "nginx rejected the stream block: {payload}"
     );
     let id = payload["stream"]["id"]
         .as_str()
         .unwrap_or_default()
         .to_string();
 
-    // El config que valida `nginx -t` lleva el bloque stream con su upstream.
+    // The config validated by `nginx -t` carries the stream block with its upstream.
     let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).unwrap();
     assert!(conf.contains("\nstream {"), "{conf}");
     assert!(conf.contains("upstream guaita_stream_"), "{conf}");
     assert!(conf.contains("listen 15432;"), "{conf}");
     assert!(conf.contains("least_conn;"), "{conf}");
 
-    // Un puerto del panel no se puede ocupar.
+    // A panel port cannot be taken.
     let (status, payload) = api_json(
         api,
         Method::POST,
@@ -1494,7 +1494,7 @@ async fn la_api_gestiona_proxies_de_capa_4() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
 
-    // Cambiar el destino y borrar.
+    // Change the target and delete.
     let (status, payload) = api_json(
         api,
         Method::PATCH,
@@ -1523,7 +1523,7 @@ async fn la_api_gestiona_proxies_de_capa_4() {
 #[tokio::test]
 async fn un_upstream_https_con_inspeccion_negocia_tls() {
     let count = Arc::new(AtomicUsize::new(0));
-    // Un puerto en claro: si el core hablase HTTP a pelo, la petición pasaría.
+    // A plain port: if the core spoke plain HTTP, the request would go through.
     let upstream = upstream_h1(count.clone()).await;
     let (addr, _api, _app, _dir) =
         start_core(vec![host("app", &format!("https://{upstream}"), false)]).await;
@@ -1532,11 +1532,11 @@ async fn un_upstream_https_con_inspeccion_negocia_tls() {
     assert_eq!(
         status,
         StatusCode::BAD_GATEWAY,
-        "el handshake TLS contra un puerto en claro tiene que fallar"
+        "the TLS handshake against a plain port must fail"
     );
-    // El upstream acepta el TCP (eso es el intento de handshake), pero no sirve HTTP.
+    // The upstream accepts the TCP (that is the handshake attempt), but does not serve HTTP.
     assert_ne!(
         body, "ok",
-        "el core no puede hablar en claro con un upstream https"
+        "the core cannot speak in the clear with an https upstream"
     );
 }

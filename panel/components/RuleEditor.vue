@@ -35,7 +35,7 @@ const draft = ref({
   replace: "",
 });
 
-/** Qué hace la regla. Es independiente de las condiciones: todas se combinan con AND. */
+/** What the rule does. It is independent of the conditions: they all combine with AND. */
 const actions = [
   { kind: "block", icon: "mdi-cancel", desc: "actBlockDesc" },
   { kind: "status", icon: "mdi-message-text-outline", desc: "actRespondDesc" },
@@ -53,7 +53,7 @@ const countsResponses = computed(
     (draft.value.kind === "ban" || draft.value.kind === "log") &&
     parseList(draft.value.statuses).length > 0,
 );
-/** Los status solo valen donde el motor los lee: ban/log (fase respuesta) y dom (filtro). */
+/** Status codes only count where the engine reads them: ban/log (response phase) and dom (filter). */
 const showStatuses = computed(
   () => draft.value.kind === "ban" || draft.value.kind === "log" || isDom.value,
 );
@@ -110,8 +110,8 @@ function fill(rule: Rule | null) {
   draft.value.threshold = rule.threshold;
   draft.value.windowMin = Math.max(1, Math.round(rule.window_s / 60)) || 30;
   draft.value.kind = rule.action.kind;
-  // Una regla heredada con statuses y una acción de petición no la acepta el motor:
-  // se muestra como registro, la única lectura legal de esos status.
+  // The engine does not accept an inherited rule with status codes and a request action:
+  // it is shown as a log, the only legal reading of those status codes.
   if (rule.when.status.length > 0 && !showStatuses.value) draft.value.kind = "log";
   draft.value.status = rule.action.status || (rule.action.kind === "redirect" ? 302 : 404);
   draft.value.body = rule.action.body;
@@ -131,7 +131,7 @@ function choose(kind: ActionKind) {
   draft.value.kind = kind;
   chosen.value = true;
   error.value = null;
-  // Los status de una acción de respuesta no valen para bloquear, responder o redirigir.
+  // The status codes of a response action do not apply to block, respond or redirect.
   if (kind !== "ban" && kind !== "log" && kind !== "dom") draft.value.statuses = "";
   if (kind === "status") draft.value.status = 404;
   if (kind === "redirect" && (draft.value.status < 300 || draft.value.status > 399)) {

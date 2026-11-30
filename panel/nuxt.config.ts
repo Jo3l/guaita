@@ -9,8 +9,8 @@ export default defineNuxtConfig({
 
   modules: ["@nuxtjs/i18n"],
 
-  // Multi-idioma sin prefijo en la URL (/admin/ sigue siendo la raíz): el idioma
-  // se elige en Configuración y se guarda en localStorage. Inglés por defecto.
+  // Multi-language with no URL prefix (/admin/ is still the root): the language
+  // is chosen in Settings and stored in localStorage. English by default.
   i18n: {
     strategy: "no_prefix",
     defaultLocale: "en",
@@ -23,7 +23,7 @@ export default defineNuxtConfig({
     bundle: { optimizeTranslationDirective: false },
   },
 
-  // El panel vive en /admin/ y la API en /admin/api/ (mismo origen, sin CORS).
+  // The panel lives at /admin/ and the API at /admin/api/ (same origin, no CORS).
   app: {
     baseURL: "/admin/",
     head: {
@@ -33,7 +33,7 @@ export default defineNuxtConfig({
     },
   },
 
-  // Solo en desarrollo: nginx también sirve /admin/api; esto permite entrar directo por :3000.
+  // Development only: nginx also serves /admin/api; this allows entering directly through :3000.
   vite: {
     server: {
       proxy: {

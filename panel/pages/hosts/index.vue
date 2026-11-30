@@ -110,21 +110,21 @@ function responseVariant(host: HostConfig) {
   return "info";
 }
 
-/** URL del borde: el puerto solo se pinta si no es el estándar del esquema. */
+/** Edge URL: the port is only rendered if it is not the scheme's default. */
 function edgeUrl(scheme: "http" | "https", target: string) {
   const port = scheme === "https" ? status.value?.https_port : status.value?.hosts_port;
   const standard = scheme === "https" ? 443 : 80;
   return `${scheme}://${target}${port && port !== standard ? `:${port}` : ""}`;
 }
 
-/** A dónde apunta el hostname del host. El comodín `_` y los `*` no son navegables. */
+/** Where the host's hostname points to. The `_` wildcard and the `*` ones are not navigable. */
 function hostUrl(host: HostConfig) {
   const name = (host.hostname ?? "").trim();
   if (!name || name === "_" || name.includes("*")) return null;
   return edgeUrl(host.tls ? "https" : "http", name);
 }
 
-/** La respuesta también se abre en otra pestaña cuando apunta a una URL real. */
+/** The response also opens in another tab when it points to a real URL. */
 function responseUrl(host: HostConfig) {
   const value = host.response === "redirect" ? host.redirect_to : host.upstream;
   const url = (value ?? "").trim();

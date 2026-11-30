@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-/** Usuarios y listas de acceso: espejo de `core/src/access.rs`. */
+/** Users and access lists: mirror of `core/src/access.rs`. */
 
 export type AccessUser = {
   id: string;
@@ -11,9 +11,9 @@ export type AccessList = {
   id: string;
   name: string;
   users: string[];
-  /** IPs o redes que pasan sin contraseña. */
+  /** IPs or networks that pass without a password. */
   allow: string[];
-  /** IPs o redes que se rechazan siempre. */
+  /** IPs or networks that are always rejected. */
   deny: string[];
 };
 

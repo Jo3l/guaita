@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-// Proxies de capa 4: TCP/UDP sin mirar el HTTP (bases de datos, SSH, DNS, correo…).
+// Layer 4 proxies: TCP/UDP without looking at HTTP (databases, SSH, DNS, mail…).
 import type { StreamBalance, StreamOverview, StreamProtocol, StreamProxy } from "~/types/streams";
 
 const { t } = useI18n();

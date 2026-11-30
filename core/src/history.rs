@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Historial de versiones de cada host.
+//! Version history for each host.
 //!
-//! Un fichero JSON por versión en `/data/history/<host_id>/<versión>.json`, con el host
-//! completo tal como quedó guardado. Se conservan las últimas `KEEP` versiones. Es el paso
-//! previo a SQLite: la API es la misma (`list`, `get`, `record`).
+//! One JSON file per version under `/data/history/<host_id>/<version>.json`, with the complete
+//! host exactly as it was saved. The last `KEEP` versions are kept. It is the step before
+//! SQLite: the API is the same (`list`, `get`, `record`).
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::hosts::Host;
 
-/// Versiones conservadas por host.
+/// Versions kept per host.
 const KEEP: usize = 50;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,7 +47,7 @@ impl History {
         Self { dir }
     }
 
-    /// Guarda una versión del host. Los ids raros (con `/` o `..`) se rechazan.
+    /// Saves a version of the host. Weird ids (with `/` or `..`) are rejected.
     pub fn record(&self, host: &Host, author: Option<&str>, action: &str) -> Option<Entry> {
         let dir = self.host_dir(&host.id)?;
         std::fs::create_dir_all(&dir).ok()?;
@@ -67,7 +67,7 @@ impl History {
         Some(entry)
     }
 
-    /// Metadatos de las versiones, de la más nueva a la más vieja.
+    /// Version metadata, from newest to oldest.
     pub fn list(&self, host_id: &str) -> Vec<EntryMeta> {
         let Some(dir) = self.host_dir(host_id) else {
             return Vec::new();
@@ -84,11 +84,11 @@ impl History {
                 hostname: entry.host.hostname,
             })
             .collect();
-        entries.sort_by(|a, b| b.version.cmp(&a.version));
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.version));
         entries
     }
 
-    /// Borra todas las versiones de un host (al eliminarlo).
+    /// Deletes all versions of a host (when it is removed).
     pub fn purge(&self, host_id: &str) {
         let Some(dir) = self.host_dir(host_id) else {
             return;
@@ -201,7 +201,7 @@ mod tests {
             history
                 .record(
                     &host("a", "add_header X 1;"),
-                    Some("jo3l@ejemplo.com"),
+                    Some("jo3l@example.com"),
                     "save"
                 )
                 .unwrap()
@@ -211,7 +211,7 @@ mod tests {
         let list = history.list("a");
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].version, 2);
-        assert_eq!(list[0].author.as_deref(), Some("jo3l@ejemplo.com"));
+        assert_eq!(list[0].author.as_deref(), Some("jo3l@example.com"));
         assert_eq!(history.get("a", 1).unwrap().host.snippet, "");
     }
 
@@ -235,9 +235,9 @@ mod tests {
         history.purge("a");
         assert!(history.list("a").is_empty());
         assert_eq!(history.list("b").len(), 1);
-        // El directorio desaparece, no se queda vacío.
+        // The directory disappears, it is not left empty.
         assert!(!dir.path().join("a").exists());
-        // Un id peligroso no toca nada fuera del historial.
+        // A dangerous id does not touch anything outside the history.
         history.purge("../../etc");
     }
 

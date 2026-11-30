@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-/** Contrato de las reglas de acción, espejo de `core/src/rules.rs`. */
+/** Contract for the action rules, mirror of `core/src/rules.rs`. */
 
 export type ActionKind = "block" | "status" | "redirect" | "ban" | "log" | "dom";
 
@@ -16,11 +16,11 @@ export interface RuleAction {
   status: number;
   body: string;
   to: string;
-  /** Regex sobre el cuerpo de la respuesta (solo `dom`). */
+  /** Regex over the response body (`dom` only). */
   find: string;
-  /** Sustitución de `find`; admite `$1`, `$2`… */
+  /** Substitution for `find`; accepts `$1`, `$2`… */
   replace: string;
-  /** Tope de cuerpo que se reescribe; 0 = 1 MiB. */
+  /** Body cap for the rewrite; 0 = 1 MiB. */
   max_bytes: number;
   ttl_s: number;
   escalate: number[];
@@ -34,7 +34,7 @@ export interface Rule {
   enabled: boolean;
   dry_run: boolean;
   builtin: boolean;
-  /** Revisión del texto de serie; el core refresca nombre y descripción si sube. */
+  /** Built-in text revision; the core refreshes name and description when it bumps. */
   builtin_rev: number;
   host_id: string;
   when: RuleConditions;
@@ -75,7 +75,7 @@ export interface RuleStats {
   bans: number;
   hits_24h: number;
   blocked_24h: number;
-  /** IPs que ya están en el mapa geo de nginx (recarga en lote). */
+  /** IPs already in the nginx geo map (batched reload). */
   nginx_bans?: number;
 }
 
@@ -98,7 +98,7 @@ export interface SimulateResult {
   offenders: { ip: string; hits: number; first_ms: number; last_ms: number }[];
 }
 
-/** Regla de la biblioteca activada en un host, con sus parámetros propios. */
+/** Library rule enabled on a host, with its own parameters. */
 export interface Binding {
   rule_id: string;
   enabled: boolean;

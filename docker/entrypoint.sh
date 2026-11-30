@@ -1,7 +1,7 @@
 #!/bin/sh
-# Arranque de producción: el core manda (escribe la config y recarga) y nginx sirve el panel
-# estático y los vhosts. Si el core no llega a escribir la config, entra una plantilla mínima
-# para que el panel siga siendo alcanzable.
+# Production startup: the core is in charge (it writes the config and reloads) and nginx serves
+# the static panel and the vhosts. If the core never writes the config, a minimal template kicks
+# in so the panel stays reachable.
 set -eu
 
 DATA="${GUAITA_DATA_DIR:-/data}"
@@ -24,11 +24,11 @@ echo "▸ core"
 "$CORE" &
 CORE_PID=$!
 
-# El core escribe la config antes de escuchar; se le da margen de sobra en una CPU lenta.
+# The core writes the config before listening; this allows plenty of headroom on a slow CPU.
 i=0
 while [ ! -f "$CONF" ] && [ "$i" -lt 120 ]; do
     if ! kill -0 "$CORE_PID" 2>/dev/null; then
-        echo "▸ el core terminó sin escribir $CONF"
+        echo "▸ core exited without writing $CONF"
         break
     fi
     sleep 0.5
@@ -36,16 +36,16 @@ while [ ! -f "$CONF" ] && [ "$i" -lt 120 ]; do
 done
 
 if [ ! -f "$CONF" ]; then
-    echo "▸ el core no escribió $CONF: plantilla de emergencia"
+    echo "▸ core did not write $CONF: emergency template"
     sed -e "s|__ADMIN_PORT__|$ADMIN_PORT|g" -e "s|__API_PORT__|$API_PORT|g" \
         /etc/nginx/guaita-emergency.conf > "$CONF"
 fi
 
 nginx -c "$CONF" -t
-echo "▸ nginx (panel en :$ADMIN_PORT, hosts HTTP/HTTPS)"
+echo "▸ nginx (panel on :$ADMIN_PORT, HTTP/HTTPS hosts)"
 nginx -c "$CONF" -g 'daemon off;' &
 NGINX_PID=$!
 
 wait "$CORE_PID"
-echo "▸ el core terminó; parando nginx"
+echo "▸ core exited; stopping nginx"
 cleanup

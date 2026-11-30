@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Plano de datos: reenvía al upstream del vhost y copia el cuerpo al store
-//! mientras lo entrega (Tee). El cuerpo se entrega entero aunque solo se guarden N bytes.
+//! Data plane: forwards to the vhost's upstream and copies the body to the store
+//! while delivering it (Tee). The body is delivered in full even if only N bytes are stored.
 //!
-//! Tres caminos:
-//! - HTTP/1.1 con pool keep-alive por origen (el normal).
-//! - gRPC: HTTP/2 con conocimiento previo (h2c) y trailers.
-//! - Upgrade (WebSocket u otros): conexión dedicada y túnel bidireccional, porque el cuerpo deja
-//!   de ser HTTP después del 101.
+//! Three paths:
+//! - HTTP/1.1 with a keep-alive pool per origin (the normal case).
+//! - gRPC: HTTP/2 with prior knowledge (h2c) and trailers.
+//! - Upgrade (WebSocket or others): dedicated connection and bidirectional tunnel, because the body stops
+//!   being HTTP after the 101.
 
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -33,18 +33,18 @@ use crate::rules::{RewriteEvent, RewritePlan, RuleStore};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type ProxyBody = BoxBody<Bytes, BoxError>;
-/// Cuerpo de las peticiones salientes: se envuelve para copiar lo que pasa (Tee).
+/// Body of outgoing requests: it is wrapped to copy what passes through (Tee).
 pub type RequestBody = BoxBody<Bytes, BoxError>;
 type UpstreamClient = Client<
     hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
     RequestBody,
 >;
 
-/// Conexiones que se dejan abiertas por origen. Sin pool, cada petición pagaría un handshake TCP.
+/// Connections left open per origin. Without a pool, every request would pay for a TCP handshake.
 const POOL_IDLE: Duration = Duration::from_secs(60);
 const POOL_MAX_IDLE_PER_HOST: usize = 32;
 
-/// Cabeceras que no se reenvían (hop-by-hop, RFC 7230 §6.1).
+/// Headers that are not forwarded (hop-by-hop, RFC 7230 §6.1).
 const HOP_BY_HOP: [&str; 8] = [
     "connection",
     "keep-alive",
@@ -60,7 +60,7 @@ fn is_hop_by_hop(name: &str) -> bool {
     HOP_BY_HOP.iter().any(|h| h.eq_ignore_ascii_case(name))
 }
 
-/// Un cliente h1 con pool y otro h2c solo para gRPC. Comparten configuración de pool.
+/// One h1 client with a pool and another h2c only for gRPC. They share the pool configuration.
 pub struct Pool {
     h1: UpstreamClient,
     h2: UpstreamClient,
@@ -74,12 +74,12 @@ impl Default for Pool {
 
 impl Pool {
     pub fn new() -> Self {
-        // Un upstream `https://` se habla con las raíces del sistema: el certificado se verifica
-        // contra el nombre del destino, igual que haría nginx con `proxy_ssl_verify on`.
-        // El mismo conector sirve para h2c (gRPC en claro) y para ALPN en https.
+        // An `https://` upstream is spoken to with the system roots: the certificate is verified
+        // against the target's name, just as nginx would with `proxy_ssl_verify on`.
+        // The same connector serves h2c (plaintext gRPC) and ALPN on https.
         let connector = hyper_rustls::HttpsConnectorBuilder::new()
             .with_native_roots()
-            .expect("raíces TLS del sistema")
+            .expect("system TLS roots")
             .https_or_http()
             .enable_http1()
             .enable_http2()
@@ -111,10 +111,10 @@ pub fn json_error(status: StatusCode, message: &str) -> Response<ProxyBody> {
         .status(status)
         .header("content-type", "application/json")
         .body(boxed(Full::new(Bytes::from(body))))
-        .expect("respuesta de error")
+        .expect("error response")
 }
 
-/// Copia de cabeceras para la captura: valores largos recortados, lista acotada.
+/// Header copy for capture: long values trimmed, bounded list.
 fn capture_headers(headers: &hyper::HeaderMap) -> Vec<(String, String)> {
     headers
         .iter()
@@ -141,8 +141,8 @@ fn host_header(upstream: &str) -> Option<HeaderValue> {
     HeaderValue::from_str(authority).ok()
 }
 
-/// Un upgrade necesita `Connection` y `Upgrade` intactos; gRPC necesita `TE: trailers`, que en
-/// HTTP/2 es la única forma legal de anunciar trailers.
+/// An upgrade needs `Connection` and `Upgrade` intact; gRPC needs `TE: trailers`, which in
+/// HTTP/2 is the only legal way to announce trailers.
 fn should_forward(name: &str, upgrade: bool, grpc: bool) -> bool {
     if !is_hop_by_hop(name) {
         return true;
@@ -165,7 +165,7 @@ fn is_upgrade(req: &Request<Incoming>) -> bool {
     has_upgrade && connection.contains("upgrade")
 }
 
-/// Destino del upstream para el camino de upgrade (el pool solo habla TCP).
+/// Upstream target for the upgrade path (the pool only speaks TCP).
 enum Target {
     Tcp(String, u16),
     Unix(PathBuf),
@@ -178,13 +178,13 @@ fn parse_target(upstream: &str) -> Result<Target, String> {
     let rest = upstream
         .strip_prefix("http://")
         .or_else(|| upstream.strip_prefix("grpc://"))
-        .ok_or_else(|| format!("upgrade no soportado sobre {upstream}"))?;
+        .ok_or_else(|| format!("upgrade not supported over {upstream}"))?;
     let authority = rest.split('/').next().unwrap_or(rest);
     match authority.rsplit_once(':') {
         Some((host, port)) => Ok(Target::Tcp(
             host.to_string(),
             port.parse()
-                .map_err(|_| format!("puerto invalido en {upstream}"))?,
+                .map_err(|_| format!("invalid port in {upstream}"))?,
         )),
         None => Ok(Target::Tcp(authority.to_string(), 80)),
     }
@@ -206,8 +206,8 @@ async fn connect(target: &Target) -> Result<Box<dyn IoStream>, String> {
     }
 }
 
-/// Envuelve el cuerpo de la petición para copiar hasta `capture` bytes al store sin frenar el
-/// reenvío: los frames se entregan tal cual.
+/// Wraps the request body to copy up to `capture` bytes to the store without slowing the
+/// forwarding: frames are delivered as-is.
 struct TeeBody<B> {
     inner: B,
     store: Arc<FlowStore>,
@@ -262,7 +262,7 @@ pub async fn forward(
         .map(|p| p.as_str().to_string())
         .unwrap_or_else(|| "/".to_string());
     let request_headers = capture_headers(req.headers());
-    // Sin cuerpo se puede reintentar en otro destino, como `proxy_next_upstream` en nginx.
+    // With no body the request can be retried on another target, like `proxy_next_upstream` in nginx.
     let retryable = matches!(method, Method::GET | Method::HEAD | Method::OPTIONS)
         && req
             .headers()
@@ -296,7 +296,7 @@ pub async fn forward(
 
     let (parts, body) = req.into_parts();
 
-    // Primer intento, con el cuerpo real (aunque solo se copien N bytes al store).
+    // First attempt, with the real body (even if only N bytes are copied to the store).
     let (index, guard) = balancer.pick(vhost, &targets, client_ip);
     let target = targets[index].url.clone();
     let uri = format!("{}{}", target.trim_end_matches('/'), path);
@@ -346,11 +346,11 @@ pub async fn forward(
             if !retryable {
                 return json_error(StatusCode::BAD_GATEWAY, &format!("upstream {uri}: {err}"));
             }
-            tracing::debug!(error = %err, destino = %uri, "reintento en otro destino");
+            tracing::debug!(error = %err, destino = %uri, "retrying on another target");
         }
     }
 
-    // Un solo reintento, solo si la petición no lleva cuerpo.
+    // A single retry, only if the request has no body.
     let (index, guard) = balancer.pick(vhost, &targets, client_ip);
     let target = targets[index].url.clone();
     let uri = format!("{}{}", target.trim_end_matches('/'), path);
@@ -425,7 +425,7 @@ fn outgoing(
     out.body(body).map_err(|err| err.to_string())
 }
 
-/// Reenvía una respuesta normal (o el rechazo de un upgrade) copiando el cuerpo al store.
+/// Forwards a normal response (or an upgrade rejection) copying the body to the store.
 fn relay(
     upstream: Response<Incoming>,
     store: Arc<FlowStore>,
@@ -440,8 +440,8 @@ fn relay(
     let headers = upstream.headers().clone();
     let response_headers = capture_headers(&headers);
 
-    // Solo se reescribe lo que tiene sentido: texto, sin comprimir y dentro del tope. El
-    // resto sigue el camino de streaming de siempre.
+    // Only what makes sense is rewritten: text, uncompressed and within the limit. The rest
+    // follows the usual streaming path.
     let too_big = headers
         .get("content-length")
         .and_then(|value| value.to_str().ok())
@@ -457,7 +457,7 @@ fn relay(
     let task_store = store.clone();
     let headers_for_task = response_headers;
     tokio::spawn(async move {
-        // La petición sigue "en vuelo" mientras el cuerpo se está transmitiendo.
+        // The request stays "in flight" while the body is being streamed.
         let _guard = guard;
         let mut body = upstream.into_body();
         let mut total: u64 = 0;
@@ -485,8 +485,8 @@ fn relay(
                                 continue;
                             }
                             Some(_) => {
-                                // Se pasa del tope: se entrega lo bufferizado y se sigue en
-                                // streaming para no cortar la respuesta.
+                                // The limit is exceeded: what was buffered is delivered and
+                                // streaming continues so the response is not cut off.
                                 let out = std::mem::take(buffer);
                                 buffered = None;
                                 if !out.is_empty()
@@ -500,7 +500,7 @@ fn relay(
                                 continue;
                             }
                             None => {
-                                // Trailers (gRPC): se reservan para después del cuerpo.
+                                // Trailers (gRPC): they are kept for after the body.
                                 trailers.push(frame);
                                 continue;
                             }
@@ -547,7 +547,7 @@ fn relay(
         if !preserve_upgrade && is_hop_by_hop(name.as_str()) {
             continue;
         }
-        // Si se reescribe, el cuerpo puede cambiar de tamaño: hyper troceará la respuesta.
+        // If it is rewritten, the body may change size: hyper will chunk the response.
         if rewriting && name == "content-length" {
             continue;
         }
@@ -555,10 +555,10 @@ fn relay(
     }
     response
         .body(BoxBody::new(stream))
-        .unwrap_or_else(|_| json_error(StatusCode::BAD_GATEWAY, "respuesta no convertible"))
+        .unwrap_or_else(|_| json_error(StatusCode::BAD_GATEWAY, "response not convertible"))
 }
 
-/// ¿Merece la pena bufferizar esta respuesta para reescribirla?
+/// Is it worth buffering this response to rewrite it?
 fn can_rewrite(headers: &hyper::HeaderMap) -> bool {
     let content_type = headers
         .get("content-type")
@@ -576,7 +576,7 @@ fn can_rewrite(headers: &hyper::HeaderMap) -> bool {
     textual && !compressed && !content_type.contains("text/event-stream")
 }
 
-/// Aplica las reescrituras que casan con el status y el cuerpo. Cada regla cuenta un impacto.
+/// Applies the rewrites that match the status and the body. Each rule counts one hit.
 fn apply_rewrites(
     plan: &RewritePlan,
     rules: Option<&RuleStore>,
@@ -621,7 +621,7 @@ fn apply_rewrites(
     current
 }
 
-/// Upgrade (WebSocket y similares): conexión dedicada, handshake a mano y túnel de bytes.
+/// Upgrade (WebSocket and similar): dedicated connection, hand-made handshake and byte tunnel.
 #[allow(clippy::too_many_arguments)]
 async fn forward_upgrade(
     vhost: &Host,
@@ -666,7 +666,7 @@ async fn forward_upgrade(
     };
     tokio::spawn(async move {
         if let Err(err) = conn.with_upgrades().await {
-            tracing::debug!(error = %err, "conexion de upgrade cerrada");
+            tracing::debug!(error = %err, "upgrade connection closed");
         }
     });
 
@@ -705,7 +705,7 @@ async fn forward_upgrade(
     };
 
     if upstream.status() != StatusCode::SWITCHING_PROTOCOLS {
-        // El upstream rechazó el upgrade: se devuelve su respuesta tal cual.
+        // The upstream rejected the upgrade: its response is returned as-is.
         return relay(upstream, store, flow_id, false, None, None, None);
     }
 
@@ -720,10 +720,10 @@ async fn forward_upgrade(
                 let mut client = TokioIo::new(client_io);
                 let mut upstream = TokioIo::new(upstream_io);
                 if let Err(err) = tokio::io::copy_bidirectional(&mut client, &mut upstream).await {
-                    tracing::debug!(error = %err, "tunel cerrado");
+                    tracing::debug!(error = %err, "tunnel closed");
                 }
             }
-            Err(err) => tracing::debug!(error = %err, "upgrade fallido"),
+            Err(err) => tracing::debug!(error = %err, "upgrade failed"),
         }
     });
 
@@ -733,7 +733,7 @@ async fn forward_upgrade(
     }
     response
         .body(boxed(Full::new(Bytes::new())))
-        .unwrap_or_else(|_| json_error(StatusCode::BAD_GATEWAY, "upgrade no convertible"))
+        .unwrap_or_else(|_| json_error(StatusCode::BAD_GATEWAY, "upgrade not convertible"))
 }
 
 #[cfg(test)]

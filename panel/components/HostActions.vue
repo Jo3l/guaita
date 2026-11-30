@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-// Acciones de un host: qué reglas de la biblioteca están activas aquí y con qué parámetros.
+// A host's actions: which library rules are active here and with which parameters.
 import type { Binding, HostActions, Rule } from "~/types/rules";
 import { effectiveRule, whenText } from "~/utils/rules";
 

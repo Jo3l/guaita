@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Proxies de capa 4: TCP y UDP, sin mirar el HTTP.
+//! Layer 4 proxies: TCP and UDP, without looking at HTTP.
 //!
-//! nginx los sirve desde el bloque `stream{}` del mismo `nginx.conf` que los vhosts: comparten
-//! `nginx -t` y recarga, así que un cambio roto no puede dejar el plano L4 y el L7 en desacuerdo.
-//! Aquí solo vive el modelo; el texto lo escribe `nginx.rs`.
+//! nginx serves them from the `stream{}` block of the same `nginx.conf` as the vhosts: they share
+//! `nginx -t` and reload, so a broken change cannot leave the L4 and L7 planes in disagreement.
+//! Only the model lives here; the text is written by `nginx.rs`.
 //!
-//! Un proxy es un puerto de escucha y una lista de destinos `host:puerto`. Sin inspección posible:
-//! el core no ve estos bytes, de modo que las reglas, los flujos y los bans no aplican.
+//! A proxy is a listening port and a list of `host:port` targets. No inspection is possible:
+//! the core never sees these bytes, so rules, flows and bans do not apply.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -25,7 +25,7 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-/// Protocolo del puerto de escucha.
+/// Protocol of the listening port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StreamProtocol {
@@ -43,7 +43,7 @@ impl StreamProtocol {
     }
 }
 
-/// Reparto entre destinos. El `ip_hash` de HTTP no tiene sentido sin cabeceras.
+/// Balancing between targets. HTTP's `ip_hash` makes no sense without headers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StreamBalance {
@@ -52,22 +52,22 @@ pub enum StreamBalance {
     LeastConn,
 }
 
-/// Un proxy de capa 4.
+/// A layer 4 proxy.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StreamProxy {
     #[serde(default)]
     pub id: String,
     pub name: String,
-    /// Puerto de escucha; tiene que ser único dentro de su protocolo.
+    /// Listening port; it must be unique within its protocol.
     pub listen_port: u16,
     #[serde(default)]
     pub protocol: StreamProtocol,
-    /// `host:puerto`. Uno solo va directo; varios pasan por un `upstream`.
+    /// `host:port`. A single one goes direct; several go through an `upstream`.
     #[serde(default)]
     pub targets: Vec<String>,
     #[serde(default)]
     pub balance: StreamBalance,
-    /// Manda `PROXY protocol` al backend (lo esperan HAProxy, algunos SMTP…).
+    /// Sends `PROXY protocol` to the backend (HAProxy and some SMTP servers expect it…).
     #[serde(default)]
     pub proxy_protocol: bool,
     #[serde(default = "default_true")]
@@ -115,7 +115,7 @@ impl StreamStore {
         streams
     }
 
-    /// Solo los activos, que son los que nginx sirve.
+    /// Only the enabled ones, which are the ones nginx serves.
     pub fn enabled(&self) -> Vec<StreamProxy> {
         self.list()
             .into_iter()
@@ -132,21 +132,21 @@ impl StreamStore {
             .cloned()
     }
 
-    /// Crea o actualiza. `reserved` son los puertos que nginx ya usa (panel, API, hosts, HTTPS).
+    /// Creates or updates. `reserved` are the ports nginx already uses (panel, API, hosts, HTTPS).
     pub fn upsert(&self, mut item: StreamProxy, reserved: &[u16]) -> Result<StreamProxy, String> {
         item.name = item.name.trim().to_string();
         if item.name.is_empty() {
-            return Err("el proxy necesita un nombre".into());
+            return Err("the proxy needs a name".into());
         }
         if item.name.chars().count() > MAX_NAME {
-            return Err(format!("el nombre no puede pasar de {MAX_NAME} caracteres"));
+            return Err(format!("the name cannot exceed {MAX_NAME} characters"));
         }
         item.targets = clean_targets(&item.targets)?;
         if item.targets.is_empty() {
-            return Err("hace falta al menos un destino".into());
+            return Err("at least one target is required".into());
         }
         if item.targets.len() > MAX_TARGETS {
-            return Err(format!("como mucho {MAX_TARGETS} destinos"));
+            return Err(format!("at most {MAX_TARGETS} targets"));
         }
         validate_port(item.listen_port, reserved)?;
 
@@ -158,21 +158,21 @@ impl StreamStore {
         });
         if clash {
             return Err(format!(
-                "el puerto {} ya lo usa otro proxy {}",
+                "port {} is already used by another {} proxy",
                 item.listen_port,
                 item.protocol.label()
             ));
         }
         if item.id.trim().is_empty() {
             if streams.len() >= MAX_STREAMS {
-                return Err(format!("máximo de {MAX_STREAMS} proxies"));
+                return Err(format!("maximum of {MAX_STREAMS} proxies"));
             }
             item.id = unique_id(&streams, &item.name);
             item.created_at_ms = now_ms();
             streams.push(item.clone());
         } else {
             let Some(existing) = streams.iter_mut().find(|other| other.id == item.id) else {
-                return Err("proxy no encontrado".into());
+                return Err("proxy not found".into());
             };
             item.created_at_ms = existing.created_at_ms;
             *existing = item.clone();
@@ -206,20 +206,20 @@ impl StreamStore {
     }
 }
 
-/// Puerto válido: ni privilegiado ni ya ocupado por el panel o los vhosts.
+/// Valid port: neither privileged nor already taken by the panel or the vhosts.
 fn validate_port(port: u16, reserved: &[u16]) -> Result<(), String> {
     if port < 1024 {
-        return Err("los puertos por debajo de 1024 son privilegiados: usa otro".into());
+        return Err("ports below 1024 are privileged: use another one".into());
     }
     if reserved.contains(&port) {
         return Err(format!(
-            "el puerto {port} ya lo usa el panel o los hosts HTTP/HTTPS"
+            "port {port} is already used by the panel or the HTTP/HTTPS hosts"
         ));
     }
     Ok(())
 }
 
-/// `host:puerto`, IPv6 entre corchetes y sin espacios.
+/// `host:port`, IPv6 in brackets and no spaces.
 fn clean_targets(raw: &[String]) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     for entry in raw {
@@ -228,7 +228,7 @@ fn clean_targets(raw: &[String]) -> Result<Vec<String>, String> {
             continue;
         }
         if !valid_target(text) {
-            return Err(format!("«{text}» no es host:puerto"));
+            return Err(format!("{text} is not host:port"));
         }
         if !out.contains(&text.to_string()) {
             out.push(text.to_string());
@@ -270,7 +270,7 @@ fn valid_target(text: &str) -> bool {
         && port.parse::<u16>().map(|value| value > 0).unwrap_or(false)
 }
 
-/// Id estable a partir del nombre.
+/// Stable id derived from the name.
 fn unique_id(streams: &[StreamProxy], name: &str) -> String {
     let base: String = name
         .trim()
@@ -321,7 +321,7 @@ mod tests {
         let store = StreamStore::load(&dir.path().join("streams.json"));
         let saved = store
             .upsert(proxy(5432, &["10.0.0.5:5432"]), &[8090, 3080, 8091, 8443])
-            .expect("guardado");
+            .expect("saved");
         assert_eq!(saved.id, "p5432");
         assert_eq!(store.enabled().len(), 1);
 
@@ -340,7 +340,7 @@ mod tests {
                 .upsert(proxy(8090, &["10.0.0.5:80"]), &[8090])
                 .is_err()
         );
-        // El mismo puerto en TCP y UDP conviven: son espacios distintos.
+        // The same port in TCP and UDP coexist: they are different spaces.
         store.upsert(proxy(5353, &["10.0.0.5:53"]), &[]).unwrap();
         let mut udp = proxy(5353, &["10.0.0.5:53"]);
         udp.protocol = StreamProtocol::Udp;

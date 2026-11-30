@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Certificados por ACME (RFC 8555) con reto HTTP-01.
+//! ACME certificates (RFC 8555) with the HTTP-01 challenge.
 //!
-//! El reto se publica en `<data>/acme/.well-known/acme-challenge/<token>`: cada vhost tiene una
-//! `location` en nginx que sirve ese directorio antes de ir al upstream, así que la validación
-//! funciona igual con inspección encendida o apagada y sin tocar la aplicación de detrás.
+//! The challenge is published in `<data>/acme/.well-known/acme-challenge/<token>`: every vhost has
+//! a nginx `location` that serves that directory before going to the upstream, so validation
+//! works the same with inspection on or off and without touching the application behind.
 //!
-//! La cuenta se guarda en `<data>/acme/account.json` (0600) y se reutiliza mientras el directorio
-//! ACME no cambie. Todo el proceso es síncrono desde el punto de vista del panel: se pide, se
-//! emite y se guarda el par; nginx se recarga después.
+//! The account is stored in `<data>/acme/account.json` (0600) and reused for as long as the ACME
+//! directory does not change. The whole process is synchronous from the panel's point of view: it
+//! is requested, issued and the pair is saved; nginx is reloaded afterwards.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,18 +20,18 @@ use instant_acme::{
 use crate::certs::CertStore;
 use crate::hosts::Host;
 
-/// Directorio de Let's Encrypt en producción.
+/// Let's Encrypt directory in production.
 pub const LETSENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
 
-/// Emisor ACME para un host. Una sola instancia por proceso.
+/// ACME issuer for a host. A single instance per process.
 pub struct Acme {
     directory: String,
-    /// Raíz extra de confianza (Pebble o una CA propia); `None` usa las raíces del sistema.
+    /// Extra trust root (Pebble or a custom CA); `None` uses the system roots.
     ca: Option<PathBuf>,
-    /// Raíz ACME (`GUAITA_ACME_DIR`): cuenta y retos. nginx publica esta misma ruta.
+    /// ACME root (`GUAITA_ACME_DIR`): account and challenges. nginx publishes this same path.
     root: PathBuf,
     certs: Arc<CertStore>,
-    /// Serializa emisiones: dos órdenes a la vez contra la misma cuenta solo traen nonces cruzados.
+    /// Serializes issuance: two orders at once against the same account only bring crossed nonces.
     lock: tokio::sync::Mutex<()>,
 }
 
@@ -55,16 +55,16 @@ impl Acme {
         &self.directory
     }
 
-    /// Directorio donde nginx sirve los retos (`location ^~ /.well-known/acme-challenge/`).
+    /// Directory where nginx serves the challenges (`location ^~ /.well-known/acme-challenge/`).
     pub fn challenge_dir(&self) -> PathBuf {
         self.root.join(".well-known").join("acme-challenge")
     }
 
-    /// Emite el certificado del host, lo guarda en el almacén y devuelve un resumen legible.
+    /// Issues the host certificate, saves it in the store and returns a readable summary.
     pub async fn issue(&self, host: &Host, contact: Option<&str>) -> Result<String, String> {
         let names = host_names(host);
         if names.is_empty() {
-            return Err("el host no tiene nombres que certificar".into());
+            return Err("the host has no names to certify".into());
         }
         let _guard = self.lock.lock().await;
 
@@ -72,11 +72,11 @@ impl Acme {
         let mut order = self.start_order(&identifiers, contact).await?;
 
         let dir = self.challenge_dir();
-        std::fs::create_dir_all(&dir).map_err(|err| format!("ACME: retos: {err}"))?;
+        std::fs::create_dir_all(&dir).map_err(|err| format!("ACME: challenges: {err}"))?;
 
         let mut tokens = Vec::new();
         let result = self.complete(&mut order, &dir, &mut tokens).await;
-        // Los tokens son de un solo uso: se borran pase lo que pase.
+        // The tokens are single use: they are deleted no matter what.
         for path in &tokens {
             let _ = std::fs::remove_file(path);
         }
@@ -85,17 +85,17 @@ impl Acme {
         let key_pem = order
             .finalize()
             .await
-            .map_err(|err| format!("ACME: no se pudo finalizar: {err}"))?;
+            .map_err(|err| format!("ACME: could not finalize: {err}"))?;
         let chain = order
             .poll_certificate(&RetryPolicy::default())
             .await
-            .map_err(|err| format!("ACME: no llegó el certificado: {err}"))?;
+            .map_err(|err| format!("ACME: the certificate did not arrive: {err}"))?;
         self.certs.save(&host.id, &chain, &key_pem)?;
-        Ok(format!("emitido para {}", names.join(", ")))
+        Ok(format!("issued for {}", names.join(", ")))
     }
 
-    /// Crea la orden. Si el servidor ya no conoce la cuenta guardada (la borraron, la caducaron o
-    /// es de otro directorio), se registra otra y se reintenta una vez.
+    /// Creates the order. If the server no longer knows the stored account (deleted, expired or
+    /// from another directory), another one is registered and it retries once.
     async fn start_order(
         &self,
         identifiers: &[Identifier],
@@ -107,18 +107,18 @@ impl Acme {
             Err(err) => err.to_string(),
         };
         if !error.contains("accountDoesNotExist") {
-            return Err(format!("ACME: no se pudo crear la orden: {error}"));
+            return Err(format!("ACME: could not create the order: {error}"));
         }
-        tracing::warn!(%error, "el servidor ACME no conoce la cuenta guardada; se registra otra");
+        tracing::warn!(%error, "the ACME server does not know the stored account; registering another one");
         let _ = std::fs::remove_file(self.root.join("account.json"));
         self.account(contact)
             .await?
             .new_order(&NewOrder::new(identifiers))
             .await
-            .map_err(|err| format!("ACME: no se pudo crear la orden: {err}"))
+            .map_err(|err| format!("ACME: could not create the order: {err}"))
     }
 
-    /// Deja el reto en disco y pide la validación de cada autorización pendiente.
+    /// Leaves the challenge on disk and requests validation for each pending authorization.
     async fn complete(
         &self,
         order: &mut Order,
@@ -128,15 +128,15 @@ impl Acme {
         {
             let mut authorizations = order.authorizations();
             while let Some(authz) = authorizations.next().await {
-                let mut authz = authz.map_err(|err| format!("ACME: autorización: {err}"))?;
+                let mut authz = authz.map_err(|err| format!("ACME: authorization: {err}"))?;
                 match authz.status {
                     AuthorizationStatus::Pending => {}
                     AuthorizationStatus::Valid => continue,
-                    other => return Err(format!("ACME: autorización en estado {other:?}")),
+                    other => return Err(format!("ACME: authorization in state {other:?}")),
                 }
                 let mut challenge = authz
                     .challenge(ChallengeType::Http01)
-                    .ok_or_else(|| "ACME: el servidor no ofrece reto http-01".to_string())?;
+                    .ok_or_else(|| "ACME: no http-01 challenge offered".to_string())?;
                 let key_auth = challenge.key_authorization();
                 let path = dir.join(&challenge.token);
                 write_public(&path, key_auth.as_str().as_bytes())?;
@@ -144,31 +144,31 @@ impl Acme {
                 challenge
                     .set_ready()
                     .await
-                    .map_err(|err| format!("ACME: no se pudo pedir la validación: {err}"))?;
+                    .map_err(|err| format!("ACME: could not request validation: {err}"))?;
             }
         }
 
         match order
             .poll_ready(&RetryPolicy::default())
             .await
-            .map_err(|err| format!("ACME: la orden no pasó a lista: {err}"))?
+            .map_err(|err| format!("ACME: the order did not become ready: {err}"))?
         {
             OrderStatus::Ready => Ok(()),
-            other => Err(format!("ACME: la orden quedó en {other:?}")),
+            other => Err(format!("ACME: the order ended in {other:?}")),
         }
     }
 
-    /// Cliente HTTP ACME: raíces del sistema o la CA extra configurada (Pebble, CA propia).
+    /// ACME HTTP client: system roots or the configured extra CA (Pebble, custom CA).
     fn builder(&self) -> Result<AccountBuilder, String> {
         match &self.ca {
             Some(ca) => Account::builder_with_root(ca),
             None => Account::builder(),
         }
-        .map_err(|err| format!("ACME: cliente: {err}"))
+        .map_err(|err| format!("ACME: client: {err}"))
     }
 
-    /// Cuenta reutilizada si el directorio coincide; si no (o si el servidor ya no la conoce),
-    /// se registra una nueva.
+    /// Account reused if the directory matches; if not (or if the server no longer knows it),
+    /// a new one is registered.
     async fn account(&self, contact: Option<&str>) -> Result<Account, String> {
         let path = self.root.join("account.json");
         let guardada = std::fs::read(&path)
@@ -179,7 +179,7 @@ impl Acme {
             match self.builder()?.from_credentials(creds).await {
                 Ok(account) => return Ok(account),
                 Err(err) => {
-                    tracing::warn!(error = %err, "cuenta ACME guardada inservible; se registra otra");
+                    tracing::warn!(error = %err, "stored ACME account unusable; registering another one");
                 }
             }
         }
@@ -198,7 +198,7 @@ impl Acme {
                 None,
             )
             .await
-            .map_err(|err| format!("ACME: no se pudo registrar la cuenta: {err}"))?;
+            .map_err(|err| format!("ACME: could not register the account: {err}"))?;
 
         let body = serde_json::to_vec_pretty(&creds).map_err(|err| format!("ACME: {err}"))?;
         write_private(&path, &body);
@@ -206,7 +206,7 @@ impl Acme {
     }
 }
 
-/// Nombres a certificar: hostname y alias, sin repetir y en minúsculas.
+/// Names to certify: hostname and aliases, deduplicated and lowercased.
 pub fn host_names(host: &Host) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for name in std::iter::once(&host.hostname).chain(host.aliases.iter()) {
@@ -218,7 +218,7 @@ pub fn host_names(host: &Host) -> Vec<String> {
     names
 }
 
-/// ¿Las credenciales guardadas son de este mismo directorio ACME?
+/// Are the stored credentials from this same ACME directory?
 fn same_directory(raw: &[u8], directory: &str) -> bool {
     serde_json::from_slice::<serde_json::Value>(raw)
         .ok()
@@ -228,7 +228,7 @@ fn same_directory(raw: &[u8], directory: &str) -> bool {
 
 fn write_public(path: &std::path::Path, body: &[u8]) -> Result<(), String> {
     std::fs::write(path, body)
-        .map_err(|err| format!("ACME: no se pudo escribir el reto: {err}"))?;
+        .map_err(|err| format!("ACME: could not write the challenge: {err}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-// Usuarios y listas de acceso: basic auth de nginx y reglas de IP reutilizables por los hosts.
+// Users and access lists: nginx basic auth and IP rules reusable by the hosts.
 import type { AccessList, AccessOverview, AccessUser } from "~/types/access";
 
 const { t } = useI18n();

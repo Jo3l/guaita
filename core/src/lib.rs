@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! guaita core: plano de control (API), generador de nginx y plano de datos (proxy).
+//! guaita core: control plane (API), nginx generator and data plane (proxy).
 //!
-//! El binario (`main.rs`) solo lee el entorno y llama a [`server::run`]. Los módulos se exponen
-//! como biblioteca para poder probar el plano de datos sin arrancar el proceso entero.
+//! The binary (`main.rs`) only reads the environment and calls [`server::run`]. The modules are
+//! exposed as a library so the data plane can be tested without starting the whole process.
 
 pub mod access;
 pub mod acme;

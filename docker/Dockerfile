@@ -1,15 +1,15 @@
 # syntax=docker/dockerfile:1.7
-# Imagen de producción: nginx delante, core Rust dentro y panel estático. Node solo en el build.
+# Production image: nginx in front, Rust core inside and a static panel. Node only at build time.
 #
-# Multi-arch: amd64, arm64 y arm/v7 (32 bits, RouterOS). Las tres bases publican esas
-# plataformas: rust:1-slim-bookworm y nginx:1.29-bookworm son Debian (glibc), así que el binario
-# del core no necesita musl ni toolchain cruzada; se compila bajo QEMU en CI.
-ARG RUST_IMAGE=rust:1.94-slim-bookworm
+# Multi-arch: amd64, arm64 and arm/v7 (32-bit, RouterOS). All three bases publish those
+# platforms: rust:1-slim-bookworm and nginx:1.29-bookworm are Debian (glibc), so the core binary
+# does not need musl or a cross toolchain; it is compiled under QEMU in CI.
+ARG RUST_IMAGE=rust:1.100-slim-bookworm
 ARG NODE_IMAGE=node:24-slim
 ARG NGINX_IMAGE=nginx:1.29-bookworm
 
-# ── panel: Nuxt genera estáticos (sin SSR, sin Node en ejecución) ────────────────────────────
-# Corre en la plataforma del runner: el resultado no depende de la arquitectura.
+# ── panel: Nuxt generates static files (no SSR, no Node at runtime) ────────────────────────────
+# It runs on the runner platform: the result does not depend on the architecture.
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS panel
 WORKDIR /panel
 COPY panel/package.json panel/package-lock.json ./
@@ -17,26 +17,26 @@ RUN npm ci --no-audit --no-fund
 COPY panel/ ./
 RUN npm run generate
 
-# ── core: binario release, con capa de dependencias cacheada ─────────────────────────────────
+# ── core: release binary, with a cached dependency layer ─────────────────────────────────
 FROM ${RUST_IMAGE} AS core
 WORKDIR /src
 COPY core/Cargo.toml core/Cargo.lock ./
-# Compila las dependencias con un main vacío: si solo cambia el código, esta capa se reutiliza.
-# El stub se borra después (src y binario): no puede sobrevivir al COPY real.
+# Builds the dependencies with an empty main: if only the code changes, this layer is reused.
+# The stub is deleted afterwards (src and binary): it must not survive the real COPY.
 RUN mkdir -p src \
     && printf 'fn main() {}\n' > src/main.rs \
     && : > src/lib.rs \
     && cargo build --release --locked \
     && rm -rf src target/release/guaita
 COPY core/ ./
-# Las fuentes del repo llegan con el mtime del checkout, más viejo que el stub: se tocan para que
-# cargo recompile de verdad, y el tamaño del binario confirma que no es el stub (345 KB).
+# The repo sources arrive with the checkout mtime, older than the stub: they are touched so cargo
+# really rebuilds, and the binary size confirms it is not the stub (345 KB).
 RUN find src -name '*.rs' -exec touch {} + \
     && cargo build --release --locked \
     && strip target/release/guaita \
     && test "$(stat -c%s target/release/guaita)" -gt 2000000
 
-# ── runtime: nginx del repositorio oficial (1.29 trae `http2 on;`, stream y auth_basic) ──────
+# ── runtime: nginx from the official repository (1.29 ships `http2 on;`, stream and auth_basic) ──────
 FROM ${NGINX_IMAGE} AS runtime
 
 ENV GUAITA_DATA_DIR=/data \

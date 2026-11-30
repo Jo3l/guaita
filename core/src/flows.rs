@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Store de flujos en memoria, con doble tope: numero de flujos y bytes capturados.
+//! In-memory flow store, with a double limit: number of flows and captured bytes.
 //!
-//! Se guardan bytes crudos (hasta `capture` por cuerpo, petición y respuesta); la decodificación
-//! se hace al leer el detalle, no en el camino caliente del proxy ni al listar. Cada cambio se
-//! publica en un canal de eventos para que el panel lo siga por SSE.
+//! Raw bytes are stored (up to `capture` per body, request and response); decoding happens when
+//! reading the detail, not on the proxy's hot path or when listing. Every change is published on
+//! an event channel so the panel can follow it over SSE.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -15,46 +15,46 @@ use tokio::sync::broadcast;
 
 use crate::decode;
 
-/// Evento para `/api/events`.
+/// Event for `/api/events`.
 #[derive(Debug, Clone, Serialize)]
 pub struct FlowEvent {
-    /// `begin`, `finish` o `fail`.
+    /// `begin`, `finish` or `fail`.
     pub kind: &'static str,
     pub flow: FlowSummary,
 }
 
-/// Resumen para la tabla: sin cabeceras ni cuerpo.
+/// Summary for the table: no headers or body.
 #[derive(Debug, Clone, Serialize)]
 pub struct FlowSummary {
     pub id: u64,
     pub host_id: String,
-    /// IP del cliente (la que nginx pone en `X-Forwarded-For`).
+    /// Client IP (the one nginx sets in `X-Forwarded-For`).
     pub client_ip: String,
     pub method: String,
     pub path: String,
     pub upstream: String,
     pub status: Option<u16>,
-    /// Milisegundos desde epoch (lo formatea el panel).
+    /// Milliseconds since epoch (formatted by the panel).
     pub started_at_ms: u64,
     pub duration_ms: Option<u64>,
     pub request_bytes: u64,
     pub response_bytes: u64,
-    /// Bytes del cuerpo de petición conservados en memoria.
+    /// Bytes of the request body kept in memory.
     pub request_captured: usize,
-    /// Bytes del cuerpo de respuesta conservados en memoria.
+    /// Bytes of the response body kept in memory.
     pub body_captured: usize,
     pub truncated: bool,
     pub error: Option<String>,
 }
 
-/// Detalle con cabeceras y cuerpos ya decodificados.
+/// Detail with headers and bodies already decoded.
 #[derive(Debug, Clone, Serialize)]
 pub struct FlowDetail {
     #[serde(flatten)]
     pub flow: FlowSummary,
     pub request_headers: Vec<(String, String)>,
     pub response_headers: Vec<(String, String)>,
-    /// Texto del cuerpo de petición; vacío si es binario o no se pudo decodificar.
+    /// Request body text; empty if binary or it could not be decoded.
     pub request_body: String,
     pub request_encoding: Option<String>,
     pub request_captured: usize,
@@ -62,16 +62,16 @@ pub struct FlowDetail {
     pub request_binary: bool,
     pub request_body_truncated: bool,
     pub request_decode_error: Option<String>,
-    /// Texto del cuerpo de respuesta; vacío si es binario o no se pudo decodificar.
+    /// Response body text; empty if binary or it could not be decoded.
     pub body: String,
-    /// `Content-Encoding` que traía la respuesta (p. ej. `gzip`).
+    /// `Content-Encoding` the response carried (e.g. `gzip`).
     pub body_encoding: Option<String>,
-    /// Bytes de la copia antes de decodificar.
+    /// Bytes of the copy before decoding.
     pub body_captured: usize,
-    /// Bytes del cuerpo tras decodificar.
+    /// Body bytes after decoding.
     pub body_bytes: usize,
     pub binary: bool,
-    /// La captura no contiene el cuerpo completo (por tope o por expansión).
+    /// The capture does not hold the full body (due to the limit or expansion).
     pub body_truncated: bool,
     pub decode_error: Option<String>,
 }
@@ -89,11 +89,11 @@ struct Flow {
     duration_ms: Option<u64>,
     request_headers: Vec<(String, String)>,
     response_headers: Vec<(String, String)>,
-    /// Copia cruda acotada del cuerpo de petición.
+    /// Bounded raw copy of the request body.
     request_body: Vec<u8>,
     request_bytes: u64,
     request_truncated: bool,
-    /// Copia cruda acotada del cuerpo de respuesta.
+    /// Bounded raw copy of the response body.
     body: Vec<u8>,
     response_bytes: u64,
     truncated: bool,
@@ -177,9 +177,9 @@ pub struct FlowStore {
     next_id: AtomicU64,
     max_flows: usize,
     max_bytes: usize,
-    /// Cuantos bytes de cada cuerpo se guardan.
+    /// How many bytes of each body are stored.
     capture: usize,
-    /// Tope de salida al decodificar un cuerpo.
+    /// Output limit when decoding a body.
     max_decode: usize,
     events: broadcast::Sender<FlowEvent>,
 }
@@ -224,7 +224,7 @@ impl FlowStore {
         self.begin_with_client(host_id, method, path, upstream, headers, "")
     }
 
-    /// Igual que [`begin`] pero guardando la IP del cliente para las estadísticas del panel.
+    /// Same as [`begin`] but keeping the client IP for the panel's statistics.
     pub fn begin_with_client(
         &self,
         host_id: &str,
@@ -276,7 +276,7 @@ impl FlowStore {
         id
     }
 
-    /// Copia acotada del cuerpo de petición, mientras se reenvía.
+    /// Bounded copy of the request body, while it is forwarded.
     pub fn append_request(&self, id: u64, chunk: &[u8]) {
         let mut inner = self.inner.lock().unwrap();
         let limit = self.capture;
@@ -316,7 +316,7 @@ impl FlowStore {
         self.enforce_budget(&mut inner);
     }
 
-    /// Si el presupuesto de memoria se pasa, se vacían los cuerpos de los flujos más antiguos.
+    /// If the memory budget is exceeded, the bodies of the oldest flows are emptied.
     fn enforce_budget(&self, inner: &mut Inner) {
         while inner.captured_bytes > self.max_bytes {
             let Some(oldest) = inner.flows.front_mut() else {
@@ -371,11 +371,11 @@ impl FlowStore {
     }
 
     fn publish(&self, kind: &'static str, flow: FlowSummary) {
-        // Sin suscriptores el envío falla y no pasa nada: el panel puede no estar abierto.
+        // Without subscribers the send fails and nothing happens: the panel may not be open.
         let _ = self.events.send(FlowEvent { kind, flow });
     }
 
-    /// Flujos más recientes primero. `after` pagina hacia atrás: solo ids menores.
+    /// Most recent flows first. `after` pages backwards: only lower ids.
     pub fn list(
         &self,
         limit: usize,
@@ -400,8 +400,8 @@ impl FlowStore {
     }
 
     pub fn get(&self, id: u64) -> Option<FlowDetail> {
-        // Se clona bajo el cerrojo y se decodifica fuera: una expansión de hasta 1 MiB no debe
-        // frenar el proxy mientras otro flujo está escribiendo.
+        // It is cloned under the lock and decoded outside: an expansion of up to 1 MiB must not
+        // slow the proxy while another flow is writing.
         let flow = {
             let inner = self.inner.lock().unwrap();
             inner.flows.iter().find(|f| f.id == id).cloned()

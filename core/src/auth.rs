@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Autenticación del panel: un único usuario con correo, contraseña argon2id y TOTP opcional.
+//! Panel authentication: a single user with email, argon2id password and optional TOTP.
 //!
-//! El primer acceso crea la cuenta (correo + contraseña). El correo solo se usa para recuperar
-//! la contraseña: un enlace de un solo uso, válido 30 minutos, enviado por SMTP si está
-//! configurado o escrito en el log si no. Las credenciales viven en `/data/auth.json` (0600)
-//! hasta que llegue SQLite; sesiones y enlaces de recuperación son en memoria.
+//! The first access creates the account (email + password). The email is only used to recover
+//! the password: a single-use link, valid for 30 minutes, sent over SMTP if configured or
+//! written to the log if not. The credentials live in `/data/auth.json` (0600) until SQLite
+//! arrives; sessions and recovery links are in memory.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -19,9 +19,9 @@ use subtle::ConstantTimeEq;
 use totp_rs::{Algorithm, Builder, Secret, Totp};
 
 pub const SESSION_COOKIE: &str = "guaita_session";
-/// Doce horas; al reiniciar el core todas las sesiones se pierden igualmente.
+/// Twelve hours; restarting the core loses every session anyway.
 pub const SESSION_TTL_SECS: u64 = 12 * 60 * 60;
-/// El enlace de recuperación caduca a los 30 minutos y solo sirve una vez.
+/// The recovery link expires after 30 minutes and only works once.
 pub const RESET_TTL_SECS: u64 = 30 * 60;
 const MAX_ATTEMPTS: usize = 5;
 const ATTEMPT_WINDOW: Duration = Duration::from_secs(5 * 60);
@@ -34,15 +34,15 @@ pub struct Status {
     pub setup_required: bool,
     pub authenticated: bool,
     pub totp_enabled: bool,
-    /// Correo configurado (el panel lo enseña para confirmar la cuenta).
+    /// Configured email (the panel shows it to confirm the account).
     pub email: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TotpEnrollment {
-    /// Base32, para meterlo a mano en el autenticador.
+    /// Base32, to type it by hand into the authenticator.
     pub secret: String,
-    /// `otpauth://totp/...` para el QR.
+    /// `otpauth://totp/...` for the QR code.
     pub url: String,
 }
 
@@ -61,7 +61,7 @@ impl AuthError {
             | AuthError::BadRequest(msg)
             | AuthError::Internal(msg) => msg.clone(),
             AuthError::RateLimited(secs) => {
-                format!("demasiados intentos; prueba de nuevo en {secs} s")
+                format!("too many attempts; try again in {secs} s")
             }
         }
     }
@@ -127,8 +127,8 @@ impl Auth {
         }
     }
 
-    /// Primer acceso: crea la cuenta. Devuelve el token de sesión y, si se pidió, la inscripción
-    /// TOTP (el secreto solo se enseña aquí).
+    /// First access: creates the account. Returns the session token and, if requested, the TOTP
+    /// enrollment (the secret is only shown here).
     pub fn setup(
         &self,
         ip: &str,
@@ -141,7 +141,7 @@ impl Auth {
         validate_password(password)?;
 
         if self.state.lock().unwrap().user.is_some() {
-            return Err(AuthError::BadRequest("el panel ya está configurado".into()));
+            return Err(AuthError::BadRequest("the panel is already set up".into()));
         }
 
         let password_hash = hash_password(password)?;
@@ -172,7 +172,7 @@ impl Auth {
         {
             let mut state = self.state.lock().unwrap();
             if state.user.is_some() {
-                return Err(AuthError::BadRequest("el panel ya está configurado".into()));
+                return Err(AuthError::BadRequest("the panel is already set up".into()));
             }
             state.user = Some(record);
             state.attempts.remove(ip);
@@ -195,12 +195,12 @@ impl Auth {
             let record = state
                 .user
                 .clone()
-                .ok_or_else(|| AuthError::Unauthorized("el panel no está configurado".into()))?;
+                .ok_or_else(|| AuthError::Unauthorized("the panel is not set up".into()))?;
             let totp_enabled = state.user.as_ref().is_some_and(|u| u.totp_secret.is_some());
             (record, totp_enabled)
         };
 
-        // La contraseña se comprueba siempre: el tiempo de respuesta no delata si el correo existe.
+        // The password is always checked: the response time does not reveal whether the email exists.
         let password_ok = verify_password(password, &record.password_hash);
         let email = email.trim().to_lowercase();
         let email_ok = !email.is_empty()
@@ -216,9 +216,9 @@ impl Auth {
 
         if !password_ok || !email_ok || !code_ok {
             let message = if !password_ok || !email_ok {
-                "correo o contraseña incorrectos"
+                "wrong email or password"
             } else {
-                "código de verificación incorrecto"
+                "wrong verification code"
             };
             self.record_failure(ip);
             return Err(AuthError::Unauthorized(message.into()));
@@ -241,7 +241,7 @@ impl Auth {
         valid_session(&mut state, token)
     }
 
-    /// Correo de la sesión, para firmar el historial.
+    /// Session email, to sign the audit trail.
     pub fn session_email(&self, token: &str) -> Option<String> {
         let mut state = self.state.lock().unwrap();
         if !valid_session(&mut state, token) {
@@ -254,8 +254,8 @@ impl Auth {
         self.state.lock().unwrap().sessions.remove(token);
     }
 
-    /// Genera un enlace de recuperación si el correo coincide. Devuelve `None` cuando no coincide
-    /// para no revelar qué correo tiene cuenta.
+    /// Generates a recovery link if the email matches. Returns `None` when it does not match
+    /// so as not to reveal which email owns an account.
     pub fn request_reset(&self, ip: &str, email: &str) -> Result<Option<String>, AuthError> {
         self.check_recoveries(ip)?;
         let email = email.trim().to_lowercase();
@@ -288,7 +288,7 @@ impl Auth {
         Ok(Some(token))
     }
 
-    /// Cambia la contraseña con un enlace de recuperación. Cierra todas las sesiones.
+    /// Changes the password with a recovery link. Closes every session.
     pub fn reset_password(&self, token: &str, password: &str) -> Result<(), AuthError> {
         validate_password(password)?;
         self.check_attempts("reset")?;
@@ -302,7 +302,7 @@ impl Auth {
                     drop(state);
                     self.record_failure("reset");
                     return Err(AuthError::Unauthorized(
-                        "el enlace no es válido o ha caducado".into(),
+                        "the link is invalid or has expired".into(),
                     ));
                 }
             }
@@ -313,10 +313,10 @@ impl Auth {
             state
                 .user
                 .clone()
-                .ok_or_else(|| AuthError::BadRequest("el panel no está configurado".into()))?
+                .ok_or_else(|| AuthError::BadRequest("the panel is not set up".into()))?
         };
         if record.email != email {
-            return Err(AuthError::Unauthorized("el enlace no es válido".into()));
+            return Err(AuthError::Unauthorized("the link is invalid".into()));
         }
         record.password_hash = hash_password(password)?;
         self.save(&record)?;
@@ -407,10 +407,10 @@ fn valid_session(state: &mut State, token: &str) -> bool {
 fn validate_email(email: &str) -> Result<String, AuthError> {
     let email = email.trim().to_lowercase();
     if email.is_empty() || email.len() > MAX_EMAIL {
-        return Err(AuthError::BadRequest("el correo es obligatorio".into()));
+        return Err(AuthError::BadRequest("the email is required".into()));
     }
     let Some((local, domain)) = email.split_once('@') else {
-        return Err(AuthError::BadRequest("el correo no es válido".into()));
+        return Err(AuthError::BadRequest("the email is not valid".into()));
     };
     if local.is_empty()
         || domain.is_empty()
@@ -420,7 +420,7 @@ fn validate_email(email: &str) -> Result<String, AuthError> {
         || email.chars().any(|c| c.is_whitespace() || c.is_control())
         || email.matches('@').count() != 1
     {
-        return Err(AuthError::BadRequest("el correo no es válido".into()));
+        return Err(AuthError::BadRequest("the email is not valid".into()));
     }
     Ok(email)
 }
@@ -429,12 +429,12 @@ fn validate_password(password: &str) -> Result<(), AuthError> {
     let len = password.chars().count();
     if len < MIN_PASSWORD {
         return Err(AuthError::BadRequest(format!(
-            "la contraseña necesita al menos {MIN_PASSWORD} caracteres"
+            "the password needs at least {MIN_PASSWORD} characters"
         )));
     }
     if len > MAX_PASSWORD {
         return Err(AuthError::BadRequest(format!(
-            "la contraseña no puede pasar de {MAX_PASSWORD} caracteres"
+            "the password cannot exceed {MAX_PASSWORD} characters"
         )));
     }
     Ok(())
@@ -484,7 +484,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 fn random_token() -> String {
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).expect("entropía del sistema");
+    getrandom::fill(&mut bytes).expect("system entropy");
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -525,7 +525,7 @@ mod tests {
         let status = auth.status(Some(&session));
         assert!(!status.setup_required && status.authenticated);
         assert_eq!(status.email.as_deref(), Some(EMAIL));
-        // Ya no se puede volver a configurar.
+        // It can no longer be set up again.
         assert!(
             auth.setup("1.1.1.1", "otro@ejemplo.com", PASSWORD, false)
                 .is_err()
@@ -571,14 +571,14 @@ mod tests {
     fn el_correo_forma_parte_del_login() {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
-        // Correo ajeno con la contraseña buena: no entra.
+        // Someone else's email with the right password: no entry.
         assert!(
             auth.login("4.4.4.4", "otro@ejemplo.com", PASSWORD, None)
                 .is_err()
         );
-        // Sin correo tampoco.
+        // Nor without an email.
         assert!(auth.login("4.4.4.4", "", PASSWORD, None).is_err());
-        // El correo se compara sin distinguir mayúsculas ni espacios.
+        // The email is compared ignoring case and surrounding spaces.
         assert!(
             auth.login("4.4.4.4", "  JO3L@EJEMPLO.COM ", PASSWORD, None)
                 .is_ok()
@@ -597,7 +597,7 @@ mod tests {
         }
         match auth.login("2.2.2.2", EMAIL, PASSWORD, None) {
             Err(AuthError::RateLimited(secs)) => assert!(secs > 0),
-            other => panic!("debía limitar, {other:?}"),
+            other => panic!("it should have rate limited, {other:?}"),
         }
         assert!(auth.login("3.3.3.3", EMAIL, PASSWORD, None).is_ok());
     }
@@ -606,7 +606,7 @@ mod tests {
     fn totp_se_exige_si_esta_activado() {
         let (auth, _dir) = temp_auth();
         let (session, enrollment) = auth.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
-        let enrollment = enrollment.expect("inscripción");
+        let enrollment = enrollment.expect("enrollment");
         assert!(auth.valid(&session));
         assert!(auth.status(Some(&session)).totp_enabled);
 
@@ -654,10 +654,10 @@ mod tests {
             .expect("token");
 
         assert!(auth.reset_password(&token, "otra-contraseña-456").is_ok());
-        assert!(!auth.valid(&session), "las sesiones deben caer");
+        assert!(!auth.valid(&session), "sessions must drop");
         assert!(auth.login("1.1.1.1", EMAIL, PASSWORD, None).is_err());
         assert!(auth.login("1.1.1.1", EMAIL, PASSWORD_NEW, None).is_ok());
-        // Un enlace solo sirve una vez.
+        // A link only works once.
         assert!(
             auth.reset_password(&token, "tercera-contraseña-789")
                 .is_err()

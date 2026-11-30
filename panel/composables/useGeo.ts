@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Banderas de país para direcciones IP. Se resuelve en el navegador con ipwho.is
-// (gratis y con CORS), se cachea en memoria/localStorage y las IP privadas se marcan
-// como LAN sin salir a Internet.
+// Country flags for IP addresses. Resolved in the browser with ipwho.is
+// (free and CORS-enabled), cached in memory/localStorage and private IPs are marked
+// as LAN without going out to the Internet.
 export type GeoInfo = { flag: string; country: string };
 
 const STORAGE_KEY = "guaita-geo";
@@ -28,7 +28,7 @@ export function useGeo() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(table.value));
     } catch {
-      // cuota llena: la caché es solo una comodidad
+      // quota full: the cache is only a convenience
     }
   }
 

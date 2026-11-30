@@ -1,62 +1,62 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Hosts gestionados por el panel. En esta fase se persisten en `hosts.json`; en F2.1 pasan a
-//! SQLite con el resto del modelo, pero la API y el generador no cambian.
+//! Hosts managed by the panel. At this stage they are persisted in `hosts.json`; in F2.1 they move
+//! to SQLite with the rest of the model, but the API and the generator do not change.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-/// Id fijo del host comodín. Es el `default_server` de nginx y no se puede borrar.
+/// Fixed id of the wildcard host. It is the nginx `default_server` and cannot be deleted.
 pub const DEFAULT_HOST_ID: &str = "default";
 
-/// Un destino del host. Con un solo destino todo sigue como antes; con varios, el reparto lo hace
-/// nginx (inspección apagada) o el core (inspección encendida).
+/// A host target. With a single target everything stays as before; with several, the balancing is
+/// done by nginx (inspection off) or by the core (inspection on).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UpstreamTarget {
-    /// `http://host:puerto`, `https://host:puerto` o `unix:/ruta.sock`.
+    /// `http://host:port`, `https://host:port` or `unix:/path.sock`.
     pub url: String,
     #[serde(default = "default_weight")]
     pub weight: u32,
-    /// Solo se usa si los principales están caídos o apartados.
+    /// Only used when the primary targets are down or taken out of rotation.
     #[serde(default)]
     pub backup: bool,
 }
 
-/// Cómo se reparte el tráfico entre varios destinos.
+/// How traffic is balanced across several targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Balance {
-    /// Reparto suave por pesos (el de nginx por defecto).
+    /// Smooth weighted balancing (the nginx default).
     #[default]
     RoundRobin,
-    /// Al destino con menos peticiones en vuelo.
+    /// To the target with the fewest in-flight requests.
     LeastConn,
-    /// Misma IP de cliente, mismo destino.
+    /// Same client IP, same target.
     IpHash,
 }
 
-/// Qué hace nginx con las peticiones del host.
+/// What nginx does with the host's requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResponseMode {
-    /// Reenvía al upstream (o al core si la inspección está encendida).
+    /// Forwards to the upstream (or to the core if inspection is on).
     #[default]
     Proxy,
-    /// Responde 404 sin tocar ningún upstream.
+    /// Responds 404 without touching any upstream.
     NotFound,
-    /// Cierra la conexión sin respuesta (444 de nginx).
+    /// Closes the connection without a response (nginx 444).
     NoResponse,
-    /// Redirige a otra URL con un 3xx.
+    /// Redirects to another URL with a 3xx.
     Redirect,
-    /// Devuelve HTML propio con un 200.
+    /// Returns custom HTML with a 200.
     Html,
 }
 
-/// Tope de destinos por host: más que esto es señal de que el enrutado está mal montado.
+/// Maximum targets per host: more than this means the routing is misconfigured.
 pub const MAX_UPSTREAMS: usize = 16;
 
-/// Tope del HTML de respuesta: un `server{}` gigante acaba pesando en cada recarga.
+/// Maximum response HTML: a huge `server{}` ends up costing on every reload.
 pub const MAX_HTML_BYTES: usize = 256 * 1024;
 
 fn default_weight() -> u32 {
@@ -71,32 +71,32 @@ fn default_redirect_code() -> u16 {
     302
 }
 
-/// Ruta con su propio destino, servida antes del `location /` del host (estilo NPM
-/// «custom location»): `/api` a otro puerto, `/static` a un CDN, un `unix:` a un servicio local.
+/// Path with its own target, served before the host's `location /` (NPM-style
+/// "custom location"): `/api` to another port, `/static` to a CDN, a `unix:` to a local service.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Location {
-    /// Prefijo de ruta (`/api`) o coincidencia exacta (`= /salud`). Siempre empieza por `/` o `= /`.
+    /// Path prefix (`/api`) or exact match (`= /health`). Always starts with `/` or `= /`.
     pub path: String,
     /// `http://host:puerto`, `https://host:puerto` o `unix:/ruta.sock`.
     pub upstream: String,
 }
 
-/// Tope de ubicaciones por host.
+/// Maximum locations per host.
 pub const MAX_LOCATIONS: usize = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Host {
-    /// Identificador que nginx manda en `X-Host-Id` y clave en la API. Si viene vacio se
-    /// deriva del hostname.
+    /// Identifier that nginx sends in `X-Host-Id` and key in the API. If empty it is
+    /// derived from the hostname.
     #[serde(default)]
     pub id: String,
     pub hostname: String,
     #[serde(default)]
     pub aliases: Vec<String>,
-    /// `http://host:puerto` o `unix:/ruta.sock`. Atajo para un único destino.
+    /// `http://host:port` or `unix:/path.sock`. Shortcut for a single target.
     #[serde(default)]
     pub upstream: String,
-    /// Destinos adicionales. Si está vacío manda `upstream`; si no, esta lista es la verdad.
+    /// Additional targets. If empty, `upstream` wins; otherwise this list is the source of truth.
     #[serde(default)]
     pub upstreams: Vec<UpstreamTarget>,
     #[serde(default)]
@@ -111,39 +111,39 @@ pub struct Host {
     pub html: String,
     #[serde(default = "default_true")]
     pub inspect: bool,
-    /// Habla gRPC (HTTP/2 con conocimiento previo) hacia el upstream.
+    /// Speaks gRPC (HTTP/2 prior knowledge) to the upstream.
     #[serde(default)]
     pub grpc: bool,
-    /// Escucha también en HTTPS (`GUAITA_HTTPS_PORT`) con el certificado del almacén.
+    /// Also listens on HTTPS (`GUAITA_HTTPS_PORT`) with the certificate from the store.
     #[serde(default)]
     pub tls: bool,
-    /// Pide el certificado por ACME (Let's Encrypt u otro) y lo renueva solo.
+    /// Requests the certificate via ACME (Let's Encrypt or another one) and renews it automatically.
     #[serde(default)]
     pub acme: bool,
-    /// Solo HTTPS: el puerto de hosts responde `301` al de HTTPS.
+    /// HTTPS only: the hosts port responds `301` to the HTTPS one.
     #[serde(default)]
     pub force_https: bool,
-    /// Añade `Strict-Transport-Security` en el vhost TLS.
+    /// Adds `Strict-Transport-Security` in the TLS vhost.
     #[serde(default)]
     pub hsts: bool,
-    /// OCSP stapling en el vhost TLS (necesita un resolver en el bloque `http`).
+    /// OCSP stapling in the TLS vhost (needs a resolver in the `http` block).
     #[serde(default)]
     pub ocsp: bool,
-    /// Ubicaciones propias, antes del `location /`.
+    /// Custom locations, before `location /`.
     #[serde(default)]
     pub locations: Vec<Location>,
-    /// Listas de acceso vinculadas (basic auth y reglas de IP).
+    /// Linked access lists (basic auth and IP rules).
     #[serde(default)]
     pub access_lists: Vec<String>,
-    /// Usuarios de acceso sueltos, además de los de las listas.
+    /// Standalone access users, in addition to the ones from the lists.
     #[serde(default)]
     pub access_users: Vec<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Directivas extra dentro del `server{}` del host. Se valida antes de guardar.
+    /// Extra directives inside the host's `server{}`. Validated before saving.
     #[serde(default)]
     pub snippet: String,
-    /// Host comodín de nginx. Solo puede haber uno y se corresponde con `DEFAULT_HOST_ID`.
+    /// nginx wildcard host. There can only be one and it maps to `DEFAULT_HOST_ID`.
     #[serde(default, rename = "default")]
     pub is_default: bool,
 }
@@ -179,7 +179,7 @@ impl Default for Host {
 }
 
 impl Host {
-    /// El host que nginx usa cuando ningún `server_name` coincide.
+    /// The host nginx uses when no `server_name` matches.
     pub fn default_host() -> Host {
         Host {
             id: DEFAULT_HOST_ID.to_string(),
@@ -191,7 +191,7 @@ impl Host {
         }
     }
 
-    /// Destinos efectivos: la lista si existe, si no el `upstream` suelto.
+    /// Effective targets: the list if present, otherwise the single `upstream`.
     pub fn targets(&self) -> Vec<UpstreamTarget> {
         if self.upstreams.is_empty() {
             if self.upstream.trim().is_empty() {
@@ -207,23 +207,23 @@ impl Host {
         }
     }
 
-    /// Más de un destino: hay algo que repartir.
+    /// More than one target: there is something to balance.
     pub fn balanced(&self) -> bool {
         self.response == ResponseMode::Proxy && self.targets().len() > 1
     }
 
-    /// Nombre del bloque `upstream` en nginx.
+    /// Name of the `upstream` block in nginx.
     pub fn pool_name(&self) -> String {
         format!("guaita_{}", self.id)
     }
 
-    /// ¿Es el host comodín? La verdad está en la bandera y en el id fijo.
+    /// Is this the wildcard host? The truth is in the flag and in the fixed id.
     pub fn is_default_host(&self) -> bool {
         self.is_default || self.id == DEFAULT_HOST_ID
     }
 }
 
-/// Campos opcionales para `PATCH /api/hosts/{id}`: lo que no llega no se toca.
+/// Optional fields for `PATCH /api/hosts/{id}`: whatever does not arrive is left untouched.
 #[derive(Debug, Default, Deserialize)]
 pub struct HostPatch {
     #[serde(default)]
@@ -289,7 +289,7 @@ impl HostStore {
             .unwrap_or_default();
         let changed = Self::normalize(&mut hosts);
         if changed {
-            // El host default recién creado debe quedar en disco desde el primer arranque.
+            // The freshly created default host must be on disk from the first startup.
             let _ = Self::save(path, &hosts);
         }
         Self {
@@ -298,7 +298,7 @@ impl HostStore {
         }
     }
 
-    /// Garantiza exactamente un host default, siempre activo y con el id fijo.
+    /// Guarantees exactly one default host, always enabled and with the fixed id.
     fn normalize(hosts: &mut Vec<Host>) -> bool {
         let mut changed = false;
         let canonical = hosts
@@ -384,7 +384,7 @@ impl HostStore {
             .cloned()
     }
 
-    /// Crea si el id no existe, actualiza si existe. Devuelve el host guardado.
+    /// Creates if the id does not exist, updates if it does. Returns the saved host.
     pub fn upsert(&self, mut host: Host) -> Result<Host, String> {
         if host.id.trim().is_empty() {
             host.id = self.free_id(&host.hostname);
@@ -413,7 +413,7 @@ impl HostStore {
                 *existing = host.clone();
             } else {
                 if hosts.iter().any(|h| h.hostname == host.hostname) {
-                    return Err(format!("ya existe un host con {}", host.hostname));
+                    return Err(format!("a host with {} already exists", host.hostname));
                 }
                 hosts.push(host.clone());
             }
@@ -422,14 +422,14 @@ impl HostStore {
         Ok(host)
     }
 
-    /// Borra un host. El default nunca se borra.
+    /// Deletes a host. The default is never deleted.
     pub fn delete(&self, id: &str) -> Result<bool, String> {
         if id == DEFAULT_HOST_ID {
-            return Err("el host default no se puede borrar".into());
+            return Err("the default host cannot be deleted".into());
         }
         let mut hosts = self.hosts.lock().unwrap();
         if hosts.iter().any(|h| h.id == id && h.is_default_host()) {
-            return Err("el host default no se puede borrar".into());
+            return Err("the default host cannot be deleted".into());
         }
         let before = hosts.len();
         hosts.retain(|h| h.id != id);
@@ -484,17 +484,17 @@ impl HostStore {
     }
 }
 
-/// Validacion de entrada de la API. Devuelve el mensaje de error para el panel.
+/// API input validation. Returns the error message for the panel.
 pub fn validate(host: &Host) -> Result<(), String> {
     let hostname = host.hostname.trim();
     if hostname.is_empty() {
-        return Err("el hostname es obligatorio".into());
+        return Err("hostname is required".into());
     }
     if !hostname
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' || c == '*')
     {
-        return Err("el hostname solo admite letras, numeros, punto, guion y asterisco".into());
+        return Err("hostname only allows letters, numbers, dot, hyphen and asterisk".into());
     }
     if !host.id.is_empty()
         && (host.id.len() > 64
@@ -503,23 +503,23 @@ pub fn validate(host: &Host) -> Result<(), String> {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
     {
-        return Err("el id solo admite letras, numeros, guion y guion bajo".into());
+        return Err("the id only allows letters, numbers, hyphen and underscore".into());
     }
 
     match host.response {
         ResponseMode::Proxy => {
             let targets = host.targets();
             if targets.is_empty() {
-                return Err("un host con forward necesita al menos un destino".into());
+                return Err("a host with forward needs at least one target".into());
             }
             if targets.len() > MAX_UPSTREAMS {
-                return Err(format!("como mucho {MAX_UPSTREAMS} destinos por host"));
+                return Err(format!("at most {MAX_UPSTREAMS} targets per host"));
             }
             let mut seen: Vec<&str> = Vec::new();
             for target in &targets {
                 validate_target(host, target)?;
                 if seen.contains(&target.url.trim()) {
-                    return Err(format!("el destino {} está repetido", target.url.trim()));
+                    return Err(format!("target {} is duplicated", target.url.trim()));
                 }
                 seen.push(target.url.trim());
             }
@@ -527,24 +527,22 @@ pub fn validate(host: &Host) -> Result<(), String> {
         ResponseMode::Redirect => {
             let url = host.redirect_to.trim();
             if !(url.starts_with("http://") || url.starts_with("https://")) {
-                return Err("la redireccion debe empezar por http:// o https://".into());
+                return Err("the redirect must start with http:// or https://".into());
             }
             if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-                return Err(
-                    "la URL de redireccion no puede llevar espacios ni saltos de linea".into(),
-                );
+                return Err("the redirect URL cannot contain spaces or line breaks".into());
             }
             if !matches!(host.redirect_code, 301 | 302 | 303 | 307 | 308) {
-                return Err("el codigo de redireccion debe ser 301, 302, 303, 307 u 308".into());
+                return Err("the redirect code must be 301, 302, 303, 307 or 308".into());
             }
         }
         ResponseMode::Html => {
             if host.html.trim().is_empty() {
-                return Err("el HTML de respuesta no puede estar vacio".into());
+                return Err("the response HTML cannot be empty".into());
             }
             if host.html.len() > MAX_HTML_BYTES {
                 return Err(format!(
-                    "el HTML de respuesta no puede superar {} KiB",
+                    "the response HTML cannot exceed {} KiB",
                     MAX_HTML_BYTES / 1024
                 ));
             }
@@ -553,89 +551,89 @@ pub fn validate(host: &Host) -> Result<(), String> {
     }
 
     if host.force_https && !host.tls {
-        return Err("para forzar HTTPS el host tiene que escuchar también en TLS".into());
+        return Err("to force HTTPS the host must also listen on TLS".into());
     }
     if (host.hsts || host.ocsp) && !host.tls {
-        return Err("HSTS y OCSP solo tienen sentido con TLS activado".into());
+        return Err("HSTS and OCSP only make sense with TLS enabled".into());
     }
     validate_locations(host)?;
     for id in &host.access_lists {
         if !crate::access::safe_id(id) {
-            return Err(format!("id de lista de acceso inválido: {id}"));
+            return Err(format!("invalid access list id: {id}"));
         }
     }
     for id in &host.access_users {
         if !crate::access::safe_id(id) {
-            return Err(format!("id de usuario de acceso inválido: {id}"));
+            return Err(format!("invalid access user id: {id}"));
         }
     }
     Ok(())
 }
 
-/// Ubicaciones propias: rutas nginx seguras y con destino conocido, sin repetir prefijo.
+/// Custom locations: safe nginx paths with a known target, without repeating a prefix.
 fn validate_locations(host: &Host) -> Result<(), String> {
     if host.locations.len() > MAX_LOCATIONS {
-        return Err(format!("como mucho {MAX_LOCATIONS} ubicaciones por host"));
+        return Err(format!("at most {MAX_LOCATIONS} locations per host"));
     }
     let mut seen: Vec<&str> = Vec::new();
     for location in &host.locations {
         let path = location.path.trim();
         let exact = path.starts_with("= /");
         if !(path.starts_with('/') || exact) {
-            return Err("la ruta de una ubicación empieza por «/» o «= /»".into());
+            return Err("a location path must start with \"/\" or \"= /\"".into());
         }
         if path == "/" {
-            return Err("«/» ya es la ubicación principal del host".into());
+            return Err("\"/\" is already the host's main location".into());
         }
         if path
             .chars()
             .any(|c| c.is_whitespace() || "{};\"'".contains(c))
         {
-            return Err(format!("la ruta «{path}» lleva caracteres no permitidos"));
+            return Err(format!(
+                "path \"{path}\" has characters that are not allowed"
+            ));
         }
         let upstream = location.upstream.trim();
         if !(upstream.starts_with("http://")
             || upstream.starts_with("https://")
             || upstream.starts_with("unix:"))
         {
-            return Err(
-                "el destino de una ubicación debe empezar por http://, https:// o unix:".into(),
-            );
+            return Err("a location target must start with http://, https:// or unix:".into());
         }
         if upstream
             .chars()
             .any(|c| c.is_whitespace() || "{};\"'".contains(c))
         {
-            return Err("el destino de una ubicación lleva caracteres no permitidos".into());
+            return Err("a location target has characters that are not allowed".into());
         }
         if seen.contains(&path) {
-            return Err(format!("la ruta «{path}» está repetida"));
+            return Err(format!("path \"{path}\" is duplicated"));
         }
         seen.push(path);
     }
     Ok(())
 }
 
-/// Un destino suelto: esquema conocido, peso razonable y las reglas de https/gRPC.
+/// A single target: known scheme, reasonable weight and the https/gRPC rules.
 fn validate_target(host: &Host, target: &UpstreamTarget) -> Result<(), String> {
     let upstream = target.url.trim();
     if !(upstream.starts_with("http://")
         || upstream.starts_with("https://")
         || upstream.starts_with("unix:"))
     {
-        return Err("el upstream debe empezar por http://, https:// o unix:".into());
+        return Err("the upstream must start with http://, https:// or unix:".into());
     }
     if !(1..=100).contains(&target.weight) {
-        return Err("el peso de un destino va de 1 a 100".into());
+        return Err("a target weight goes from 1 to 100".into());
     }
     if upstream.starts_with("unix:") && host.balanced() {
-        return Err("un unix: no se puede combinar con otros destinos".into());
+        return Err("a unix: target cannot be combined with other targets".into());
     }
     if upstream.starts_with("https://") {
-        // El core habla TLS con las raíces del sistema y verifica el nombre del destino.
-        // gRPC sigue siendo h2c: con TLS no está soportado.
+        // The core speaks TLS with the system roots and verifies the target name.
+        // gRPC is still h2c: not supported over TLS.
         if host.grpc {
-            return Err("gRPC por https:// todavía no está soportado; usa http:// o unix:".into());
+            return Err("gRPC over https:// is not supported yet; use http:// or unix:".into());
         }
     }
     Ok(())
@@ -681,7 +679,7 @@ mod tests {
 
     #[test]
     fn https_vale_con_y_sin_inspeccion() {
-        // El core tiene cliente TLS con las raíces del sistema.
+        // The core has a TLS client with the system roots.
         assert!(validate(&host("https://app:8443", false, false)).is_ok());
         assert!(validate(&host("https://app:8443", true, false)).is_ok());
     }
@@ -743,7 +741,7 @@ mod tests {
         assert_eq!(hosts[0].response, ResponseMode::NotFound);
         assert!(store.delete(DEFAULT_HOST_ID).is_err());
 
-        // Un host normal convive con el default y este sigue siendo el primero.
+        // A normal host lives alongside the default one and the latter is still first.
         let mut normal = host("http://127.0.0.1:3000", true, false);
         normal.id = "app".into();
         normal.hostname = "app.local".into();
@@ -777,13 +775,13 @@ mod tests {
             path: "api".into(),
             upstream: "http://10.0.0.5:8080".into(),
         }];
-        assert!(validate(&web).is_err(), "sin barra inicial");
+        assert!(validate(&web).is_err(), "no leading slash");
 
         web.locations = vec![Location {
             path: "/api".into(),
             upstream: "10.0.0.5:8080".into(),
         }];
-        assert!(validate(&web).is_err(), "sin esquema");
+        assert!(validate(&web).is_err(), "no scheme");
 
         web.locations = vec![
             Location {
@@ -795,13 +793,13 @@ mod tests {
                 upstream: "http://10.0.0.6:8080".into(),
             },
         ];
-        assert!(validate(&web).is_err(), "ruta repetida");
+        assert!(validate(&web).is_err(), "duplicated path");
 
         web.locations = vec![Location {
             path: "/".into(),
             upstream: "http://10.0.0.5:8080".into(),
         }];
-        assert!(validate(&web).is_err(), "la raíz ya existe");
+        assert!(validate(&web).is_err(), "the root already exists");
 
         web.locations = vec![Location {
             path: "/api".into(),
@@ -814,7 +812,10 @@ mod tests {
     fn forzar_https_y_hsts_exigen_tls() {
         let mut web = host("http://127.0.0.1:3000", true, false);
         web.force_https = true;
-        assert!(validate(&web).is_err(), "sin TLS no hay a dónde saltar");
+        assert!(
+            validate(&web).is_err(),
+            "without TLS there is nowhere to jump to"
+        );
         web.tls = true;
         assert!(validate(&web).is_ok());
 

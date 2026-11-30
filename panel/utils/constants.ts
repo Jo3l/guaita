@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-/** Variantes de color de STag. Compartido para que un valor inventado falle en el
- *  typecheck en vez de renderizar sin estilo en silencio. */
+/** STag colour variants. Shared so that an invented value fails in the
+ *  typecheck instead of rendering unstyled silently. */
 export type STagVariant = "default" | "primary" | "success" | "warning" | "danger" | "info";
 
-/** Versión del producto. Se sube junto con panel/package.json y core/Cargo.toml. */
+/** Product version. It is bumped together with panel/package.json and core/Cargo.toml. */
 export const APP_VERSION = "0.1.0";

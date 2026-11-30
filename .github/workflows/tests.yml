@@ -12,8 +12,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Los tests aplican el render con `nginx -t` de verdad y usan `http2 on;` (>= 1.25.1),
-      # así que el nginx de Ubuntu no vale: se instala el del repo oficial.
+      # The tests apply the render with a real `nginx -t` and use `http2 on;` (>= 1.25.1),
+      # so Ubuntu's nginx will not do: the one from the official repo is installed.
       - name: nginx 1.29
         run: |
           sudo apt-get update
@@ -27,15 +27,21 @@ jobs:
           sudo apt-get install -y nginx
           nginx -v
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      # The toolchain comes from core/rust-toolchain.toml: if the stable of the day brings new lints,
+      # CI does not switch compilers by surprise. It is bumped by hand, and the image with it.
+      - name: Project toolchain
+        working-directory: core
+        run: |
+          rustup show
+          rustup component add clippy rustfmt
+          cargo --version
+          cargo clippy --version
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
 
-      - name: Formato
+      - name: Format
         run: cargo fmt --manifest-path core/Cargo.toml --check
 
       - name: Tests

@@ -46,9 +46,9 @@ defineEmits<{ click: [e: MouseEvent] }>();
 
 const classes = computed(() => [
   "s-btn",
-  // "default" es el relleno de acento; "secondary" es el neutro (tokens base,
-  // sin clase modificadora), que antes se conseguía —por error— pasando una
-  // variante inexistente.
+  // "default" is the accent fill; "secondary" is the neutral one (base tokens,
+  // without a modifier class), which used to be achieved —by mistake— by passing a
+  // nonexistent variant.
   props.variant === "secondary"
     ? ""
     : `s-btn--${props.variant === "default" ? "primary" : props.variant}`,

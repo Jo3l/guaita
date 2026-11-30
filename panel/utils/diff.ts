@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /**
- * Diff de líneas por subsecuencia común más larga. Sirve para comparar el snippet de dos
- * versiones del historial sin backend: son textos cortos (decenas de líneas).
+ * Line diff by longest common subsequence. It is used to compare the snippet of two
+ * history versions without a backend: they are short texts (tens of lines).
  */
 export type DiffLine = {
   kind: "same" | "add" | "del";
@@ -10,7 +10,7 @@ export type DiffLine = {
   right?: number;
 };
 
-/** Por encima de esto el LCS cuadrático no compensa: se enseña todo como cambiado. */
+/** Above this the quadratic LCS is not worth it: everything is shown as changed. */
 const MAX_CELLS = 250_000;
 
 export function diffLines(before: string, after: string): DiffLine[] {
@@ -59,7 +59,7 @@ export function diffLines(before: string, after: string): DiffLine[] {
   return out;
 }
 
-/** Resumen para el botón: cuántas líneas se añaden y se quitan. */
+/** Summary for the button: how many lines are added and removed. */
 export function diffSummary(lines: DiffLine[]) {
   let added = 0;
   let removed = 0;

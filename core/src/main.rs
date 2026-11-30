@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Arranque del core: lee el entorno y delega en [`guaita::server::run`].
+//! Core startup: reads the environment and delegates to [`guaita::server::run`].
 
 use std::path::PathBuf;
 
@@ -19,8 +19,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .compact()
         .init();
 
-    // Todo el estado cuelga de una raíz: mover `GUAITA_DATA_DIR` mueve hosts, certs, logs y
-    // temporales a la vez. Cada ruta suelta sigue teniendo su propia variable si hace falta.
+    // All state hangs off a single root: moving `GUAITA_DATA_DIR` moves hosts, certs, logs and
+    // temporary files at once. Each individual path still has its own variable if needed.
     let data = PathBuf::from(env_or("GUAITA_DATA_DIR", "/data"));
     let under = |name: &str| data.join(name);
 
@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         admin_port: env_or("GUAITA_ADMIN_PORT", "8090").parse().unwrap_or(8090),
         hosts_port: env_or("GUAITA_HOSTS_PORT", "8091").parse().unwrap_or(8091),
         panel_port: env_or("GUAITA_PANEL_PORT", "3000").parse().unwrap_or(3000),
-        // En producción el panel es estático (Nuxt genera): se sirve del disco, sin Node.
+        // In production the panel is static (Nuxt generates it): it is served from disk, without Node.
         panel_dir: std::env::var("GUAITA_PANEL_DIR")
             .ok()
             .filter(|value| !value.trim().is_empty())

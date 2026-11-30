@@ -34,11 +34,11 @@ const props = withDefaults(
   defineProps<{
     modelValue?: boolean;
     title?: string;
-    /** Ancho explícito (p.ej. "480px"). Tiene prioridad sobre `size`. */
+    /** Explicit width (e.g. "480px"). It takes priority over `size`. */
     width?: string;
     /**
-     * Tamaño predefinido: sm=400px, md=500px, lg=920px, xl=1400px.
-     * Si se pasa `width`, este prop se ignora.
+     * Predefined size: sm=400px, md=500px, lg=920px, xl=1400px.
+     * If `width` is passed, this prop is ignored.
      */
     size?: "sm" | "md" | "lg" | "xl";
   }>(),

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-/** Fetch JSON contra la API del panel con errores ya convertidos en `Error`. */
+/** Fetch JSON against the panel API with errors already turned into `Error`. */
 export async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await apiFetch(path, {
     headers: { accept: "application/json", "content-type": "application/json" },

@@ -485,9 +485,9 @@
 }
 
 /* ── THEME: Florida (PortWatch VI / Miami sunset) ──────────────────────────
-   Paleta oscura de portwatch-vi.xyz: azul noche, violeta→rosa→naranja.
-   El botón conserva su forma y bisel; el degradado va en el borde y en la
-   variante primaria (ver _florida.scss).
+   Dark palette from portwatch-vi.xyz: night blue, violet→pink→orange.
+   The button keeps its shape and bevel; the gradient goes on the border and on
+   the primary variant (see _florida.scss).
    ─────────────────────────────────────────────────────────────────────────── */
 [data-theme="florida"] {
   --s-bg: #0b0c12;
@@ -537,7 +537,7 @@
   --s-btn-shadow: #06070b;
   --s-btn-outline: var(--s-accent);
 
-  /* Degradados de marca del sitio (no son tokens S*, solo de este tema). */
+  /* Site brand gradients (not S* tokens, only for this theme). */
   --florida-grad: linear-gradient(90deg, #7a5cff 0%, #ff2e7e 55%, #ff8a3d 100%);
   --florida-grad-soft: linear-gradient(
     90deg,
@@ -547,9 +547,9 @@
   );
 }
 
-/* ── Logo: giro de tono por tema ──────────────────────────────────────────
-   El logo original es cian/azul (≈185°). Cada rotación lleva ese tono al
-   acento del tema; el filtro se aplica al logo del sidebar y del login.
+/* ── Logo: per-theme hue rotation ─────────────────────────────────────────
+   The original logo is cyan/blue (≈185°). Each rotation brings that hue to
+   the theme accent; the filter is applied to the sidebar and login logo.
    ───────────────────────────────────────────────────────────────────────── */
 :root,
 [data-theme="tron"] {

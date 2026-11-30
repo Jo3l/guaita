@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Servidor del core: API de administración (TCP loopback) y plano de datos (socket Unix).
+//! Core server: administration API (TCP loopback) and data plane (Unix socket).
 //!
-//! Orden en el arranque: cargar hosts -> renderizar y validar `/data/nginx/nginx.conf` ->
-//! escuchar. El plano de datos acepta HTTP/1.1 y HTTP/2 con conocimiento previo (h2c), porque
-//! nginx le habla con `proxy_pass` o con `grpc_pass` según el host.
+//! Startup order: load hosts -> render and validate `/data/nginx/nginx.conf` ->
+//! listen. The data plane accepts HTTP/1.1 and HTTP/2 with prior knowledge (h2c), because
+//! nginx talks to it with `proxy_pass` or `grpc_pass` depending on the host.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -39,7 +39,7 @@ use crate::proxy;
 
 type Resp = Response<BoxBody<Bytes, Infallible>>;
 
-/// Configuración de arranque; el binario la rellena desde el entorno y las pruebas desde código.
+/// Startup configuration; the binary fills it from the environment and tests from code.
 #[derive(Debug, Clone)]
 pub struct Config {
     pub api_addr: String,
@@ -47,9 +47,9 @@ pub struct Config {
     pub admin_port: u16,
     pub hosts_port: u16,
     pub panel_port: u16,
-    /// Panel estático ya generado (`nuxt generate`). Si viene, nginx lo sirve del disco.
+    /// Pre-built static panel (`nuxt generate`). When set, nginx serves it from disk.
     pub panel_dir: Option<PathBuf>,
-    /// Raíz del estado (`/data`): logs y temporales de nginx salen de aquí.
+    /// State root (`/data`): nginx logs and temp files come from here.
     pub data_dir: PathBuf,
     pub hosts_path: PathBuf,
     pub conf_path: PathBuf,
@@ -59,14 +59,14 @@ pub struct Config {
     pub bans_path: PathBuf,
     pub history_dir: PathBuf,
     pub certs_dir: PathBuf,
-    /// Directorio de cuenta y retos ACME.
+    /// ACME account and challenge directory.
     pub acme_dir: PathBuf,
-    /// URL del directorio ACME.
+    /// ACME directory URL.
     pub acme_directory: String,
-    /// Raíz de confianza extra para el cliente ACME (Pebble, CA propia).
+    /// Extra trust root for the ACME client (Pebble, custom CA).
     pub acme_ca: Option<PathBuf>,
     pub https_port: u16,
-    /// Base pública para los enlaces del correo; si es `None` se usa el `Host` de la petición.
+    /// Public base for email links; if `None`, the request `Host` is used.
     pub public_url: Option<String>,
     pub capture: usize,
     pub max_flows: usize,
@@ -87,13 +87,13 @@ impl Config {
 pub struct App {
     started: Instant,
     admin_port: u16,
-    /// Puertos públicos de los vhosts: se pueden cambiar en caliente desde Networking.
+    /// Public vhost ports: they can be changed at runtime from Networking.
     hosts_port: AtomicU16,
     https_port: AtomicU16,
-    /// Valores iniciales del entorno, usados cuando la preferencia guardada es 0.
+    /// Initial values from the environment, used when the saved preference is 0.
     default_hosts_port: u16,
     default_https_port: u16,
-    /// Para validar que un puerto público no choca con la administración.
+    /// To check that a public port does not collide with administration.
     api_port: u16,
     panel_port: u16,
     hosts: HostStore,
@@ -106,7 +106,7 @@ pub struct App {
     rules: Arc<crate::rules::RuleStore>,
     access: Arc<crate::access::AccessStore>,
     streams: Arc<crate::streams::StreamStore>,
-    /// Último intento de emisión ACME por host, para enseñarlo en el panel.
+    /// Last ACME issuance attempt per host, shown in the panel.
     acme_status: Mutex<HashMap<String, AcmeStatus>>,
     acme: Arc<crate::acme::Acme>,
     mail: Arc<Mailer>,
@@ -116,12 +116,12 @@ pub struct App {
 }
 
 impl App {
-    /// Construye el estado sin tocar nginx: quien arranca llama después a [`App::apply`].
+    /// Builds the state without touching nginx: the caller runs [`App::apply`] afterwards.
     pub fn create(config: &Config) -> Arc<App> {
         let hosts = HostStore::load(&config.hosts_path);
         let auth = Auth::load(&config.auth_path);
-        // Los puertos públicos viven en /data/network.json; el entorno solo pone el valor
-        // inicial cuando la preferencia está a 0 (instalación nueva o reseteo explícito).
+        // Public ports live in /data/network.json; the environment only provides the
+        // initial value when the preference is 0 (fresh install or explicit reset).
         let network = crate::net::NetworkStore::load(&config.network_path);
         let prefs = network.get();
         let hosts_port = if prefs.hosts_port == 0 {
@@ -149,7 +149,7 @@ impl App {
         ));
         let rules = {
             let store = crate::rules::RuleStore::load(&config.rules_path, &config.bans_path);
-            // Los hosts que ya existían adoptan las reglas de serie como vínculos explícitos.
+            // Hosts that already existed adopt the built-in rules as explicit bindings.
             store.sync_hosts(&hosts.list());
             Arc::new(store)
         };
@@ -223,7 +223,7 @@ impl App {
         &self.rules
     }
 
-    /// Puertos públicos actuales (HTTP, HTTPS).
+    /// Current public ports (HTTP, HTTPS).
     pub fn public_ports(&self) -> (u16, u16) {
         (
             self.hosts_port.load(Ordering::Relaxed),
@@ -231,22 +231,22 @@ impl App {
         )
     }
 
-    /// Cambia los puertos públicos en memoria; el llamador reaplica y persiste.
+    /// Changes the public ports in memory; the caller re-applies and persists.
     pub fn set_public_ports(&self, hosts_port: u16, https_port: u16) {
         self.hosts_port.store(hosts_port, Ordering::Relaxed);
         self.https_port.store(https_port, Ordering::Relaxed);
         self.nginx.set_public_ports(hosts_port, https_port);
     }
 
-    /// Reaplica la configuración con el estado actual de hosts. El binario de nginx es síncrono:
-    /// se ejecuta fuera del runtime.
+    /// Re-applies the configuration with the current host state. The nginx binary is synchronous:
+    /// it runs outside the runtime.
     pub async fn apply(&self) -> Value {
         let hosts = self.hosts.list();
         let nginx = self.nginx.clone();
         let access = Arc::clone(&self.access);
         let streams = self.streams.enabled();
         let result = tokio::task::spawn_blocking(move || {
-            // Los `htpasswd` tienen que existir antes del `nginx -t`.
+            // The `htpasswd` files must exist before `nginx -t`.
             access.sync(&hosts, &nginx.access_dir())?;
             nginx.apply_with(&hosts, Some(&access), &streams)
         })
@@ -259,7 +259,7 @@ impl App {
     }
 }
 
-/// Último intento de emisión o renovación ACME de un host.
+/// Last ACME issuance or renewal attempt for a host.
 #[derive(Debug, Clone, Serialize)]
 pub struct AcmeStatus {
     pub ok: bool,
@@ -275,12 +275,12 @@ fn epoch_ms() -> u64 {
 }
 
 impl App {
-    /// Lo que el panel enseña del último intento ACME (si lo hubo).
+    /// What the panel shows about the last ACME attempt (if any).
     pub fn acme_status(&self, host_id: &str) -> Option<AcmeStatus> {
         self.acme_status.lock().unwrap().get(host_id).cloned()
     }
 
-    /// Puertos que nginx ya ocupa: ningún proxy de capa 4 puede repetirlos.
+    /// Ports nginx already uses: no layer 4 proxy may repeat them.
     fn reserved_ports(&self) -> Vec<u16> {
         let (hosts_port, https_port) = self.public_ports();
         vec![
@@ -292,7 +292,7 @@ impl App {
         ]
     }
 
-    /// Quita un usuario o una lista borrada de los hosts que la usaban.
+    /// Removes a deleted user or list from the hosts that used it.
     fn forget_access(&self, id: &str, is_list: bool) {
         for host in self.hosts.list() {
             let mut host = host;
@@ -325,7 +325,7 @@ impl App {
     }
 }
 
-/// Campo JSON que puede ser lista de cadenas o venir ausente.
+/// JSON field that may be a list of strings or absent.
 fn string_list(value: &Value) -> Vec<String> {
     value
         .as_array()
@@ -346,10 +346,10 @@ fn json_response(status: StatusCode, value: Value) -> Resp {
         .header("content-type", "application/json")
         .header("cache-control", "no-store")
         .body(Full::new(Bytes::from(body)).boxed())
-        .expect("respuesta JSON")
+        .expect("JSON response")
 }
 
-/// SSE con los flujos en vivo y un ping cada 15 s para que nginx y el navegador no corten.
+/// SSE with live flows and a ping every 15 s so nginx and the browser do not cut it.
 fn sse_response(mut rx: broadcast::Receiver<FlowEvent>) -> Resp {
     let (tx, out) = mpsc::channel::<Result<Frame<Bytes>, Infallible>>(32);
     tokio::spawn(async move {
@@ -366,7 +366,7 @@ fn sse_response(mut rx: broadcast::Receiver<FlowEvent>) -> Resp {
                             break;
                         }
                     }
-                    // El panel se quedó atrás: se reengancha sin cortar la conexión.
+                    // The panel fell behind: it catches up without dropping the connection.
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
@@ -388,7 +388,7 @@ fn sse_response(mut rx: broadcast::Receiver<FlowEvent>) -> Resp {
         .unwrap_or_else(|_| {
             json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "no se pudo abrir el stream" }),
+                json!({ "error": "could not open the stream" }),
             )
         })
 }
@@ -407,7 +407,7 @@ async fn body_json(req: Request<Incoming>) -> Result<Value, String> {
         .await
         .map_err(|e| e.to_string())?
         .to_bytes();
-    serde_json::from_slice(&bytes).map_err(|e| format!("JSON invalido: {e}"))
+    serde_json::from_slice(&bytes).map_err(|e| format!("invalid JSON: {e}"))
 }
 
 fn cookie_value<'a>(headers: &'a hyper::HeaderMap, name: &str) -> Option<&'a str> {
@@ -443,14 +443,14 @@ fn with_cookie(mut resp: Resp, cookie: String) -> Resp {
     resp
 }
 
-/// Pide el certificado ACME en segundo plano cuando el host lo tiene marcado y todavía no hay
-/// uno de CA. El guardado no espera a Let's Encrypt: si el reto falla, queda el log y el
-/// autofirmado, y la siguiente pasada de renovación lo reintenta.
+/// Requests the ACME certificate in the background when the host has it flagged and there is
+/// no CA-issued one yet. Saving does not wait for Let's Encrypt: if the challenge fails, the log
+/// and the self-signed cert remain, and the next renewal pass retries it.
 fn schedule_acme(app: &Arc<App>, host: &crate::hosts::Host) {
     if !host.acme || !host.enabled || host.is_default {
         return;
     }
-    // Un certificado de CA ya emitido no se tira: solo se renueva por caducidad.
+    // An already issued CA certificate is not thrown away: it is only renewed on expiry.
     if app
         .certs
         .info(&host.id)
@@ -463,22 +463,22 @@ fn schedule_acme(app: &Arc<App>, host: &crate::hosts::Host) {
     tokio::spawn(async move {
         match app.acme.issue(&host, None).await {
             Ok(detalle) => {
-                tracing::info!(host = %host.id, %detalle, "certificado ACME emitido");
+                tracing::info!(host = %host.id, %detalle, "ACME certificate issued");
                 app.note_acme(&host.id, Ok(&detalle));
                 let payload = app.apply().await;
                 if let Some(err) = payload.get("error").and_then(|value| value.as_str()) {
-                    tracing::warn!(host = %host.id, %err, "no se pudo aplicar tras ACME");
+                    tracing::warn!(host = %host.id, %err, "could not apply after ACME");
                 }
             }
             Err(err) => {
-                tracing::warn!(host = %host.id, error = %err, "ACME falló");
+                tracing::warn!(host = %host.id, error = %err, "ACME failed");
                 app.note_acme(&host.id, Err(&err));
             }
         }
     });
 }
 
-/// Si el host pide TLS y no tiene certificado, genera uno autofirmado.
+/// If the host wants TLS and has no certificate, generates a self-signed one.
 fn ensure_certificate(app: &App, host: &crate::hosts::Host) -> Result<(), String> {
     if !host.tls {
         return Ok(());
@@ -492,7 +492,7 @@ fn auth_error(err: AuthError) -> Resp {
             let mut resp = json_response(
                 StatusCode::TOO_MANY_REQUESTS,
                 json!({
-                    "error": format!("demasiados intentos; prueba de nuevo en {secs} s"),
+                    "error": format!("too many attempts; try again in {secs} s"),
                     "retry_after": secs,
                 }),
             );
@@ -513,7 +513,7 @@ fn auth_error(err: AuthError) -> Resp {
     }
 }
 
-/// `nginx` o una ruta absoluta sin espacios: el preflight ejecuta el binario.
+/// `nginx` or an absolute path without spaces: the preflight executes the binary.
 fn safe_binary(binary: &str) -> bool {
     binary == "nginx"
         || (binary.starts_with('/')
@@ -521,7 +521,7 @@ fn safe_binary(binary: &str) -> bool {
             && !binary.chars().any(|c| c.is_whitespace() || c.is_control()))
 }
 
-/// Rutas que no exigen sesión: salud y el propio flujo de acceso.
+/// Paths that do not require a session: health and the auth flow itself.
 fn is_public(path: &str) -> bool {
     matches!(
         path,
@@ -550,7 +550,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
     {
         return Ok(json_response(
             StatusCode::UNAUTHORIZED,
-            json!({ "error": "no autenticado", "login": true }),
+            json!({ "error": "not authenticated", "login": true }),
         ));
     }
 
@@ -638,24 +638,24 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                                 .await
                                 .unwrap_or_else(|err| Err(err.to_string()))
                             } else {
-                                Err("SMTP sin configurar".to_string())
+                                Err("SMTP not configured".to_string())
                             };
                             match sent {
                                 Ok(()) => {
-                                    info!("enlace de recuperación enviado por correo");
+                                    info!("recovery link sent by email");
                                 }
                                 Err(err) => {
                                     warn!(
                                         error = %err,
                                         link = %link,
-                                        "sin correo: usa este enlace de recuperación"
+                                        "no email: use this recovery link"
                                     );
                                 }
                             }
                         }
                         Ok(None) => {
-                            // No se revela si el correo tiene cuenta.
-                            info!("petición de recuperación para un correo sin cuenta");
+                            // Whether the email has an account is not revealed.
+                            info!("recovery request for an email with no account");
                         }
                         Err(err) => return Ok(auth_error(err)),
                     }
@@ -663,7 +663,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                         StatusCode::OK,
                         json!({
                             "ok": true,
-                            "message": "si el correo tiene cuenta, te llegará un enlace",
+                            "message": "if the email has an account, a link will arrive",
                         }),
                     )
                 }
@@ -730,12 +730,12 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                         })
                         .unwrap_or(fallback)
                 };
-                // 0 = volver al valor inicial del entorno; el resto, puerto real.
+                // 0 = fall back to the environment default; anything else is a real port.
                 let port = |key: &str, fallback: u16| -> Result<u16, String> {
                     let label = if key == "hosts_port" {
-                        "el puerto HTTP"
+                        "the HTTP port"
                     } else {
-                        "el puerto HTTPS"
+                        "the HTTPS port"
                     };
                     match value.get(key) {
                         None | Some(Value::Null) => Ok(fallback),
@@ -745,7 +745,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                             .map(|n| n as u16)
                             .ok_or_else(|| {
                                 format!(
-                                    "{label} debe ser 0 (usar el entorno) o un puerto entre 1 y 65535"
+                                    "{label} must be 0 (use the environment) or a port between 1 and 65535"
                                 )
                             }),
                     }
@@ -783,7 +783,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 if !invalid.is_empty() {
                     return Ok(json_response(
                         StatusCode::BAD_REQUEST,
-                        json!({ "error": format!("IP invalida: {}", invalid.join(", ")) }),
+                        json!({ "error": format!("invalid IP: {}", invalid.join(", ")) }),
                     ));
                 }
 
@@ -799,22 +799,22 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 };
                 let previous = app.public_ports();
                 let changed = (effective_http, effective_https) != previous;
-                // Si la petición no toca los puertos, guardar otras preferencias no debe
-                // fallar por un valor inicial de entorno a 0 (pruebas, instalaciones raras).
+                // If the request does not touch the ports, saving other preferences must not
+                // fail because of an environment default of 0 (tests, odd installs).
                 let touches_ports =
                     value.get("hosts_port").is_some() || value.get("https_port").is_some();
                 let port_error = if !touches_ports && !changed {
                     None
                 } else if effective_http == 0 || effective_https == 0 {
-                    Some("los puertos públicos deben estar entre 1 y 65535".to_string())
+                    Some("public ports must be between 1 and 65535".to_string())
                 } else if effective_http == effective_https {
-                    Some("HTTP y HTTPS no pueden escuchar en el mismo puerto".to_string())
+                    Some("HTTP and HTTPS cannot listen on the same port".to_string())
                 } else if [app.admin_port, app.api_port, app.panel_port]
                     .iter()
                     .any(|port| *port != 0 && (*port == effective_http || *port == effective_https))
                 {
                     Some(
-                        "ese puerto ya lo usa la administración (panel o API); elige otro"
+                        "that port is already used by administration (panel or API); pick another"
                             .to_string(),
                     )
                 } else {
@@ -827,8 +827,8 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     ));
                 }
 
-                // Aplicar antes de persistir: si nginx no acepta los puertos, se vuelve a los
-                // anteriores y la preferencia no queda guardada.
+                // Apply before persisting: if nginx rejects the ports, it goes back to the
+                // previous ones and the preference is not saved.
                 if changed {
                     app.set_public_ports(effective_http, effective_https);
                     let applied = app.apply().await;
@@ -845,10 +845,10 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                             .filter(|value| !value.is_null())
                             .cloned()
                             .or_else(|| applied.get("error").cloned())
-                            .unwrap_or_else(|| json!("nginx no aceptó los puertos nuevos"));
+                            .unwrap_or_else(|| json!("nginx did not accept the new ports"));
                         return Ok(json_response(
                             StatusCode::CONFLICT,
-                            json!({ "error": format!("no se pudieron aplicar los puertos: {detail}") }),
+                            json!({ "error": format!("could not apply the ports: {detail}") }),
                         ));
                     }
                 }
@@ -878,7 +878,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             }
             Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
         },
-        // ---- proxies de capa 4 (TCP/UDP) ----------------------------------------------------
+        // ---- layer 4 proxies (TCP/UDP) ------------------------------------------------------
         (&Method::GET, "/api/streams") => {
             let streams = app.streams.list();
             json_response(
@@ -901,7 +901,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 }
                 Err(err) => json_response(
                     StatusCode::BAD_REQUEST,
-                    json!({ "error": format!("proxy invalido: {err}") }),
+                    json!({ "error": format!("invalid proxy: {err}") }),
                 ),
             },
             Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
@@ -911,7 +911,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             let Some(current) = app.streams.get(&id) else {
                 return Ok(json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "proxy no encontrado" }),
+                    json!({ "error": "proxy not found" }),
                 ));
             };
             match body_json(req).await {
@@ -939,7 +939,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                         }
                         Err(err) => json_response(
                             StatusCode::BAD_REQUEST,
-                            json!({ "error": format!("cambios invalidos: {err}") }),
+                            json!({ "error": format!("invalid changes: {err}") }),
                         ),
                     }
                 }
@@ -950,14 +950,13 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             let id = p.trim_start_matches("/api/streams/");
             match app.streams.delete(id) {
                 Ok(true) => json_response(StatusCode::OK, app.apply().await),
-                Ok(false) => json_response(
-                    StatusCode::NOT_FOUND,
-                    json!({ "error": "proxy no encontrado" }),
-                ),
+                Ok(false) => {
+                    json_response(StatusCode::NOT_FOUND, json!({ "error": "proxy not found" }))
+                }
                 Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
             }
         }
-        // ---- listas de acceso (basic auth e IPs) -------------------------------------------
+        // ---- access lists (basic auth and IPs) ---------------------------------------------
         (&Method::GET, "/api/access") => json_response(
             StatusCode::OK,
             json!({ "users": app.access.users(), "lists": app.access.lists() }),
@@ -987,7 +986,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             let Some(current) = app.access.users().into_iter().find(|user| user.id == id) else {
                 return Ok(json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "usuario no encontrado" }),
+                    json!({ "error": "user not found" }),
                 ));
             };
             match body_json(req).await {
@@ -1021,10 +1020,9 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     app.forget_access(id, false);
                     json_response(StatusCode::OK, app.apply().await)
                 }
-                Ok(false) => json_response(
-                    StatusCode::NOT_FOUND,
-                    json!({ "error": "usuario no encontrado" }),
-                ),
+                Ok(false) => {
+                    json_response(StatusCode::NOT_FOUND, json!({ "error": "user not found" }))
+                }
                 Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
             }
         }
@@ -1053,7 +1051,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             let Some(current) = app.access.lists().into_iter().find(|list| list.id == id) else {
                 return Ok(json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "lista no encontrada" }),
+                    json!({ "error": "list not found" }),
                 ));
             };
             match body_json(req).await {
@@ -1099,16 +1097,15 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     app.forget_access(id, true);
                     json_response(StatusCode::OK, app.apply().await)
                 }
-                Ok(false) => json_response(
-                    StatusCode::NOT_FOUND,
-                    json!({ "error": "lista no encontrada" }),
-                ),
+                Ok(false) => {
+                    json_response(StatusCode::NOT_FOUND, json!({ "error": "list not found" }))
+                }
                 Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
             }
         }
         (&Method::GET, "/api/nginx/status") => {
             let mut status = serde_json::to_value(app.nginx.status()).unwrap_or_default();
-            // Puertos del borde: el panel los usa para enlazar cada host a su URL pública.
+            // Edge ports: the panel uses them to link each host to its public URL.
             if let Some(fields) = status.as_object_mut() {
                 let (hosts_port, https_port) = app.public_ports();
                 fields.insert("hosts_port".into(), json!(hosts_port));
@@ -1129,10 +1126,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             let id = &p["/api/hosts/".len()..];
             match app.hosts.get(id) {
                 Some(host) => json_response(StatusCode::OK, json!({ "host": host })),
-                None => json_response(
-                    StatusCode::NOT_FOUND,
-                    json!({ "error": "host no encontrado" }),
-                ),
+                None => json_response(StatusCode::NOT_FOUND, json!({ "error": "host not found" })),
             }
         }
         (&Method::GET, p) if p.starts_with("/api/hosts/") && p.ends_with("/actions") => {
@@ -1144,10 +1138,10 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             let Some(host) = app.hosts.get(&id) else {
                 return Ok(json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "host no encontrado" }),
+                    json!({ "error": "host not found" }),
                 ));
             };
-            // Un host sin vínculos (instalación antigua) los adopta al abrir la pestaña.
+            // A host with no bindings (older install) adopts them when the tab is opened.
             app.rules.ensure_host(&id);
             json_response(
                 StatusCode::OK,
@@ -1164,7 +1158,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             let Some((id, tail)) = rest.split_once('/') else {
                 return Ok(json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "host no encontrado" }),
+                    json!({ "error": "host not found" }),
                 ));
             };
             let rule_id = tail
@@ -1174,7 +1168,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             if app.hosts.get(id).is_none() {
                 return Ok(json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "host no encontrado" }),
+                    json!({ "error": "host not found" }),
                 ));
             }
             match body_json(req).await {
@@ -1192,7 +1186,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     }
                     Err(err) => json_response(
                         StatusCode::BAD_REQUEST,
-                        json!({ "error": format!("vínculo invalido: {err}") }),
+                        json!({ "error": format!("invalid binding: {err}") }),
                     ),
                 },
                 Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
@@ -1203,7 +1197,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             let Some((id, tail)) = rest.split_once('/') else {
                 return Ok(json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "host no encontrado" }),
+                    json!({ "error": "host not found" }),
                 ));
             };
             let rule_id = tail.trim_start_matches("actions/").trim_end_matches('/');
@@ -1212,7 +1206,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             } else {
                 json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "esa regla no estaba activa en el host" }),
+                    json!({ "error": "that rule was not active on the host" }),
                 )
             }
         }
@@ -1256,7 +1250,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 }
                 Err(err) => json_response(
                     StatusCode::BAD_REQUEST,
-                    json!({ "error": format!("host invalido: {err}") }),
+                    json!({ "error": format!("invalid host: {err}") }),
                 ),
             },
             Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
@@ -1266,7 +1260,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             let Some(current) = app.hosts.get(&id) else {
                 return Ok(json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "host no encontrado" }),
+                    json!({ "error": "host not found" }),
                 ));
             };
             match body_json(req).await {
@@ -1274,7 +1268,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     let Ok(patch) = serde_json::from_value::<crate::hosts::HostPatch>(value) else {
                         return Ok(json_response(
                             StatusCode::BAD_REQUEST,
-                            json!({ "error": "host invalido" }),
+                            json!({ "error": "invalid host" }),
                         ));
                     };
                     let mut host = current.clone();
@@ -1319,7 +1313,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     }
                     if let Some(acme) = patch.acme {
                         host.acme = acme;
-                        // Un certificado sin listener TLS no sirve de nada.
+                        // A certificate without a TLS listener is useless.
                         if acme {
                             host.tls = true;
                         }
@@ -1399,16 +1393,15 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     app.rules.forget_host(id);
                     json_response(StatusCode::OK, app.apply().await)
                 }
-                Ok(false) => json_response(
-                    StatusCode::NOT_FOUND,
-                    json!({ "error": "host no encontrado" }),
-                ),
+                Ok(false) => {
+                    json_response(StatusCode::NOT_FOUND, json!({ "error": "host not found" }))
+                }
                 Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
             }
         }
         (&Method::GET, "/api/rules") => {
             let mut payload = app.rules.overview();
-            // Cuántas de las IPs baneadas ya están en el mapa `geo` de nginx.
+            // How many of the banned IPs are already in nginx's `geo` map.
             payload["stats"]["nginx_bans"] = json!(app.nginx.status().banned_ips);
             json_response(StatusCode::OK, payload)
         }
@@ -1420,7 +1413,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 },
                 Err(err) => json_response(
                     StatusCode::BAD_REQUEST,
-                    json!({ "error": format!("regla invalida: {err}") }),
+                    json!({ "error": format!("invalid rule: {err}") }),
                 ),
             },
             Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
@@ -1446,7 +1439,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     },
                     Err(err) => json_response(
                         StatusCode::BAD_REQUEST,
-                        json!({ "error": format!("cambios invalidos: {err}") }),
+                        json!({ "error": format!("invalid changes: {err}") }),
                     ),
                 },
                 Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
@@ -1456,10 +1449,9 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             let id = p.trim_start_matches("/api/rules/");
             match app.rules.delete(id) {
                 Ok(true) => json_response(StatusCode::OK, json!({ "ok": true })),
-                Ok(false) => json_response(
-                    StatusCode::NOT_FOUND,
-                    json!({ "error": "regla no encontrada" }),
-                ),
+                Ok(false) => {
+                    json_response(StatusCode::NOT_FOUND, json!({ "error": "rule not found" }))
+                }
                 Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
             }
         }
@@ -1473,7 +1465,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 let ttl_s = value["ttl_s"].as_u64().unwrap_or(3600);
                 let reason = value["reason"]
                     .as_str()
-                    .unwrap_or("bloqueo manual desde el panel");
+                    .unwrap_or("manual ban from the panel");
                 match app.rules.ban_manual(ip, ttl_s, reason) {
                     Ok(ban) => json_response(StatusCode::CREATED, json!({ "ban": ban })),
                     Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
@@ -1488,7 +1480,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             } else {
                 json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "esa IP no está baneada" }),
+                    json!({ "error": "that IP is not banned" }),
                 )
             }
         }
@@ -1499,7 +1491,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 .unwrap_or(100)
                 .min(500);
             let host_id = query_param(&query, "host_id");
-            // `after` pagina hacia atrás: devuelve solo flujos con id menor.
+            // `after` pages backwards: returns only flows with a lower id.
             let after = query_param(&query, "after").and_then(|v| v.parse::<u64>().ok());
             let (flows, total) = app.flows.list(limit, host_id.as_deref(), after);
             json_response(
@@ -1514,7 +1506,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             if app.hosts.get(id).is_none() {
                 return Ok(json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "host no encontrado" }),
+                    json!({ "error": "host not found" }),
                 ));
             }
             let info = app.certs.info(id);
@@ -1538,7 +1530,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             let Some(host) = app.hosts.get(&id) else {
                 return Ok(json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "host no encontrado" }),
+                    json!({ "error": "host not found" }),
                 ));
             };
             let contact = session_token.and_then(|token| app.auth.session_email(token));
@@ -1567,7 +1559,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             if app.hosts.get(&id).is_none() {
                 return Ok(json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "host no encontrado" }),
+                    json!({ "error": "host not found" }),
                 ));
             }
             match body_json(req).await {
@@ -1604,7 +1596,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 Some(entry) => json_response(StatusCode::OK, json!(entry)),
                 None => json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "version no encontrada" }),
+                    json!({ "error": "version not found" }),
                 ),
             }
         }
@@ -1613,19 +1605,19 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             let Some((id, version)) = rest.split_once("/rollback/") else {
                 return Ok(json_response(
                     StatusCode::BAD_REQUEST,
-                    json!({ "error": "ruta invalida" }),
+                    json!({ "error": "invalid path" }),
                 ));
             };
             let Some(version) = version.parse::<u64>().ok() else {
                 return Ok(json_response(
                     StatusCode::BAD_REQUEST,
-                    json!({ "error": "version invalida" }),
+                    json!({ "error": "invalid version" }),
                 ));
             };
             let Some(entry) = app.history.get(id, version) else {
                 return Ok(json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "version no encontrada" }),
+                    json!({ "error": "version not found" }),
                 ));
             };
             let mut host = entry.host.clone();
@@ -1661,7 +1653,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             if !safe_binary(&binary) {
                 return Ok(json_response(
                     StatusCode::BAD_REQUEST,
-                    json!({ "error": "binario no permitido" }),
+                    json!({ "error": "binary not allowed" }),
                 ));
             }
             let hosts = app.hosts.list();
@@ -1679,10 +1671,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     StatusCode::OK,
                     serde_json::to_value(flow).unwrap_or_default(),
                 ),
-                None => json_response(
-                    StatusCode::NOT_FOUND,
-                    json!({ "error": "flujo no encontrado" }),
-                ),
+                None => json_response(StatusCode::NOT_FOUND, json!({ "error": "flow not found" })),
             }
         }
         _ => json_response(
@@ -1694,7 +1683,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
     Ok(resp)
 }
 
-/// Decodifica `%XX` en un segmento de ruta. Una IPv6 viaja como `%3A` en la URL.
+/// Decodes `%XX` in a path segment. An IPv6 address travels as `%3A` in the URL.
 fn decode_component(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -1714,8 +1703,8 @@ fn decode_component(value: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-/// IP del cliente. nginx añade `$remote_addr` al final de `X-Forwarded-For`, así que la última
-/// entrada es la única que no puede haber falsificado el cliente; la primera es entrada hostil.
+/// Client IP. nginx appends `$remote_addr` at the end of `X-Forwarded-For`, so the last
+/// entry is the only one the client cannot have forged; the first one is hostile input.
 fn client_ip_from(headers: &hyper::HeaderMap) -> String {
     headers
         .get("x-forwarded-for")
@@ -1749,14 +1738,14 @@ async fn data_plane(
     if host_id.is_empty() {
         return Ok(proxy::json_error(
             StatusCode::BAD_REQUEST,
-            "falta la cabecera X-Host-Id",
+            "missing X-Host-Id header",
         ));
     }
 
     let Some(host) = app.hosts.get(&host_id).filter(|h| h.enabled) else {
         return Ok(proxy::json_error(
             StatusCode::BAD_GATEWAY,
-            &format!("host desconocido o deshabilitado: {host_id}"),
+            &format!("unknown or disabled host: {host_id}"),
         ));
     };
 
@@ -1784,9 +1773,9 @@ async fn data_plane(
         user_agent: &user_agent,
     };
 
-    // Un ban corta antes de evaluar reglas: esa IP ya no tiene nada que hacer aquí.
+    // A ban cuts in before rules are evaluated: that IP has nothing to do here anymore.
     if let Some(ban) = app.rules.is_banned(&ip) {
-        let body = format!("IP bloqueada hasta {} ({})", ban.until_ms, ban.rule_name);
+        let body = format!("IP blocked until {} ({})", ban.until_ms, ban.rule_name);
         record_rule_flow(&app, &host, &method, &path_query, &ip, "ban", 403);
         return Ok(plain_response(StatusCode::FORBIDDEN, &body));
     }
@@ -1813,12 +1802,12 @@ async fn data_plane(
                 StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN),
                 &body,
             ),
-            crate::rules::Decision::Pass => unreachable!("solo se entra si no es Pass"),
+            crate::rules::Decision::Pass => unreachable!("only entered when it is not Pass"),
         });
     }
 
-    // Reglas dom: se aplican al cuerpo de la respuesta del upstream, nunca en gRPC ni en HEAD
-    // (ahí el cuerpo no existe y el content-length es la respuesta).
+    // DOM rules: they apply to the upstream response body, never on gRPC or HEAD
+    // (there the body does not exist and content-length is the response).
     let rewrites = if host.grpc || method == "HEAD" {
         Vec::new()
     } else {
@@ -1844,7 +1833,7 @@ async fn data_plane(
     )
     .await;
 
-    // Contadores tipo fail2ban: se alimentan del status real de la respuesta.
+    // fail2ban-style counters: they are fed by the real response status.
     if let Some(ban) = app
         .rules
         .observe_response(&info, response.status().as_u16())
@@ -1853,13 +1842,13 @@ async fn data_plane(
             ip = %ban.ip,
             regla = %ban.rule_name,
             hasta_ms = ban.until_ms,
-            "IP baneada por las reglas"
+            "IP banned by the rules"
         );
     }
     Ok(response)
 }
 
-/// Deja constancia en el visor de flujos de una petición que no llegó al upstream.
+/// Logs a request that never reached the upstream in the flow viewer.
 fn record_rule_flow(
     app: &App,
     host: &crate::hosts::Host,
@@ -1892,8 +1881,8 @@ fn plain_response(status: StatusCode, body: &str) -> Response<proxy::ProxyBody> 
         .unwrap_or_else(|_| Response::new(empty_body()))
 }
 
-/// Atiende una conexión del plano de datos. Acepta HTTP/1.1 y h2c (conocimiento previo): nginx
-/// usa lo primero para `proxy_pass` y lo segundo para `grpc_pass`.
+/// Serves a data plane connection. Accepts HTTP/1.1 and h2c (prior knowledge): nginx
+/// uses the former for `proxy_pass` and the latter for `grpc_pass`.
 pub async fn serve_data_connection<S>(stream: S, app: Arc<App>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -1903,17 +1892,17 @@ where
         .serve_connection_with_upgrades(TokioIo::new(stream), service)
         .await
     {
-        tracing::debug!(error = %err, "conexion de datos cerrada");
+        tracing::debug!(error = %err, "data connection closed");
     }
 }
 
-/// Atiende la API de administración (TCP loopback en producción, efímero en las pruebas).
+/// Serves the administration API (TCP loopback in production, ephemeral in tests).
 pub async fn serve_api(listener: TcpListener, app: Arc<App>) {
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(v) => v,
             Err(err) => {
-                warn!(error = %err, "accept en la API");
+                warn!(error = %err, "accept on the API");
                 continue;
             }
         };
@@ -1924,7 +1913,7 @@ pub async fn serve_api(listener: TcpListener, app: Arc<App>) {
                 .serve_connection(TokioIo::new(stream), service)
                 .await
             {
-                tracing::debug!(error = %err, peer = %peer, "conexion de API cerrada");
+                tracing::debug!(error = %err, peer = %peer, "API connection closed");
             }
         });
     }
@@ -1935,7 +1924,7 @@ async fn serve_data_plane(listener: UnixListener, app: Arc<App>) {
         let (stream, _) = match listener.accept().await {
             Ok(v) => v,
             Err(err) => {
-                warn!(error = %err, "accept en el plano de datos");
+                warn!(error = %err, "accept on the data plane");
                 continue;
             }
         };
@@ -1944,49 +1933,49 @@ async fn serve_data_plane(listener: UnixListener, app: Arc<App>) {
     }
 }
 
-/// Arranca API y plano de datos, escribe la configuración de nginx y espera una señal.
+/// Starts the API and the data plane, writes the nginx configuration and waits for a signal.
 pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let app = App::create(&config);
     info!(
         path = %config.hosts_path.display(),
         hosts = app.hosts.list().len(),
-        "hosts cargados"
+        "hosts loaded"
     );
 
-    // La configuración se escribe antes de escuchar: el entrypoint arranca nginx con este fichero.
+    // The configuration is written before listening: the entrypoint starts nginx with this file.
     let payload = app.apply().await;
     match payload["ok"].as_bool() {
         Some(true) => info!(
             conf = %config.conf_path.display(),
             generation = payload["nginx"]["generation"].as_u64().unwrap_or(0),
-            "configuracion de nginx aplicada"
+            "nginx configuration applied"
         ),
         _ => warn!(
-            error = %payload["error"].as_str().unwrap_or("desconocido"),
-            "no se pudo aplicar la configuracion al arrancar"
+            error = %payload["error"].as_str().unwrap_or("unknown"),
+            "could not apply the configuration at startup"
         ),
     }
 
     tokio::spawn(renew_loop(Arc::clone(&app)));
 
     let api = TcpListener::bind(&config.api_addr).await?;
-    info!(addr = %config.api_addr, "API de administracion escuchando");
+    info!(addr = %config.api_addr, "administration API listening");
 
     if let Some(parent) = config.sock_path.parent() {
         std::fs::create_dir_all(parent).ok();
     }
     match std::fs::remove_file(&config.sock_path) {
-        Ok(_) => tracing::debug!("socket previo eliminado"),
+        Ok(_) => tracing::debug!("previous socket removed"),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => warn!(error = %err, "no se pudo eliminar el socket previo"),
+        Err(err) => warn!(error = %err, "could not remove the previous socket"),
     }
     let data = UnixListener::bind(&config.sock_path)?;
-    // nginx corre sus workers como www-data: necesita permiso de escritura para conectar.
+    // nginx runs its workers as www-data: it needs write permission to connect.
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&config.sock_path, std::fs::Permissions::from_mode(0o666))?;
     }
-    info!(path = %config.sock_path.display(), "plano de datos escuchando (socket Unix)");
+    info!(path = %config.sock_path.display(), "data plane listening (Unix socket)");
 
     let (hosts_port, https_port) = app.public_ports();
     let snapshot = crate::net::snapshot(
@@ -2000,9 +1989,9 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
             iface = %suggested.name,
             ip = %suggested.address,
             url = %suggested.url,
-            "acceso local sugerido"
+            "suggested local access"
         ),
-        None => info!("no se detecto una IPv4 de LAN utilizable"),
+        None => info!("no usable LAN IPv4 detected"),
     }
 
     tokio::spawn(serve_api(api, app.clone()));
@@ -2011,8 +2000,8 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut term = signal(SignalKind::terminate())?;
     tokio::select! {
-        _ = tokio::signal::ctrl_c() => info!("SIGINT, saliendo"),
-        _ = term.recv() => info!("SIGTERM, saliendo"),
+        _ = tokio::signal::ctrl_c() => info!("SIGINT, exiting"),
+        _ = term.recv() => info!("SIGTERM, exiting"),
     }
 
     std::fs::remove_file(&config.sock_path).ok();
@@ -2028,8 +2017,8 @@ mod tests {
         let mut map = hyper::HeaderMap::new();
         for (name, value) in pairs {
             map.append(
-                hyper::header::HeaderName::from_bytes(name.as_bytes()).expect("nombre"),
-                HeaderValue::from_str(value).expect("valor"),
+                hyper::header::HeaderName::from_bytes(name.as_bytes()).expect("name"),
+                HeaderValue::from_str(value).expect("value"),
             );
         }
         map
@@ -2037,7 +2026,7 @@ mod tests {
 
     #[test]
     fn toma_la_ultima_entrada_de_xff() {
-        // Un cliente puede mandar lo que quiera delante: nginx añade la IP real al final.
+        // A client can send whatever it likes up front: nginx appends the real IP at the end.
         let map = headers(&[("x-forwarded-for", "9.9.9.9, 8.8.8.8, 10.0.0.5")]);
         assert_eq!(client_ip_from(&map), "10.0.0.5");
     }
@@ -2061,10 +2050,10 @@ mod tests {
     }
 }
 
-/// Margen de renovación: 30 días antes de caducar.
+/// Renewal margin: 30 days before expiry.
 pub const RENEW_BEFORE: u64 = 30 * 24 * 3600;
 
-/// ¿Toca renovar? Sin certificado siempre; con él, cuando queda menos de [`RENEW_BEFORE`].
+/// Is a renewal due? Always without a certificate; with one, when less than [`RENEW_BEFORE`] remains.
 pub fn needs_renewal(not_after: Option<u64>, now: u64) -> bool {
     match not_after {
         Some(not_after) => not_after.saturating_sub(now) < RENEW_BEFORE,
@@ -2072,21 +2061,21 @@ pub fn needs_renewal(not_after: Option<u64>, now: u64) -> bool {
     }
 }
 
-/// ¿Este host pide emisión o renovación en esta pasada? Los desactivados no publican el reto
-/// HTTP-01, así que pedir para ellos solo gasta cuota y ensucia el log.
+/// Does this host request issuance or renewal in this pass? Disabled hosts do not serve the
+/// HTTP-01 challenge, so requesting for them only burns quota and clutters the log.
 fn should_renew(host: &crate::hosts::Host, not_after: Option<u64>, now: u64) -> bool {
     host.acme && host.enabled && needs_renewal(not_after, now)
 }
 
-/// Renueva cada 6 h los certificados ACME que caduquen en menos de 30 días.
+/// Renews every 6 h the ACME certificates expiring in less than 30 days.
 ///
-/// La primera pasada es inmediata: los hosts con `acme: true` y sin certificado se emiten al
-/// arrancar, sin esperar seis horas. Un host desactivado no publica el reto http-01, así que no
-/// se reintenta. Así basta con marcar la casilla y esperar, sin que el guardado dependa de que
-/// Let's Encrypt responda.
-/// Vuelca los bans activos al mapa `geo` de nginx en lote: un ciclo cada 5 s, como mucho
-/// 8 recargas por minuto. El core bloquea al instante; esto solo adelanta el corte al borde,
-/// de modo que una IP baneada no llega ni a la conexión con el socket.
+/// The first pass is immediate: hosts with `acme: true` and no certificate are issued at
+/// startup, without waiting six hours. A disabled host does not serve the http-01 challenge, so it
+/// is not retried. That way ticking the box and waiting is enough, and saving does not depend on
+/// Let's Encrypt answering.
+/// Dumps the active bans to nginx's `geo` map in batches: one cycle every 5 s, at most
+/// 8 reloads per minute. The core blocks instantly; this only moves the cut forward to the edge,
+/// so a banned IP does not even reach the socket connection.
 async fn bans_loop(app: Arc<App>) {
     let mut tick = tokio::time::interval(Duration::from_secs(5));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2096,7 +2085,7 @@ async fn bans_loop(app: Arc<App>) {
         let now = Instant::now();
         reloads.retain(|at| now.duration_since(*at) < Duration::from_secs(60));
         if reloads.len() >= 8 {
-            warn!("tope de recargas de nginx por minuto: los bans esperan al siguiente ciclo");
+            warn!("nginx reload cap per minute reached: bans wait for the next cycle");
             continue;
         }
         let ips: Vec<String> = app.rules.bans().into_iter().map(|ban| ban.ip).collect();
@@ -2108,13 +2097,13 @@ async fn bans_loop(app: Arc<App>) {
                 info!(
                     generation = state.generation,
                     bans = count,
-                    "bans aplicados en nginx"
+                    "bans applied in nginx"
                 );
             }
-            // Sin cambios en el mapa no hay recarga que contar.
+            // No change in the map means no reload to count.
             Ok(Ok(None)) => {}
-            Ok(Err(err)) => warn!(error = %err, "no se pudieron aplicar los bans en nginx"),
-            Err(err) => warn!(error = %err, "tarea de bans cancelada"),
+            Ok(Err(err)) => warn!(error = %err, "could not apply bans in nginx"),
+            Err(err) => warn!(error = %err, "bans task cancelled"),
         }
     }
 }
@@ -2138,15 +2127,15 @@ pub async fn renew_loop(app: Arc<App>) {
             }
             match app.acme.issue(&host, None).await {
                 Ok(detalle) => {
-                    tracing::info!(host = %host.id, %detalle, "certificado ACME renovado");
+                    tracing::info!(host = %host.id, %detalle, "ACME certificate renewed");
                     app.note_acme(&host.id, Ok(&detalle));
                     let payload = app.apply().await;
                     if let Some(err) = payload.get("error").and_then(|value| value.as_str()) {
-                        tracing::warn!(host = %host.id, %err, "no se pudo aplicar tras ACME");
+                        tracing::warn!(host = %host.id, %err, "could not apply after ACME");
                     }
                 }
                 Err(err) => {
-                    tracing::warn!(host = %host.id, error = %err, "ACME falló");
+                    tracing::warn!(host = %host.id, error = %err, "ACME failed");
                     app.note_acme(&host.id, Err(&err));
                 }
             }
@@ -2205,7 +2194,7 @@ mod acme_renew_tests {
 
     #[test]
     fn el_host_desactivado_no_pide_acme() {
-        // Sin vhost no hay `location` del reto: la validación fallaría en cada pasada.
+        // Without a vhost there is no challenge `location`: validation would fail on every pass.
         assert!(!should_renew(&host(true, false), None, 1_000_000));
         assert!(should_renew(&host(true, true), None, 1_000_000));
     }

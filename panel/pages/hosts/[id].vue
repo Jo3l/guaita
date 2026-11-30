@@ -133,7 +133,7 @@ async function reloadStatus() {
   try {
     status.value = await apiJson<NginxStatus>("/admin/api/nginx/status");
   } catch {
-    // el estado del panel no debe romper la edición
+    // the panel status must not break the editing
   }
 }
 

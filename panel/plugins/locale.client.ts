@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Restaura el idioma guardado antes del primer render. Depende del plugin del módulo
-// para que `$i18n` ya exista.
+// Restores the saved language before the first render. Depends on the module plugin
+// so that `$i18n` already exists.
 export default defineNuxtPlugin({
   name: "guaita-locale",
   dependsOn: ["i18n:plugin"],

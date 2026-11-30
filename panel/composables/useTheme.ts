@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Temas de la v1: tron, sark y florida. La preferencia es local (localStorage), sin servidor.
+// v1 themes: tron, sark and florida. The preference is local (localStorage), no server.
 const THEMES = ["tron", "sark", "florida"] as const;
 export type ThemeId = (typeof THEMES)[number];
 

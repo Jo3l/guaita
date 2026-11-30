@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
-/** Un destino del host: nginx o el core reparten entre varios. */
+/** A host destination: nginx or the core balance across several. */
 export type UpstreamTarget = { url: string; weight: number; backup: boolean };
 
-/** Estrategia de reparto entre destinos. */
+/** Distribution strategy across destinations. */
 export type Balance = "round_robin" | "least_conn" | "ip_hash";
 
-/** Qué hace nginx con las peticiones del host. */
+/** What nginx does with the host's requests. */
 export type ResponseMode = "proxy" | "not_found" | "no_response" | "redirect" | "html";
 
-/** Ruta con su propio destino, servida antes del `location /` (estilo NPM). */
+/** Path with its own destination, served before `location /` (NPM style). */
 export type HostLocation = { path: string; upstream: string };
 
-/** Host completo tal como lo devuelve `/api/hosts/{id}`. */
+/** Full host as returned by `/api/hosts/{id}`. */
 export type HostConfig = {
   id: string;
   hostname: string;
@@ -27,25 +27,25 @@ export type HostConfig = {
   grpc: boolean;
   tls: boolean;
   acme: boolean;
-  /** Solo HTTPS: el puerto de hosts responde 301 al de HTTPS. */
+  /** HTTPS only: the hosts port answers 301 to the HTTPS one. */
   force_https: boolean;
-  /** Cabecera `Strict-Transport-Security` en el vhost TLS. */
+  /** `Strict-Transport-Security` header in the TLS vhost. */
   hsts: boolean;
   /** OCSP stapling. */
   ocsp: boolean;
-  /** Ubicaciones propias antes del `location /`. */
+  /** Custom locations before `location /`. */
   locations: HostLocation[];
-  /** Listas de acceso vinculadas. */
+  /** Linked access lists. */
   access_lists: string[];
-  /** Usuarios de acceso sueltos. */
+  /** Standalone access users. */
   access_users: string[];
   enabled: boolean;
   snippet: string;
-  /** Host comodín de nginx: existe siempre y no se puede borrar. */
+  /** nginx wildcard host: always exists and cannot be deleted. */
   default: boolean;
 };
 
-/** Host tal como lo devuelve `/api/hosts`, con lo mínimo para dibujar el diagrama. */
+/** Host as returned by `/api/hosts`, with the minimum to draw the diagram. */
 export type DiagramHost = {
   id: string;
   hostname: string;
@@ -62,13 +62,13 @@ export type DiagramHost = {
   default?: boolean;
 };
 
-/** Estado del nginx que renderiza el core (`/api/nginx/status`). */
+/** State of the nginx that the core renders (`/api/nginx/status`). */
 export type NginxStatus = {
   running: boolean;
   version: string;
-  /** Puerto del borde para los hosts sin TLS (80 en producción). */
+  /** Edge port for hosts without TLS (80 in production). */
   hosts_port?: number;
-  /** Puerto del borde para los hosts con TLS (443 en producción). */
+  /** Edge port for hosts with TLS (443 in production). */
   https_port?: number;
   server_blocks: number;
   banned_ips?: number;
@@ -105,7 +105,7 @@ export type CertInfo = {
   bytes: number;
 };
 
-/** Último intento de emisión ACME, tal como lo cuenta el core. */
+/** Last ACME issuance attempt, as reported by the core. */
 export type AcmeStatus = { ok: boolean; message: string; at_ms: number };
 
 export type CertState = {

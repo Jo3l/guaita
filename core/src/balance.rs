@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Reparto de tráfico entre los destinos de un host cuando el cliente del upstream es el core
-//! (inspección encendida). Con la inspección apagada reparte nginx con su bloque `upstream`.
+//! Traffic distribution among a host's targets when the upstream client is the core
+//! (inspection on). With inspection off, nginx distributes with its `upstream` block.
 //!
-//! El estado vive en memoria y es por host: contadores del reparto suave, peticiones en vuelo y
-//! destinos apartados por un fallo reciente. No hay health checks activos: el core marca un
-//! destino caído al fallar la conexión y lo devuelve a la rueda pasado [`DOWN_FOR`].
+//! State lives in memory and is per host: smooth distribution counters, in-flight requests and
+//! targets set aside after a recent failure. There are no active health checks: the core marks a
+//! target down when the connection fails and returns it to the rotation after [`DOWN_FOR`].
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -13,16 +13,16 @@ use std::time::{Duration, Instant};
 
 use crate::hosts::{Balance, Host, UpstreamTarget};
 
-/// Tiempo que un destino queda apartado tras fallar la conexión.
+/// Time a target stays set aside after a connection failure.
 const DOWN_FOR: Duration = Duration::from_secs(10);
 
 #[derive(Default, Clone)]
 struct HostState {
-    /// Pesos acumulados del reparto suave (el algoritmo de nginx).
+    /// Accumulated weights of the smooth distribution (nginx's algorithm).
     current: Vec<i64>,
-    /// Peticiones en vuelo por destino.
+    /// In-flight requests per target.
     inflight: Vec<usize>,
-    /// Hasta cuándo está apartado cada destino.
+    /// Until when each target is set aside.
     down_until: Vec<Option<Instant>>,
 }
 
@@ -49,7 +49,7 @@ pub struct Balancer {
     hosts: Mutex<HashMap<String, HostState>>,
 }
 
-/// Petición en vuelo: al soltarse descuenta el contador que usa `least_conn`.
+/// In-flight request: when released, it decrements the counter used by `least_conn`.
 pub struct Inflight {
     balancer: Arc<Balancer>,
     host_id: String,
@@ -72,7 +72,7 @@ impl Balancer {
         Arc::new(Self::default())
     }
 
-    /// Elige destino y lo deja contado como en vuelo. El índice devuelto siempre es válido.
+    /// Picks a target and counts it as in-flight. The returned index is always valid.
     pub fn pick(
         self: &Arc<Self>,
         host: &Host,
@@ -132,12 +132,12 @@ impl Balancer {
         (index, guard)
     }
 
-    /// Aparta un destino tras un fallo de conexión.
+    /// Sets a target aside after a connection failure.
     pub fn mark_down(&self, host_id: &str, index: usize) {
         let mut hosts = self.hosts.lock().unwrap();
         {
             let state = hosts.entry(host_id.to_string()).or_default();
-            // Crecer sin reiniciar los contadores: `fit` solo se usa al elegir destino.
+            // Grow without resetting the counters: `fit` is only used when picking a target.
             state.current.resize(state.current.len().max(index + 1), 0);
             state
                 .inflight

@@ -40,7 +40,7 @@ const props = withDefaults(
     disabled?: boolean;
     readonly?: boolean;
     size?: "sm" | "md" | "lg";
-    /// Pista para el gestor de contraseñas (`username`, `current-password`…).
+    /// Hint for the password manager (`username`, `current-password`…).
     autocomplete?: string;
   }>(),
   {

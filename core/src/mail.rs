@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Correo saliente para la recuperación de contraseña.
+//! Outgoing mail for password recovery.
 //!
-//! Configuración por entorno, sin UI todavía:
-//! - `GUAITA_SMTP_URL`: `smtps://usuario:clave@smtp.ejemplo.com:465` o `smtp://host:587`.
-//! - `GUAITA_MAIL_FROM`: remitente, por ejemplo `Guaita <panel@ejemplo.com>`.
+//! Configuration through the environment, no UI yet:
+//! - `GUAITA_SMTP_URL`: `smtps://user:password@smtp.example.com:465` or `smtp://host:587`.
+//! - `GUAITA_MAIL_FROM`: sender, for example `Guaita <panel@example.com>`.
 //!
-//! Sin SMTP configurado el core no falla: el enlace de recuperación se escribe en el log.
+//! Without SMTP configured the core does not fail: the reset link is written to the log.
 
 use lettre::message::Mailbox;
 use lettre::{Message, SmtpTransport, Transport};
@@ -24,7 +24,7 @@ impl Mailer {
             match SmtpTransport::from_url(&url) {
                 Ok(builder) => Some(builder.build()),
                 Err(err) => {
-                    tracing::warn!(error = %err, "GUAITA_SMTP_URL invalida; correo desactivado");
+                    tracing::warn!(error = %err, "invalid GUAITA_SMTP_URL; mail disabled");
                     None
                 }
             }
@@ -36,25 +36,25 @@ impl Mailer {
         self.transport.is_some() && self.from.is_some()
     }
 
-    /// Envío síncrono: se llama desde `spawn_blocking`.
+    /// Synchronous send: called from `spawn_blocking`.
     pub fn send_reset(&self, to: &str, link: &str) -> Result<(), String> {
         let (Some(transport), Some(from)) = (&self.transport, &self.from) else {
-            return Err("SMTP sin configurar (GUAITA_SMTP_URL y GUAITA_MAIL_FROM)".into());
+            return Err("SMTP not configured (GUAITA_SMTP_URL and GUAITA_MAIL_FROM)".into());
         };
         let to: Mailbox = to
             .parse()
-            .map_err(|err| format!("destinatario invalido: {err}"))?;
+            .map_err(|err| format!("invalid recipient: {err}"))?;
         let body = format!(
-            "Alguien pidió cambiar la contraseña del panel de Guaita.\n\n\
-             Abre este enlace en los próximos 30 minutos:\n\n{link}\n\n\
-             El enlace solo sirve una vez. Si no lo pediste, ignora este correo.\n"
+            "Someone requested a password change for the Guaita panel.\n\n\
+             Open this link within the next 30 minutes:\n\n{link}\n\n\
+             The link can only be used once. If you did not request it, ignore this email.\n"
         );
         let message = Message::builder()
             .from(from.clone())
             .to(to)
-            .subject("Guaita: recuperar la contraseña")
+            .subject("Guaita: reset your password")
             .body(body)
-            .map_err(|err| format!("mensaje: {err}"))?;
+            .map_err(|err| format!("message: {err}"))?;
         transport
             .send(&message)
             .map(|_| ())

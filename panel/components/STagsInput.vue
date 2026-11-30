@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-// Lista de valores cortos: espacio, coma o Enter cierran un tag; Backspace en vacío borra el último.
+// List of short values: space, comma or Enter close a tag; Backspace on empty removes the last one.
 const props = withDefaults(
   defineProps<{
     modelValue: string[];

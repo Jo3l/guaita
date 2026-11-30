@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-// Pestaña Acceso del host: vincula listas y usuarios sueltos. Se guarda con el host.
+// Host Access tab: binds lists and individual users. Saved together with the host.
 import type { AccessOverview } from "~/types/access";
 
 const props = defineProps<{ lists: string[]; users: string[] }>();
