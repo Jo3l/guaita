@@ -63,6 +63,8 @@ pub struct UserView {
 #[derive(Debug)]
 pub enum AuthError {
     Unauthorized(String),
+    /// The password was right but the account still needs its TOTP code.
+    TotpRequired,
     Forbidden(String),
     RateLimited(u64),
     BadRequest(String),
@@ -76,6 +78,7 @@ impl AuthError {
             | AuthError::Forbidden(msg)
             | AuthError::BadRequest(msg)
             | AuthError::Internal(msg) => msg.clone(),
+            AuthError::TotpRequired => "verification code required".into(),
             AuthError::RateLimited(secs) => {
                 format!("too many attempts; try again in {secs} s")
             }
@@ -310,6 +313,16 @@ impl Auth {
             true
         };
         let enabled = record.as_ref().is_some_and(|user| !user.disabled);
+
+        // The panel is unauthenticated at this point, so `/api/auth/status` cannot know
+        // whether this account uses TOTP. Answer with an explicit challenge instead of
+        // "wrong code" so the form can reveal the code field. This is not a failed
+        // attempt: the password was already verified.
+        let code_missing =
+            totp_enabled && code.map(|value| value.trim().is_empty()).unwrap_or(true);
+        if password_ok && email_ok && enabled && code_missing {
+            return Err(AuthError::TotpRequired);
+        }
 
         if !password_ok || !email_ok || !code_ok || !enabled {
             let message = if !password_ok || !email_ok || !enabled {
@@ -895,7 +908,13 @@ mod tests {
         assert!(auth.valid(&session));
         assert!(auth.status(Some(&session)).totp_enabled);
 
-        assert!(auth.login("1.1.1.1", EMAIL, PASSWORD, None).is_err());
+        assert!(
+            matches!(
+                auth.login("1.1.1.1", EMAIL, PASSWORD, None),
+                Err(AuthError::TotpRequired)
+            ),
+            "a correct password without a code asks for the second factor"
+        );
         assert!(
             auth.login("1.1.1.1", EMAIL, PASSWORD, Some("000000"))
                 .is_err()

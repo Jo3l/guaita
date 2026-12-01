@@ -13,7 +13,7 @@ export type TotpEnrollment = {
   url: string;
 };
 
-type ApiError = { error?: string; retry_after?: number };
+type ApiError = { error?: string; retry_after?: number; totp_required?: boolean };
 
 export function useAuth() {
   const state = useState<AuthStatus>("guaita-auth", () => ({
@@ -55,7 +55,14 @@ export function useAuth() {
         body: JSON.stringify({ email: email.trim(), password, code: code.trim() || null }),
       });
       const data = (await res.json().catch(() => ({}))) as ApiError;
-      if (!res.ok) return errorText(data, res);
+      if (!res.ok) {
+        if (data.totp_required) {
+          state.value.totp_enabled = true;
+          const { $i18n } = useNuxtApp();
+          return $i18n.t("auth.totpNeeded");
+        }
+        return errorText(data, res);
+      }
       state.value.authenticated = true;
       state.value.setup_required = false;
       await refresh();

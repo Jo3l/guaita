@@ -50,6 +50,7 @@
     "email": "Correo",
     "password": "Contraseña",
     "totpCode": "Código de verificación",
+    "totpNeeded": "Introduce el código de 6 dígitos de tu autenticador para terminar de entrar.",
     "signIn": "Entrar",
     "forgot": "¿Olvidaste la contraseña?",
     "emailRecovery": "Correo (para recuperar la contraseña)",

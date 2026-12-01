@@ -164,7 +164,13 @@ async function copySecret() {
           />
         </SFormItem>
         <SFormItem v-if="state.totp_enabled" :label="$t('auth.totpCode')">
-          <SInput v-model="code" placeholder="123456" />
+          <SInput
+            v-model="code"
+            placeholder="123456"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            autofocus
+          />
         </SFormItem>
         <SAlert v-if="error" variant="error">{{ error }}</SAlert>
         <SAlert v-if="notice" variant="success">{{ notice }}</SAlert>

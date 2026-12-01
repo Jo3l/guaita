@@ -530,6 +530,13 @@ fn ensure_certificate(app: &App, host: &crate::hosts::Host) -> Result<(), String
 
 fn auth_error(err: AuthError) -> Resp {
     match err {
+        AuthError::TotpRequired => json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({
+                "error": "verification code required",
+                "totp_required": true,
+            }),
+        ),
         AuthError::RateLimited(secs) => {
             let mut resp = json_response(
                 StatusCode::TOO_MANY_REQUESTS,

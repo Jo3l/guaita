@@ -50,6 +50,7 @@
     "email": "Email",
     "password": "Password",
     "totpCode": "Verification code",
+    "totpNeeded": "Enter the 6-digit code from your authenticator app to finish signing in.",
     "signIn": "Sign in",
     "forgot": "Forgot your password?",
     "emailRecovery": "Email (for password recovery)",
