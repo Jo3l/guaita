@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { TotpEnrollment } from "~/composables/useAuth";
 
-const { state, login, setup, recover, reset } = useAuth();
+const { state, login, setup, recover, reset, refresh } = useAuth();
 const { t } = useI18n();
 
 type Step = "login" | "setup" | "totp" | "recover" | "reset";
@@ -126,6 +126,7 @@ async function submitReset() {
 async function finishTotp() {
   enrollment.value = null;
   state.value.authenticated = true;
+  await refresh();
   await navigateTo("/");
 }
 

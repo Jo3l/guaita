@@ -87,7 +87,13 @@ export function useAuth() {
       if (!res.ok) return { error: errorText(data, res) };
       state.value.setup_required = false;
       state.value.totp_enabled = Boolean(data.totp);
-      await refresh();
+      if (data.totp) {
+        // Keep the gate mounted for the enrollment step. The session cookie already
+        // exists, but showing the layout now would unmount AuthGate before the QR.
+        state.value.authenticated = false;
+      } else {
+        await refresh();
+      }
       return { error: null, totp: data.totp };
     } catch (err) {
       return { error: networkError(err) };
