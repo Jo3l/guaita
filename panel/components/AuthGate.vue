@@ -221,11 +221,8 @@ async function copySecret() {
         <SAlert variant="success">
           {{ $t("auth.accountCreated") }}
         </SAlert>
-        <div
-          v-if="enrollment?.qr_svg"
-          class="qr-wrap"
-        >
-          <QrCode :svg="enrollment.qr_svg" :label="$t('auth.qrAlt')" />
+        <div v-if="enrollment" class="qr-wrap">
+          <QrCode :value="enrollment.url" :label="$t('auth.qrAlt')" />
         </div>
         <p class="muted small qr-help">{{ $t("auth.scanQr") }}</p>
         <SFormItem :label="$t('auth.secret')">

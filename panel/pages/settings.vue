@@ -452,8 +452,8 @@ function setAlertPercent(value: number) {
       <form class="form" @submit.prevent="confirmTotpSetup">
         <p class="muted small">{{ $t("settings.totpScan") }}</p>
         <QrCode
-          v-if="totpEnrollment?.qr_svg"
-          :svg="totpEnrollment.qr_svg"
+          v-if="totpEnrollment"
+          :value="totpEnrollment.url"
           :label="$t('settings.totpQrAlt')"
         />
         <p v-else-if="totpBusy" class="muted small">{{ $t("settings.totpPreparing") }}</p>

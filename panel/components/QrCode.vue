@@ -1,11 +1,39 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-// The core renders the TOTP enrollment as a self-contained SVG; this only frames it.
-withDefaults(defineProps<{ svg: string; label?: string }>(), { label: "QR code" });
+// Generated in the browser from the otpauth URL, so the core does not need a QR crate.
+const props = withDefaults(defineProps<{ value: string; label?: string }>(), {
+  label: "QR code",
+});
+
+const svg = ref("");
+let generation = 0;
+
+async function render(value: string) {
+  const current = ++generation;
+  if (!value) {
+    svg.value = "";
+    return;
+  }
+  try {
+    const QRCode = (await import("qrcode")).default;
+    const output = await QRCode.toString(value, {
+      type: "svg",
+      margin: 2,
+      width: 240,
+      errorCorrectionLevel: "M",
+      color: { dark: "#000000", light: "#ffffff" },
+    });
+    if (current === generation) svg.value = output;
+  } catch {
+    if (current === generation) svg.value = "";
+  }
+}
+
+watch(() => props.value, render, { immediate: true });
 </script>
 
 <template>
-  <div class="qr" role="img" :aria-label="label" v-html="svg" />
+  <div v-if="svg" class="qr" role="img" :aria-label="label" v-html="svg" />
 </template>
 
 <style scoped>
