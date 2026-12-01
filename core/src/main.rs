@@ -9,6 +9,24 @@ fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
 }
 
+/// Debug-only login bypass for the development environment.
+///
+/// `GUAITA_DEV_NO_AUTH=1` makes every API request act as an administrator, so the panel
+/// opens without a session and the browser agent can exercise it. The block is compiled out
+/// of release builds: the production image can never enable it, even by accident.
+fn dev_user() -> Option<String> {
+    #[cfg(debug_assertions)]
+    {
+        let enabled = std::env::var("GUAITA_DEV_NO_AUTH")
+            .map(|value| matches!(value.trim(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+        if enabled {
+            return Some(env_or("GUAITA_DEV_USER", "dev@guaita.local"));
+        }
+    }
+    None
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -50,6 +68,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         network_path: std::env::var("GUAITA_NETWORK")
             .map(PathBuf::from)
             .unwrap_or_else(|_| under("network.json")),
+        logging_path: std::env::var("GUAITA_LOGGING")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| under("logging.json")),
         rules_path: std::env::var("GUAITA_RULES")
             .map(PathBuf::from)
             .unwrap_or_else(|_| under("rules.json")),
@@ -82,6 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         max_decode: env_or("GUAITA_DECODE_MAX", "1048576")
             .parse()
             .unwrap_or(1_048_576),
+        dev_user: dev_user(),
     };
 
     tokio::runtime::Builder::new_multi_thread()

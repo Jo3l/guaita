@@ -3,6 +3,7 @@
 type LogResponse = {
   file: string;
   path: string;
+  enabled: boolean;
   lines: string[];
   total: number;
   truncated: boolean;
@@ -93,6 +94,10 @@ onBeforeUnmount(() => {
 
     <SAlert v-if="error" variant="error" closable class="block-alert">
       {{ $t("logs.loadError", { error }) }}
+    </SAlert>
+
+    <SAlert v-if="info && !info.enabled" variant="info" class="block-alert">
+      {{ $t("logs.disabled") }}
     </SAlert>
 
     <AppPanel flush>

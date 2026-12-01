@@ -14,6 +14,7 @@ pub mod decode;
 pub mod flows;
 pub mod history;
 pub mod hosts;
+pub mod logging;
 pub mod mail;
 pub mod net;
 pub mod nginx;

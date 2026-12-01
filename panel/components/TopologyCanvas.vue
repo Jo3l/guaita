@@ -602,11 +602,12 @@ function fit() {
   zoomLabel.value = `${Math.round(scale * 100)}%`;
 }
 
-function zoomBy(factor: number, cx?: number, cy?: number) {
+function zoomBy(factor: number) {
   const el = canvas.value;
   if (!el) return;
-  const px = cx ?? W / 2;
-  const py = cy ?? H / 2;
+  // Buttons zoom around the centre of the canvas (the wheel no longer zooms: it scrolls the page).
+  const px = W / 2;
+  const py = H / 2;
   const next = Math.min(Math.max(view.scale * factor, view.fit * 0.6), view.fit * 3.2);
   const ratio = next / view.scale;
   view.tx = px - (px - view.tx) * ratio;
@@ -652,14 +653,6 @@ function onPointerUp(e: PointerEvent) {
   if (!wasDragging || moved) return;
   const node = nodeAt(e.offsetX, e.offsetY);
   if (node?.kind === "host" && node.hostId) emit("open", node.hostId);
-}
-
-function onWheel(e: WheelEvent) {
-  e.preventDefault();
-  const rect = canvas.value?.getBoundingClientRect();
-  const cx = rect ? e.clientX - rect.left : undefined;
-  const cy = rect ? e.clientY - rect.top : undefined;
-  zoomBy(e.deltaY < 0 ? 1.12 : 1 / 1.12, cx, cy);
 }
 
 let raf = 0;
@@ -751,7 +744,6 @@ watch(
         @pointermove="onPointerMove"
         @pointerup="onPointerUp"
         @pointerleave="hoverKey = null"
-        @wheel="onWheel"
       />
       <p v-if="!hosts.length" class="empty muted small">
         {{ $t("diagram.emptyBefore") }} <NuxtLink to="/hosts">{{ $t("diagram.emptyLink") }}</NuxtLink> {{ $t("diagram.emptyAfter") }}

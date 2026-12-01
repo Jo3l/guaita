@@ -28,6 +28,9 @@ services:
       # Let's Encrypt by default; ACME_DIRECTORY/ACME_CA allow Pebble for testing.
       GUAITA_ACME_DIRECTORY: "${ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}"
       GUAITA_ACME_CA: "${ACME_CA:-}"
+      # Development only: no login (the panel opens as the administrator below).
+      GUAITA_DEV_NO_AUTH: "1"
+      GUAITA_DEV_USER: "dev@guaita.local"
       RUST_LOG: guaita=debug,info
     volumes:
       - ./core:/src

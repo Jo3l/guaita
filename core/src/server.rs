@@ -56,6 +56,7 @@ pub struct Config {
     pub conf_path: PathBuf,
     pub auth_path: PathBuf,
     pub network_path: PathBuf,
+    pub logging_path: PathBuf,
     pub rules_path: PathBuf,
     pub bans_path: PathBuf,
     pub history_dir: PathBuf,
@@ -73,6 +74,9 @@ pub struct Config {
     pub max_flows: usize,
     pub max_bytes: usize,
     pub max_decode: usize,
+    /// Debug-only identity that bypasses the panel login (`GUAITA_DEV_NO_AUTH`). Always
+    /// `None` in release builds, so it can never reach production.
+    pub dev_user: Option<String>,
 }
 
 impl Config {
@@ -104,6 +108,8 @@ pub struct App {
     history: Arc<History>,
     certs: Arc<CertStore>,
     network: Arc<crate::net::NetworkStore>,
+    /// Which logs nginx writes to disk, and the free-space threshold.
+    logging: Arc<crate::logging::LogStore>,
     rules: Arc<crate::rules::RuleStore>,
     access: Arc<crate::access::AccessStore>,
     streams: Arc<crate::streams::StreamStore>,
@@ -118,6 +124,8 @@ pub struct App {
     stats: Arc<crate::stats::TrafficStats>,
     /// Global audit trail of panel actions.
     audit: Arc<crate::audit::AuditLog>,
+    /// Debug-only administrator used when the login bypass is enabled.
+    dev_user: Option<String>,
 }
 
 impl App {
@@ -128,6 +136,7 @@ impl App {
         // Public ports live in /data/network.json; the environment only provides the
         // initial value when the preference is 0 (fresh install or explicit reset).
         let network = crate::net::NetworkStore::load(&config.network_path);
+        let logging = Arc::new(crate::logging::LogStore::load(&config.logging_path));
         let prefs = network.get();
         let hosts_port = if prefs.hosts_port == 0 {
             config.hosts_port
@@ -206,6 +215,7 @@ impl App {
             history: Arc::new(History::new(config.history_dir.clone())),
             certs: Arc::clone(&certs),
             network: Arc::new(network),
+            logging,
             rules,
             access,
             streams,
@@ -217,6 +227,7 @@ impl App {
             balancer: crate::balance::Balancer::new(),
             stats,
             audit,
+            dev_user: config.dev_user.clone(),
         })
     }
 
@@ -251,6 +262,13 @@ impl App {
         self.nginx.set_public_ports(hosts_port, https_port);
     }
 
+    /// Logging preferences plus free space on the partition that holds the logs.
+    fn storage_snapshot(&self) -> Value {
+        let prefs = self.logging.get();
+        let disk = crate::logging::disk_usage(&self.nginx.log_dir(), &prefs);
+        json!({ "prefs": prefs, "disk": disk })
+    }
+
     /// Re-applies the configuration with the current host state. The nginx binary is synchronous:
     /// it runs outside the runtime.
     pub async fn apply(&self) -> Value {
@@ -258,10 +276,11 @@ impl App {
         let nginx = self.nginx.clone();
         let access = Arc::clone(&self.access);
         let streams = self.streams.enabled();
+        let logging = self.logging.get();
         let result = tokio::task::spawn_blocking(move || {
             // The `htpasswd` files must exist before `nginx -t`.
             access.sync(&hosts, &nginx.access_dir())?;
-            nginx.apply_with(&hosts, Some(&access), &streams)
+            nginx.apply_with(&hosts, Some(&access), &streams, &logging)
         })
         .await
         .unwrap_or_else(|err| Err(err.to_string()));
@@ -565,12 +584,17 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
     let path = req.uri().path().to_string();
     let query = req.uri().query().unwrap_or("").to_string();
     let session_token = cookie_value(req.headers(), auth::SESSION_COOKIE);
-    let author = session_token.and_then(|token| app.auth.session_email(token));
+    // Development only: with `GUAITA_DEV_NO_AUTH=1` every request acts as this administrator.
+    let dev_user = app.dev_user.as_deref();
+    let author = dev_user
+        .map(str::to_string)
+        .or_else(|| session_token.and_then(|token| app.auth.session_email(token)));
     // nginx appends the real peer to X-Forwarded-For; also used by the audit trail.
     let client_ip = client_ip_from(req.headers());
 
     if path.starts_with("/api/")
         && !is_public(&path)
+        && dev_user.is_none()
         && !app
             .auth
             .valid(cookie_value(req.headers(), auth::SESSION_COOKIE).unwrap_or(""))
@@ -582,7 +606,11 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
     }
 
     // Roles: viewers can read everything except accounts; only admins mutate.
-    let role = session_token.and_then(|token| app.auth.session_role(token));
+    let role = if dev_user.is_some() {
+        Some("admin".to_string())
+    } else {
+        session_token.and_then(|token| app.auth.session_role(token))
+    };
     if path.starts_with("/api/") && !is_public(&path) {
         if path.starts_with("/api/users") && role.as_deref() != Some("admin") {
             return Ok(json_response(
@@ -604,8 +632,22 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
 
     let resp = match (&method, path.as_str()) {
         (&Method::GET, "/api/auth/status") => {
-            let token = cookie_value(req.headers(), auth::SESSION_COOKIE);
-            json_response(StatusCode::OK, json!(app.auth.status(token)))
+            if let Some(user) = dev_user {
+                json_response(
+                    StatusCode::OK,
+                    json!({
+                        "authenticated": true,
+                        "setup_required": false,
+                        "totp_enabled": false,
+                        "email": user,
+                        "role": "admin",
+                        "dev": true,
+                    }),
+                )
+            } else {
+                let token = cookie_value(req.headers(), auth::SESSION_COOKIE);
+                json_response(StatusCode::OK, json!(app.auth.status(token)))
+            }
         }
         (&Method::POST, "/api/auth/setup") => {
             let ip = client_ip_from(req.headers());
@@ -950,6 +992,83 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                         json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err }))
                     }
                 }
+            }
+            Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+        },
+        // ---- storage: which logs go to disk, and how much room is left ---------------------
+        (&Method::GET, "/api/system/storage") => {
+            json_response(StatusCode::OK, app.storage_snapshot())
+        }
+        (&Method::PUT, "/api/system/storage") => match body_json(req).await {
+            Ok(value) => {
+                let current = app.logging.get();
+                let flag = |key: &str, fallback: bool| {
+                    value.get(key).and_then(Value::as_bool).unwrap_or(fallback)
+                };
+                let alert_percent = match value.get("alert_percent") {
+                    None | Some(Value::Null) => current.alert_percent,
+                    Some(raw) => match raw.as_u64() {
+                        Some(number) if (50..=95).contains(&number) => number as u8,
+                        _ => {
+                            return Ok(json_response(
+                                StatusCode::BAD_REQUEST,
+                                json!({ "error": "alert_percent must be between 50 and 95" }),
+                            ));
+                        }
+                    },
+                };
+                let prefs = crate::logging::LogPrefs {
+                    access: flag("access", current.access),
+                    traffic: flag("traffic", current.traffic),
+                    stream: flag("stream", current.stream),
+                    error: flag("error", current.error),
+                    alert_percent,
+                }
+                .normalize();
+                if prefs == current {
+                    return Ok(json_response(StatusCode::OK, app.storage_snapshot()));
+                }
+
+                // Same pipeline as the rest: save, re-render, validate; revert if nginx rejects it.
+                if let Err(err) = app.logging.set(prefs.clone()) {
+                    return Ok(json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        json!({ "error": err }),
+                    ));
+                }
+                let applied = app.apply().await;
+                let reload_error = applied.get("ok").and_then(Value::as_bool) != Some(true)
+                    || applied
+                        .pointer("/nginx/last_error")
+                        .map(|value| !value.is_null())
+                        .unwrap_or(false);
+                if reload_error {
+                    let _ = app.logging.set(current);
+                    let _ = app.apply().await;
+                    let detail = applied
+                        .pointer("/nginx/last_error")
+                        .filter(|value| !value.is_null())
+                        .cloned()
+                        .or_else(|| applied.get("error").cloned())
+                        .unwrap_or_else(|| json!("nginx did not accept the new logging settings"));
+                    return Ok(json_response(
+                        StatusCode::CONFLICT,
+                        json!({ "error": format!("could not apply the logging settings: {detail}") }),
+                    ));
+                }
+
+                let detail = format!(
+                    "access={} traffic={} stream={} error={} alert={}%",
+                    prefs.access, prefs.traffic, prefs.stream, prefs.error, prefs.alert_percent
+                );
+                app.audit.record(
+                    author.as_deref(),
+                    "storage.save",
+                    "logging",
+                    &detail,
+                    &client_ip,
+                );
+                json_response(StatusCode::OK, app.storage_snapshot())
             }
             Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
         },
@@ -1323,6 +1442,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 .unwrap_or(200)
                 .clamp(1, 1000);
             let path = app.nginx.log_dir().join(name);
+            let enabled = app.logging.get().enabled(file);
             let (text, truncated) = read_tail(&path, 512 * 1024);
             let mut all: Vec<&str> = text.lines().collect();
             let total = all.len();
@@ -1334,6 +1454,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 json!({
                     "file": file,
                     "path": path.display().to_string(),
+                    "enabled": enabled,
                     "lines": all,
                     "total": total,
                     "truncated": truncated,
@@ -2264,6 +2385,12 @@ async fn serve_data_plane(listener: UnixListener, app: Arc<App>) {
 /// Starts the API and the data plane, writes the nginx configuration and waits for a signal.
 pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let app = App::create(&config);
+    if let Some(user) = app.dev_user.as_deref() {
+        warn!(
+            user,
+            "GUAITA_DEV_NO_AUTH is on (debug build): the panel login is bypassed as this administrator"
+        );
+    }
     info!(
         path = %config.hosts_path.display(),
         hosts = app.hosts.list().len(),

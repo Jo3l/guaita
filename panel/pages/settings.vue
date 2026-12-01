@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
 import type { ThemeId } from "~/composables/useTheme";
+import { formatBytes } from "~/utils/bytes";
 
 type Health = {
   status: string;
@@ -17,16 +18,46 @@ type NginxStatus = {
   generation: number;
 };
 
+type LogPrefs = {
+  access: boolean;
+  traffic: boolean;
+  stream: boolean;
+  error: boolean;
+  alert_percent: number;
+};
+
+type LogFileUsage = {
+  key: string;
+  name: string;
+  bytes: number;
+  enabled: boolean;
+};
+
+type DiskInfo = {
+  path: string;
+  total_bytes: number;
+  used_bytes: number;
+  avail_bytes: number;
+  used_percent: number;
+  alert_percent: number;
+  level: "ok" | "warning" | "critical";
+  files: LogFileUsage[];
+};
+
+type StorageResponse = { prefs: LogPrefs; disk: DiskInfo | null };
+
 const { currentTheme, setTheme, themes, THEME_META } = useTheme();
 const { locale, apply, locales } = useAppLocale();
 const { t } = useI18n();
 const { state } = useAuth();
+const route = useRoute();
 
-const tab = ref("appearance");
+const tab = ref(route.query.tab === "storage" ? "storage" : "appearance");
 
 const panes = computed(() => [
   { name: "appearance", label: t("settings.tabAppearance") },
   { name: "language", label: t("settings.tabLanguage") },
+  { name: "storage", label: t("settings.tabStorage") },
   { name: "account", label: t("settings.tabAccount") },
   { name: "about", label: t("settings.tabAbout") },
 ]);
@@ -40,6 +71,8 @@ const themeDescription = computed(() => {
     tron: "settings.themeTronDesc",
     sark: "settings.themeSarkDesc",
     florida: "settings.themeFloridaDesc",
+    "rustgrid-light": "settings.themeRustgridLightDesc",
+    "rustgrid-dark": "settings.themeRustgridDarkDesc",
   };
   return t(keys[currentTheme.value] ?? "settings.themeTronDesc");
 });
@@ -90,7 +123,70 @@ function uptime(seconds: number) {
   return m < 60 ? `${m}m ${seconds % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
-onMounted(load);
+onMounted(() => {
+  if (route.query.tab === "storage") tab.value = "storage";
+  void load();
+  void loadStorage();
+});
+
+// ─── Storage: which logs nginx writes to disk, and free space on that partition ───
+const storage = ref<StorageResponse | null>(null);
+const draft = ref<LogPrefs | null>(null);
+const storageError = ref<string | null>(null);
+const storageSaved = ref(false);
+const saving = ref(false);
+const canEdit = computed(() => state.value.role === "admin");
+const disk = computed(() => storage.value?.disk ?? null);
+const alertOptions = computed(() =>
+  [70, 75, 80, 85, 90, 95].map((value) => ({ label: `${value}%`, value })),
+);
+
+async function loadStorage() {
+  try {
+    const data = await apiJson<StorageResponse>("/admin/api/system/storage");
+    storage.value = data;
+    draft.value = { ...data.prefs };
+    storageError.value = null;
+  } catch (err) {
+    storageError.value = err instanceof Error ? err.message : String(err);
+  }
+}
+
+async function saveStorage() {
+  if (!draft.value) return;
+  saving.value = true;
+  storageError.value = null;
+  storageSaved.value = false;
+  try {
+    const data = await apiJson<StorageResponse>("/admin/api/system/storage", {
+      method: "PUT",
+      body: JSON.stringify(draft.value),
+    });
+    storage.value = data;
+    draft.value = { ...data.prefs };
+    storageSaved.value = true;
+  } catch (err) {
+    storageError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    saving.value = false;
+  }
+}
+
+function fileSize(key: string) {
+  return formatBytes(disk.value?.files.find((file) => file.key === key)?.bytes ?? 0);
+}
+
+function setPref(key: "access" | "traffic" | "stream" | "error", value: boolean) {
+  if (!draft.value) return;
+  draft.value[key] = value;
+  storageSaved.value = false;
+}
+
+function setAlertPercent(value: number) {
+  if (!draft.value) return;
+  draft.value.alert_percent = value;
+  storageSaved.value = false;
+}
 </script>
 
 <template>
@@ -124,6 +220,98 @@ onMounted(load);
             </SFormItem>
             <p class="muted small">{{ $t("settings.languageHint") }}</p>
           </div>
+        </div>
+      </STabPane>
+
+      <STabPane name="storage" :active="tab === 'storage'">
+        <div class="pane">
+          <SAlert v-if="storageError" variant="error" closable>
+            {{ $t("settings.storageSaveError", { error: storageError }) }}
+          </SAlert>
+          <SAlert v-if="storageSaved" variant="success" closable>
+            {{ $t("settings.storageSaved") }}
+          </SAlert>
+          <template v-if="draft">
+            <SAlert
+              v-if="disk && disk.level !== 'ok'"
+              :variant="disk.level === 'critical' ? 'error' : 'warning'"
+            >
+              {{ $t("settings.storageLow", { free: formatBytes(disk.avail_bytes), path: disk.path }) }}
+            </SAlert>
+
+            <div class="field">
+              <SFormItem :label="$t('settings.storageAlertAt')">
+                <SSelect
+                  :model-value="draft.alert_percent"
+                  :options="alertOptions"
+                  :number="true"
+                  :disabled="!canEdit"
+                  @update:model-value="setAlertPercent(Number($event))"
+                />
+              </SFormItem>
+              <p class="muted small">{{ $t("settings.storageAlertHint") }}</p>
+            </div>
+
+            <div v-if="disk" class="usage">
+              <div class="usage-bar">
+                <div class="usage-fill" :class="disk.level" :style="{ width: `${disk.used_percent}%` }" />
+              </div>
+              <div class="usage-legend">
+                <span>
+                  {{ $t("settings.storageUsed", {
+                    used: formatBytes(disk.used_bytes),
+                    total: formatBytes(disk.total_bytes),
+                  }) }}
+                </span>
+                <span>{{ $t("settings.storageFree", { free: formatBytes(disk.avail_bytes) }) }}</span>
+              </div>
+              <p class="muted small">{{ $t("settings.storagePath", { path: disk.path }) }}</p>
+            </div>
+            <p v-else class="muted small">{{ $t("settings.storageUnavailable") }}</p>
+
+            <div class="log-list">
+              <div class="log-row">
+                <div class="log-text">
+                  <strong>{{ $t("settings.storageAccess") }} <span class="size">{{ fileSize("access") }}</span></strong>
+                  <small class="muted">{{ $t("settings.storageAccessHint") }}</small>
+                </div>
+                <SSwitch :model-value="draft.access" :disabled="!canEdit" @update:model-value="setPref('access', $event)" />
+              </div>
+              <div class="log-row">
+                <div class="log-text">
+                  <strong>{{ $t("settings.storageTraffic") }} <span class="size">{{ fileSize("traffic") }}</span></strong>
+                  <small class="muted">{{ $t("settings.storageTrafficHint") }}</small>
+                </div>
+                <SSwitch :model-value="draft.traffic" :disabled="!canEdit" @update:model-value="setPref('traffic', $event)" />
+              </div>
+              <div class="log-row">
+                <div class="log-text">
+                  <strong>{{ $t("settings.storageStream") }} <span class="size">{{ fileSize("stream") }}</span></strong>
+                  <small class="muted">{{ $t("settings.storageStreamHint") }}</small>
+                </div>
+                <SSwitch :model-value="draft.stream" :disabled="!canEdit" @update:model-value="setPref('stream', $event)" />
+              </div>
+              <div class="log-row">
+                <div class="log-text">
+                  <strong>{{ $t("settings.storageError") }} <span class="size">{{ fileSize("error") }}</span></strong>
+                  <small class="muted">{{ $t("settings.storageErrorHint") }}</small>
+                </div>
+                <SSwitch :model-value="draft.error" :disabled="!canEdit" @update:model-value="setPref('error', $event)" />
+              </div>
+            </div>
+            <p class="muted small">{{ $t("settings.storageHint") }}</p>
+
+            <div>
+              <SButton
+                :label="$t('common.save')"
+                icon="mdi-content-save"
+                :loading="saving"
+                :disabled="!canEdit"
+                @click="saveStorage"
+              />
+            </div>
+          </template>
+          <p v-else class="muted small">{{ $t("settings.querying") }}</p>
         </div>
       </STabPane>
 
@@ -199,4 +387,61 @@ onMounted(load);
 .rows { display: grid; gap: 6px; }
 .row { display: flex; align-items: center; gap: 10px; font-size: 13px; }
 .row .muted { min-width: 120px; }
+
+/* Log partition usage */
+.usage { display: grid; gap: 6px; }
+.usage-bar {
+  height: 8px;
+  border-radius: 5px;
+  background: var(--s-border);
+  overflow: hidden;
+}
+.usage-fill {
+  height: 100%;
+  border-radius: 5px;
+  background: var(--s-accent);
+  transition: width 0.4s ease;
+}
+.usage-fill.warning { background: var(--s-warning); }
+.usage-fill.critical { background: var(--s-danger); }
+.usage-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--s-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.usage p { margin: 0; }
+.usage code {
+  font-family: var(--s-font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+/* One row per log file */
+.log-list {
+  display: grid;
+  border: 1px solid var(--s-border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.log-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 12px;
+}
+.log-row + .log-row { border-top: 1px solid var(--s-border); }
+.log-text { display: grid; gap: 2px; min-width: 0; }
+.log-text strong { font-size: 13px; font-weight: 600; }
+.log-text small { font-size: 11.5px; line-height: 1.35; }
+.log-text .size {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--s-text-muted);
+  font-variant-numeric: tabular-nums;
+}
 </style>

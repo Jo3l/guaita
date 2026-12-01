@@ -4,6 +4,8 @@ export type AuthStatus = {
   totp_enabled: boolean;
   email: string | null;
   role: "admin" | "viewer" | null;
+  /** Debug builds only: the login is bypassed (GUAITA_DEV_NO_AUTH). */
+  dev?: boolean;
 };
 
 export type TotpEnrollment = {

@@ -46,6 +46,14 @@ fn host(id: &str, upstream: &str, grpc: bool) -> Host {
 
 /// Starts the data plane and the API on ephemeral ports.
 async fn start_core(hosts: Vec<Host>) -> (SocketAddr, SocketAddr, Arc<App>, tempfile::TempDir) {
+    start_core_as(hosts, None).await
+}
+
+/// Same, with the debug login bypass set to `dev_user` when provided.
+async fn start_core_as(
+    hosts: Vec<Host>,
+    dev_user: Option<&str>,
+) -> (SocketAddr, SocketAddr, Arc<App>, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let hosts_path = dir.path().join("hosts.json");
     std::fs::write(
@@ -72,6 +80,7 @@ async fn start_core(hosts: Vec<Host>) -> (SocketAddr, SocketAddr, Arc<App>, temp
         conf_path: dir.path().join("nginx.conf"),
         auth_path: dir.path().join("auth.json"),
         network_path: dir.path().join("network.json"),
+        logging_path: dir.path().join("logging.json"),
         rules_path: dir.path().join("rules.json"),
         bans_path: dir.path().join("bans.json"),
         history_dir: dir.path().join("history"),
@@ -85,6 +94,7 @@ async fn start_core(hosts: Vec<Host>) -> (SocketAddr, SocketAddr, Arc<App>, temp
         max_flows: 100,
         max_bytes: 8 * 1024 * 1024,
         max_decode: 1024 * 1024,
+        dev_user: dev_user.map(str::to_string),
     };
     let app = App::create(&config);
 
@@ -1695,6 +1705,95 @@ async fn cambiar_el_puerto_publico_reaplica_nginx_y_lo_persiste() {
     let prefs = std::fs::read_to_string(dir.path().join("network.json")).expect("network.json");
     let prefs: serde_json::Value = serde_json::from_str(&prefs).expect("json");
     assert_eq!(prefs["hosts_port"], 8080);
+}
+
+#[tokio::test]
+async fn la_api_de_almacenamiento_apaga_logs_y_persiste() {
+    // Without nginx there is nothing to validate against; the rest of the suite does not need it.
+    if std::process::Command::new("nginx")
+        .arg("-v")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let (_addr, api, _app, dir) = start_core(vec![]).await;
+    let cookie = setup_session(api, "clave-de-prueba-1234").await;
+
+    let (status, body) = api_json(api, Method::GET, "/api/system/storage", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["prefs"]["access"], true);
+    assert!(
+        body["disk"]["total_bytes"].as_u64().unwrap_or(0) > 0,
+        "{body}"
+    );
+
+    let (status, body) = api_json(
+        api,
+        Method::PUT,
+        "/api/system/storage",
+        &cookie,
+        Some(serde_json::json!({
+            "access": false,
+            "traffic": false,
+            "stream": false,
+            "error": false,
+            "alert_percent": 80
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["prefs"]["access"], false);
+    assert_eq!(body["prefs"]["alert_percent"], 80);
+
+    // The applied configuration stops writing every log and never falls back to nginx's default.
+    let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).expect("nginx.conf");
+    assert!(conf.contains("access_log off;"), "{conf}");
+    assert!(!conf.contains("nginx-access.log"), "{conf}");
+    assert!(conf.contains("error_log /dev/null warn;"), "{conf}");
+
+    // The preference survives a restart.
+    let raw = std::fs::read_to_string(dir.path().join("logging.json")).expect("logging.json");
+    let prefs: serde_json::Value = serde_json::from_str(&raw).expect("json");
+    assert_eq!(prefs["traffic"], false);
+    assert_eq!(prefs["alert_percent"], 80);
+
+    // The logs view tells the panel that the file is no longer written.
+    let (status, body) = api_json(api, Method::GET, "/api/logs?file=access", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["enabled"], false);
+
+    // Out-of-range thresholds are rejected without touching the saved preferences.
+    let (status, _) = api_json(
+        api,
+        Method::PUT,
+        "/api/system/storage",
+        &cookie,
+        Some(serde_json::json!({ "alert_percent": 99 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn el_modo_desarrollo_entra_sin_sesion() {
+    let (_addr, api, _app, _dir) = start_core_as(vec![], Some("dev@guaita.local")).await;
+
+    let (status, body) = api_json(api, Method::GET, "/api/auth/status", "", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["authenticated"], true);
+    assert_eq!(body["role"], "admin");
+    assert_eq!(body["email"], "dev@guaita.local");
+    assert_eq!(body["dev"], true);
+
+    // A protected endpoint works without a cookie, and mutations count as administrator.
+    let (status, _) = api_json(api, Method::GET, "/api/users", "", None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Without the flag the same endpoint still rejects an anonymous request.
+    let (_addr2, api2, _app2, _dir2) = start_core(vec![]).await;
+    let (status, _) = api_json(api2, Method::GET, "/api/users", "", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

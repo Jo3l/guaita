@@ -1,0 +1,347 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   RUSTGRID THEMES — component overrides
+   The shell is already RustGrid-shaped (see layouts/default.vue); these rules
+   make the S* components read as the same product: flat, compact, 13px.
+   Scoped to the two RustGrid themes so Tron/Sark/Florida keep their look.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+[data-theme^="rustgrid"] {
+  body {
+    font-size: 13px;
+    letter-spacing: -0.006em;
+  }
+
+  /* ── Page header ─────────────────────────────────────────────────────── */
+  .page-head {
+    margin-bottom: 16px;
+  }
+  .page-head h1 {
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+  }
+  .page-head-sub {
+    margin-top: 2px;
+    font-size: 12px;
+  }
+
+  /* ── Cards / panels ──────────────────────────────────────────────────── */
+  .card,
+  .box,
+  .panel {
+    box-shadow: var(--s-shadow);
+  }
+
+  /* ── SButton: flat shadcn-like button ────────────────────────────────── */
+  .s-btn {
+    --bevel: 0px;
+    --border-width: 0px;
+  }
+  .s-btn .button-outline,
+  .s-btn .button-shadow {
+    display: block;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    clip-path: none;
+  }
+  .s-btn:hover:not(:active):not(:disabled) .button-outline,
+  .s-btn:hover:not(:active):not(:disabled) .button-shadow,
+  .s-btn:focus-visible .button-outline,
+  .s-btn:focus-visible .button-shadow {
+    clip-path: none;
+  }
+  .s-btn:hover:not(:disabled) .button-inside {
+    transform: none;
+  }
+  .s-btn .button-inside {
+    clip-path: none;
+    border: 1px solid var(--s-border);
+    border-radius: 6px;
+    padding: 5px 12px;
+    background: var(--s-bg-surface);
+    color: var(--s-text);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.35;
+    transition:
+      background-color 0.15s,
+      border-color 0.15s,
+      color 0.15s;
+  }
+  .s-btn .button-text {
+    gap: 6px;
+  }
+  .s-btn .s-btn__icon {
+    font-size: 15px;
+  }
+  .s-btn.s-btn--sm .button-inside {
+    padding: 3px 9px;
+    font-size: 12px;
+  }
+  .s-btn.s-btn--mini .button-inside {
+    padding: 3px 8px;
+    font-size: 11.5px;
+  }
+  .s-btn.s-btn--lg .button-inside {
+    padding: 8px 18px;
+    font-size: 14px;
+  }
+  .s-btn:hover:not(:disabled) .button-inside,
+  .s-btn:focus-visible .button-inside {
+    background-color: var(--s-bg-hover);
+    background-image: none;
+    animation: none;
+    color: var(--s-text);
+  }
+
+  .s-btn--primary .button-inside {
+    background: var(--s-accent);
+    border-color: transparent;
+    color: #fff;
+  }
+  .s-btn--primary:hover:not(:disabled) .button-inside,
+  .s-btn--primary:focus-visible .button-inside {
+    background: var(--s-accent-hover);
+    color: #fff;
+  }
+
+  .s-btn--success .button-inside {
+    background: var(--s-success);
+    border-color: transparent;
+    color: #fff;
+  }
+  .s-btn--warning .button-inside {
+    background: var(--s-warning);
+    border-color: transparent;
+    color: #fff;
+  }
+  .s-btn--danger .button-inside {
+    background: var(--s-danger);
+    border-color: transparent;
+    color: #fff;
+  }
+  .s-btn--danger:hover:not(:disabled) .button-inside,
+  .s-btn--danger:focus-visible .button-inside {
+    background: color-mix(in srgb, var(--s-danger) 82%, black);
+    color: #fff;
+  }
+  .s-btn--info .button-inside {
+    background: var(--s-info);
+    border-color: transparent;
+    color: #fff;
+  }
+  .s-btn--text .button-inside {
+    background: transparent;
+    border-color: transparent;
+    color: var(--s-accent);
+  }
+  .s-btn--text:hover:not(:disabled) .button-inside {
+    background: var(--s-accent-subtle);
+    color: var(--s-accent);
+  }
+
+  /* Dark: the filled primary uses the deeper rust, the bright one is for text. */
+
+  /* ── Inputs, selects, numbers ────────────────────────────────────────── */
+  .s-input,
+  .s-select select,
+  .s-input-number input {
+    font-size: 13px;
+    padding: 5px 10px;
+    border-radius: 6px;
+    background: var(--s-bg-input);
+    border: 1px solid var(--s-border);
+  }
+  .s-input::placeholder,
+  .s-select select::placeholder {
+    color: var(--s-text-muted);
+  }
+  .s-input:focus,
+  .s-select select:focus {
+    border-color: var(--s-accent);
+    box-shadow: var(--s-glow);
+  }
+  .s-select select {
+    padding-right: 28px;
+  }
+  .s-select::after {
+    right: 8px;
+    font-size: 16px;
+  }
+  .s-input-number {
+    border-radius: 6px;
+    border-color: var(--s-border);
+    background: var(--s-bg-input);
+  }
+  .s-input-number button {
+    background: transparent;
+    font-size: 13px;
+  }
+  .s-input-number button:hover {
+    background: var(--s-bg-hover);
+  }
+  .s-form-item {
+    margin-bottom: 12px;
+  }
+  .s-form-item .s-form-item__label {
+    margin-bottom: 4px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--s-text-secondary);
+  }
+
+  /* ── Switch / checkbox ───────────────────────────────────────────────── */
+  .s-switch .s-switch__track {
+    width: 34px;
+    height: 20px;
+    border-radius: 10px;
+  }
+  .s-switch .s-switch__track .s-switch__thumb {
+    width: 16px;
+    height: 16px;
+    top: 2px;
+    left: 2px;
+  }
+  .s-switch.is-active .s-switch__track .s-switch__thumb {
+    transform: translateX(14px);
+  }
+  .s-checkbox .s-checkbox__box {
+    width: 16px;
+    height: 16px;
+    border-width: 1px;
+    border-radius: 4px;
+  }
+
+  /* ── Tags ────────────────────────────────────────────────────────────── */
+  .s-tag {
+    padding: 1px 7px;
+    border-radius: 999px;
+    border-color: transparent;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.6;
+  }
+  .s-tag.s-tag--sm {
+    padding: 0 6px;
+    font-size: 10px;
+  }
+
+  /* ── Tables ──────────────────────────────────────────────────────────── */
+  .s-table-wrap {
+    border: 0;
+    border-radius: 0;
+  }
+  .s-table {
+    font-size: 13px;
+  }
+  .s-table thead th {
+    padding: 8px 12px;
+    background: transparent;
+    border-bottom: 1px solid var(--s-border);
+    color: var(--s-text-muted);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .s-table tbody td {
+    padding: 9px 12px;
+    border-bottom: 1px solid color-mix(in srgb, var(--s-border) 65%, transparent);
+    font-size: 13px;
+  }
+  .s-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  .s-table tbody tr:hover {
+    box-shadow: none;
+  }
+  .s-table tbody tr:hover td {
+    background: var(--s-table-hover-bg);
+  }
+  .s-table tbody tr:hover td:first-child {
+    box-shadow: none;
+  }
+  .s-table__empty {
+    padding: 28px 16px;
+    font-size: 12px;
+  }
+  /* Row actions are ghost buttons: a filled button on every row is too loud. */
+  .s-table tbody .s-btn .button-inside {
+    border-color: transparent;
+    background: transparent;
+    color: var(--s-text-secondary);
+  }
+  .s-table tbody .s-btn:hover:not(:disabled) .button-inside {
+    background: var(--s-bg-hover);
+    color: var(--s-text);
+  }
+  .s-table tbody .s-btn--danger .button-inside {
+    color: var(--s-danger);
+  }
+  .s-table tbody .s-btn--danger:hover:not(:disabled) .button-inside {
+    background: var(--s-danger-subtle);
+    color: var(--s-danger);
+  }
+
+  /* ── Tabs ────────────────────────────────────────────────────────────── */
+  .s-tabs .s-tabs__nav {
+    border-bottom: 1px solid var(--s-border);
+  }
+  .s-tabs .s-tabs__tab {
+    padding: 7px 12px;
+    border-bottom-width: 2px;
+    font-size: 13px;
+  }
+  .s-tabs .s-tabs__tab:hover {
+    background: transparent;
+    color: var(--s-text);
+  }
+  .s-tabs .s-tabs__tab.is-active {
+    color: var(--s-text);
+    border-bottom-color: var(--s-accent);
+    font-weight: 500;
+  }
+
+  /* ── Dialogs, alerts, menus ──────────────────────────────────────────── */
+  .s-dialog {
+    border-radius: 12px;
+  }
+  .s-dialog .s-dialog__header {
+    padding: 14px 16px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .s-dialog .s-dialog__body {
+    padding: 16px;
+  }
+  .s-dialog .s-dialog__footer {
+    padding: 12px 16px;
+  }
+  .s-alert {
+    padding: 9px 12px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    border-width: 1px;
+  }
+  .s-context-menu {
+    border-radius: 10px;
+    background: var(--s-bg-surface);
+    backdrop-filter: none;
+    box-shadow: var(--s-shadow-lg);
+  }
+  .s-context-menu-item {
+    padding: 6px 12px;
+    font-size: 12.5px;
+    border-radius: 6px;
+  }
+}
+
+/* Dark RustGrid: filled buttons use the deeper rust; the bright one stays for text. */
+[data-theme="rustgrid-dark"] .s-btn--primary .button-inside {
+  background: hsl(19.1411 72.4444% 44.1176%);
+}
+[data-theme="rustgrid-dark"] .s-btn--primary:hover:not(:disabled) .button-inside,
+[data-theme="rustgrid-dark"] .s-btn--primary:focus-visible .button-inside {
+  background: hsl(18.3673 83.0508% 52%);
+}

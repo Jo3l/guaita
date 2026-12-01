@@ -120,6 +120,9 @@ watch(() => route.path, closeMobile);
         <img class="brand-logo" :src="logo" alt="Guaita" />
         <span class="brand-version">v{{ APP_VERSION }}</span>
         <span class="brand-mark">G</span>
+        <button type="button" class="brand-close" :title="$t('common.close')" @click="closeMobile">
+          <span class="mdi mdi-close" />
+        </button>
       </div>
 
       <nav class="nav">
@@ -146,7 +149,7 @@ watch(() => route.path, closeMobile);
             <strong>{{ state.email ?? "—" }}</strong>
             <small>{{ state.role === "viewer" ? $t("app.viewer") : $t("app.admin") }}</small>
           </span>
-          <button type="button" class="icon-btn ghost" :title="$t('app.signOut')" @click="signOut">
+          <button v-if="!state.dev" type="button" class="icon-btn ghost" :title="$t('app.signOut')" @click="signOut">
             <span class="mdi mdi-logout" />
           </button>
         </div>
@@ -156,7 +159,7 @@ watch(() => route.path, closeMobile);
     <div class="main">
       <header class="topbar">
         <button type="button" class="icon-btn" :title="collapsed ? $t('app.expand') : $t('app.collapse')" @click="toggleSidebar">
-          <span class="mdi mdi-menu" />
+          <span class="mdi mdi-dock-left" />
         </button>
         <div class="crumb">
           <span class="crumb-root">{{ currentGroup ? $t(currentGroup.key) : "" }}</span>
@@ -164,6 +167,7 @@ watch(() => route.path, closeMobile);
           <strong>{{ current ? $t(current.key) : "" }}</strong>
         </div>
         <div class="topbar-actions">
+          <DiskUsageChip />
           <span class="core-chip" :class="{ up: coreUp === true, down: coreUp === false }">
             <span class="dot" />
             {{ coreUp === false ? $t("app.coreDown") : $t("app.coreOk") }}
@@ -185,9 +189,12 @@ watch(() => route.path, closeMobile);
 </template>
 
 <style scoped>
+/* Shell adapted from RustGrid: floating rounded sidebar, 52px topbar,
+   13px Inter, content capped at 1280px. Existing themes keep working
+   through the --s-* tokens. */
 .app {
-  --sidebar-w: 248px;
-  --sidebar-w-collapsed: 76px;
+  --sidebar-w: 264px;
+  --sidebar-w-collapsed: 72px;
   min-height: 100vh;
   background: var(--s-bg);
 }
@@ -195,42 +202,46 @@ watch(() => route.path, closeMobile);
 /* ── Sidebar ───────────────────────────────────────────── */
 .sidebar {
   position: fixed;
-  inset: 0 auto 0 0;
+  inset: 8px auto 8px 8px;
   z-index: 40;
-  width: var(--sidebar-w);
+  width: 252px;
   display: flex;
   flex-direction: column;
-  background: var(--s-bg-sidebar, var(--s-bg-surface));
-  border-right: 1px solid var(--s-sidebar-border, var(--s-border));
-  transition: width 0.18s ease, transform 0.18s ease;
+  background: var(--s-bg-sidebar);
+  border: 1px solid color-mix(in srgb, var(--s-border) 55%, transparent);
+  border-radius: 12px;
+  padding: 10px 8px 8px;
+  overflow: hidden;
+  transition:
+    width 0.2s cubic-bezier(0.23, 1, 0.32, 1),
+    transform 0.2s cubic-bezier(0.23, 1, 0.32, 1);
 }
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 64px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--s-sidebar-border, var(--s-border));
+  gap: 8px;
+  height: 44px;
+  padding: 0 6px;
   flex: 0 0 auto;
   overflow: hidden;
 }
 .brand-logo {
   display: block;
-  height: 36px;
+  height: 26px;
   width: auto;
-  border-radius: 7px;
+  border-radius: 6px;
   filter: var(--logo-filter, none);
   transition: filter 0.3s;
 }
 .brand-version {
-  padding: 2px 6px;
-  border: 1px solid var(--s-sidebar-border, var(--s-border));
+  padding: 1px 5px;
+  border: 1px solid var(--s-border);
   border-radius: 999px;
   color: var(--s-text-muted);
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 10px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  line-height: 1.2;
+  line-height: 1.5;
   white-space: nowrap;
 }
 .brand-mark {
@@ -239,22 +250,33 @@ watch(() => route.path, closeMobile);
   width: 34px;
   height: 34px;
   flex: 0 0 auto;
-  border-radius: 10px;
-  background: linear-gradient(135deg, var(--s-accent), var(--s-accent-hover));
+  border-radius: 8px;
+  background: var(--s-accent);
   color: var(--s-text-inverse);
-  font-weight: 800;
+  font-weight: 700;
+  font-size: 14px;
+}
+.brand-close {
+  display: none;
+  margin-left: auto;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--s-text-secondary);
+  cursor: pointer;
   font-size: 16px;
-  box-shadow: var(--s-glow);
 }
 
-.nav { flex: 1 1 auto; overflow-y: auto; padding: 14px 12px; }
-.nav-group + .nav-group { margin-top: 18px; }
+.nav { flex: 1 1 auto; overflow-y: auto; padding: 8px 0 0; scrollbar-width: thin; }
+.nav-group + .nav-group { margin-top: 14px; }
 .nav-label {
-  margin: 0 0 6px;
+  margin: 0 0 3px;
   padding: 0 10px;
   font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
+  font-weight: 500;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--s-sidebar-section-text, var(--s-text-muted));
   white-space: nowrap;
@@ -263,66 +285,55 @@ watch(() => route.path, closeMobile);
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 38px;
+  gap: 9px;
+  height: 28px;
   padding: 0 10px;
   margin-bottom: 2px;
-  border-radius: 8px;
+  border-radius: 999px;
   color: var(--s-sidebar-text, var(--s-text-secondary));
-  font-size: 13.5px;
+  font-size: 13px;
   white-space: nowrap;
   transition: background 0.15s, color 0.15s;
 }
-.nav-item:hover { background: var(--s-bg-hover); color: var(--s-text); }
+.nav-item:hover { background: var(--s-bg-hover); color: var(--s-sidebar-text-hover, var(--s-text)); }
 .nav-item.is-active {
-  background: var(--s-accent-subtle);
-  color: var(--s-accent);
-  font-weight: 600;
+  background: var(--s-sidebar-active-bg, var(--s-accent-subtle));
+  color: var(--s-sidebar-active-text, var(--s-accent));
+  font-weight: 500;
 }
-.nav-item.is-active::before {
-  content: "";
-  position: absolute;
-  left: -12px;
-  top: 9px;
-  bottom: 9px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--s-accent);
-  box-shadow: var(--s-glow);
-}
-.nav-icon { font-size: 18px; width: 20px; text-align: center; flex: 0 0 auto; }
+.nav-item.is-active::before { display: none; }
+.nav-icon { font-size: 16px; width: 18px; text-align: center; flex: 0 0 auto; }
 .nav-text { overflow: hidden; text-overflow: ellipsis; }
 
 .sidebar-foot {
   flex: 0 0 auto;
-  padding: 12px;
-  border-top: 1px solid var(--s-sidebar-border, var(--s-border));
+  padding: 8px 0 0;
 }
 .account {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 7px 8px;
+  gap: 8px;
+  padding: 6px;
   border-radius: 10px;
-  background: var(--s-bg-surface-alt);
+  background: var(--s-bg-hover);
   overflow: hidden;
 }
 .avatar {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
   flex: 0 0 auto;
   border-radius: 999px;
-  background: var(--s-accent-subtle);
-  color: var(--s-accent);
-  font-size: 11px;
-  font-weight: 700;
+  background: var(--s-bg-surface-alt);
+  color: var(--s-text);
+  font-size: 10px;
+  font-weight: 600;
 }
-.avatar.small { width: 30px; height: 30px; }
-.account-text { display: grid; gap: 1px; min-width: 0; flex: 1 1 auto; }
-.account-text strong { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.account-text small { font-size: 10px; color: var(--s-text-muted); text-transform: uppercase; letter-spacing: 0.08em; }
+.avatar.small { width: 30px; height: 30px; font-size: 11px; }
+.account-text { display: grid; gap: 0; min-width: 0; flex: 1 1 auto; }
+.account-text strong { font-size: 11px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-text small { font-size: 9.5px; color: var(--s-text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
 
 /* ── Main ──────────────────────────────────────────────── */
 .main {
@@ -330,7 +341,7 @@ watch(() => route.path, closeMobile);
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-  transition: margin-left 0.18s ease;
+  transition: margin-left 0.2s cubic-bezier(0.23, 1, 0.32, 1);
 }
 .topbar {
   position: sticky;
@@ -338,47 +349,46 @@ watch(() => route.path, closeMobile);
   z-index: 30;
   display: flex;
   align-items: center;
-  gap: 12px;
-  height: 60px;
+  gap: 8px;
+  height: 52px;
   padding: 0 20px;
-  background: color-mix(in srgb, var(--s-bg) 88%, transparent);
-  backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--s-border);
+  background: linear-gradient(to bottom, var(--s-bg) 60%, transparent);
 }
 .crumb {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  color: var(--s-text-secondary);
+  gap: 4px;
+  font-size: 12px;
+  color: var(--s-text-muted);
   min-width: 0;
 }
 .crumb-root { color: var(--s-text-muted); }
-.crumb-sep { font-size: 14px; color: var(--s-text-muted); }
-.crumb strong { color: var(--s-text); font-weight: 600; }
-.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.crumb-sep { font-size: 13px; color: var(--s-text-muted); }
+.crumb strong { color: var(--s-text); font-weight: 500; }
+.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 
 .icon-btn {
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
-  border: 1px solid var(--s-border);
-  border-radius: 9px;
-  background: var(--s-bg-surface);
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
   color: var(--s-text-secondary);
   cursor: pointer;
   font-size: 17px;
-  transition: color 0.15s, border-color 0.15s, background 0.15s;
+  transition: color 0.15s, background 0.15s;
 }
-.icon-btn:hover { color: var(--s-accent); border-color: var(--s-border-focus); }
-.icon-btn.ghost { border-color: transparent; background: transparent; width: 30px; height: 30px; }
+.icon-btn:hover { color: var(--s-text); background: var(--s-bg-hover); }
+.icon-btn.ghost { width: 26px; height: 26px; }
 
 .core-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
+  height: 26px;
+  padding: 0 9px;
   border-radius: 999px;
   border: 1px solid var(--s-border);
   background: var(--s-bg-surface);
@@ -387,46 +397,61 @@ watch(() => route.path, closeMobile);
   white-space: nowrap;
 }
 .core-chip .dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--s-text-muted);
 }
-.core-chip.up { color: var(--s-success); border-color: color-mix(in srgb, var(--s-success) 35%, var(--s-border)); }
-.core-chip.up .dot { background: var(--s-success); box-shadow: 0 0 8px var(--s-success); }
+.core-chip.up { color: var(--s-text-secondary); }
+.core-chip.up .dot { background: var(--s-success); }
 .core-chip.down { color: var(--s-danger); border-color: color-mix(in srgb, var(--s-danger) 35%, var(--s-border)); }
-.core-chip.down .dot { background: var(--s-danger); box-shadow: 0 0 8px var(--s-danger); }
+.core-chip.down .dot { background: var(--s-danger); }
 
 .content { flex: 1 1 auto; }
-/* Fluid like Zenith: the content fills the whole width of the main area,
-   with no centred container leaving gaps on large monitors. */
 .page-content {
   width: 100%;
-  max-width: none;
-  margin: 0;
-  padding: 24px;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 8px 20px 40px;
 }
 
 /* ── Collapsed (desktop only) ──────────────────────────── */
 @media (min-width: 901px) {
-  .is-collapsed .sidebar { width: var(--sidebar-w-collapsed); }
+  .is-collapsed .sidebar { width: 56px; padding: 10px 0 8px; }
   .is-collapsed .main { margin-left: var(--sidebar-w-collapsed); }
-  .is-collapsed .brand { justify-content: center; padding: 0 10px; }
+  .is-collapsed .brand { justify-content: center; padding: 0; }
   .is-collapsed .brand-logo,
   .is-collapsed .brand-version { display: none; }
   .is-collapsed .brand-mark { display: grid; }
+  .is-collapsed .nav { padding-top: 12px; }
   .is-collapsed .nav-label,
   .is-collapsed .nav-text,
   .is-collapsed .account-text { display: none; }
-  .is-collapsed .nav-item { justify-content: center; padding: 0; }
-  .is-collapsed .nav-item.is-active::before { left: -12px; }
-  .is-collapsed .account { justify-content: center; background: transparent; padding: 0; gap: 4px; }
+  .is-collapsed .nav-item {
+    width: 36px;
+    height: 36px;
+    margin: 0 auto 2px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 8px;
+  }
+  .is-collapsed .nav-item.is-active::before { display: none; }
+  .is-collapsed .account {
+    width: 36px;
+    height: 36px;
+    margin: 0 auto;
+    padding: 0;
+    justify-content: center;
+    background: transparent;
+  }
+  .is-collapsed .account .avatar { width: 28px; height: 28px; }
+  .is-collapsed .account .icon-btn { display: none; }
 }
 
 /* ── Mobile ────────────────────────────────────────────── */
 .scrim { display: none; }
 @media (max-width: 900px) {
-  .sidebar { transform: translateX(-100%); width: var(--sidebar-w); }
+  .sidebar { transform: translateX(calc(-100% - 12px)); width: 252px; }
   .main { margin-left: 0; }
   .is-mobile-open .sidebar { transform: translateX(0); }
   .scrim {
@@ -434,13 +459,15 @@ watch(() => route.path, closeMobile);
     position: fixed;
     inset: 0;
     z-index: 35;
-    background: rgb(0 0 0 / 55%);
+    background: var(--s-bg-overlay);
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.18s;
   }
   .is-mobile-open .scrim { opacity: 1; pointer-events: auto; }
-  .page-content { padding: 18px 16px 48px; }
+  .brand-close { display: grid; place-items: center; }
+  .topbar { padding: 0 14px; }
+  .page-content { padding: 6px 16px 32px; }
   .crumb-root, .crumb-sep { display: none; }
   .core-chip { display: none; }
 }

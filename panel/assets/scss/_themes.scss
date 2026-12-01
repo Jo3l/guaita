@@ -547,6 +547,109 @@
   );
 }
 
+/* ── THEME: RustGrid Light ────────────────────────────────────────────────
+   Tokens taken from RustGrid's shell: neutral 240° greys and a rust accent.
+   The two RustGrid themes are deliberately separate entries in the picker.
+   ───────────────────────────────────────────────────────────────────────── */
+[data-theme="rustgrid-light"] {
+  --s-bg: hsl(240 5.8824% 93.3333%);
+  --s-bg-surface: hsl(240 14.2857% 98.6275%);
+  --s-bg-surface-alt: hsl(240 7.6923% 94.902%);
+  --s-bg-overlay: rgb(0 0 0 / 0.28);
+  --s-bg-input: #fff;
+  --s-bg-sidebar: hsl(240 5.8824% 90%);
+  --s-bg-topbar: hsl(240 5.8824% 93.3333%);
+  --s-bg-hover: rgb(0 0 0 / 0.055);
+  --s-border: hsl(240 5.6604% 89.6078%);
+  --s-border-light: hsl(240 5.6604% 89.6078%);
+  --s-border-focus: hsl(15.7895 73.0769% 40.7843%);
+  --s-text: hsl(240 3.3333% 11.7647%);
+  --s-text-secondary: hsl(240 4.0816% 38.4314%);
+  --s-text-muted: hsl(240 4% 50%);
+  --s-text-inverse: #fff;
+  --s-accent: hsl(15.7895 73.0769% 40.7843%);
+  --s-accent-hover: hsl(16.5854 75.4601% 31.9608%);
+  --s-accent-subtle: hsl(15.7895 73.0769% 40.7843% / 0.12);
+  --s-success: hsl(135.5056 64.9635% 26.8627%);
+  --s-success-subtle: hsl(135.5056 64.9635% 26.8627% / 0.12);
+  --s-warning: hsl(39.1304 100% 27.0588%);
+  --s-warning-subtle: hsl(39.1304 100% 27.0588% / 0.12);
+  --s-danger: hsl(352.0408 100% 38.4313%);
+  --s-danger-subtle: hsl(352.0408 100% 38.4313% / 0.1);
+  --s-info: hsl(210 100% 37.6471%);
+  --s-info-subtle: hsl(210 100% 37.6471% / 0.1);
+  --s-shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 2px 8px rgb(0 0 0 / 0.04);
+  --s-shadow-lg: 0 1px 2px rgb(0 0 0 / 0.06), 0 16px 40px -8px rgb(0 0 0 / 0.18);
+  --s-radius: 6px;
+  --s-radius-lg: 12px;
+  --s-sidebar-text: hsl(240 4.0816% 38.4314%);
+  --s-sidebar-text-hover: hsl(240 3.3333% 11.7647%);
+  --s-sidebar-active-bg: hsl(15.7895 73.0769% 40.7843% / 0.12);
+  --s-sidebar-active-text: hsl(16.5854 75.4601% 31.9608%);
+  --s-sidebar-section-text: hsl(240 4% 50%);
+  --s-sidebar-border: transparent;
+  --s-topbar-border: transparent;
+  --s-table-header-bg: transparent;
+  --s-table-stripe-bg: transparent;
+  --s-table-hover-bg: rgb(0 0 0 / 0.03);
+  --s-table-border: hsl(240 5.6604% 89.6078%);
+  --s-scrollbar-thumb: hsl(240 4.6729% 79.0196%);
+  --s-scrollbar-track: transparent;
+  --s-glow: 0 0 0 3px hsl(15.7895 73.0769% 40.7843% / 0.18);
+  --s-btn-shadow: transparent;
+  --s-btn-outline: transparent;
+}
+
+/* ── THEME: RustGrid Dark ────────────────────────────────────────────────── */
+[data-theme="rustgrid-dark"] {
+  --s-bg: hsl(240 3.4483% 11.3725%);
+  --s-bg-surface: hsl(240 2.3256% 16.8627%);
+  --s-bg-surface-alt: hsl(240 2.7778% 14.1176%);
+  --s-bg-overlay: rgb(0 0 0 / 0.55);
+  --s-bg-input: hsl(240 2.0408% 19.2157%);
+  --s-bg-sidebar: hsl(240 2.6316% 14.902%);
+  --s-bg-topbar: hsl(240 3.4483% 11.3725%);
+  --s-bg-hover: rgb(255 255 255 / 0.08);
+  --s-border: hsl(240 1.7544% 22.3529%);
+  --s-border-light: hsl(240 1.7544% 22.3529%);
+  --s-border-focus: hsl(18.3673 83.0508% 65.2941%);
+  --s-text: hsl(240 11.1111% 96.4706%);
+  --s-text-secondary: hsl(240 5.1282% 69.4118%);
+  --s-text-muted: hsl(240 5.1282% 60%);
+  --s-text-inverse: #fff;
+  --s-accent: hsl(18.3673 83.0508% 65.2941%);
+  --s-accent-hover: hsl(19.1411 72.4444% 44.1176%);
+  --s-accent-subtle: hsl(18.3673 83.0508% 65.2941% / 0.18);
+  --s-success: hsl(134.9068 63.6364% 50.3922%);
+  --s-success-subtle: hsl(134.9068 63.6364% 50.3922% / 0.14);
+  --s-warning: hsl(36.1257 100% 62.549%);
+  --s-warning-subtle: hsl(36.1257 100% 62.549% / 0.14);
+  --s-danger: hsl(3.84 100% 75.4902%);
+  --s-danger-subtle: hsl(3.84 100% 75.4902% / 0.14);
+  --s-info: hsl(211.2727 100% 67.6471%);
+  --s-info-subtle: hsl(211.2727 100% 67.6471% / 0.14);
+  --s-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 2px 8px rgb(0 0 0 / 0.18);
+  --s-shadow-lg: 0 16px 40px -8px rgb(0 0 0 / 0.55), 0 2px 8px rgb(0 0 0 / 0.35);
+  --s-radius: 6px;
+  --s-radius-lg: 12px;
+  --s-sidebar-text: hsl(240 5.1282% 69.4118%);
+  --s-sidebar-text-hover: hsl(240 11.1111% 96.4706%);
+  --s-sidebar-active-bg: hsl(18.3673 83.0508% 65.2941% / 0.22);
+  --s-sidebar-active-text: hsl(18.3673 83.0508% 65.2941%);
+  --s-sidebar-section-text: hsl(240 5.1282% 60%);
+  --s-sidebar-border: transparent;
+  --s-topbar-border: transparent;
+  --s-table-header-bg: transparent;
+  --s-table-stripe-bg: transparent;
+  --s-table-hover-bg: rgb(255 255 255 / 0.04);
+  --s-table-border: hsl(240 1.7544% 22.3529%);
+  --s-scrollbar-thumb: hsl(240 2.3256% 33.7255%);
+  --s-scrollbar-track: transparent;
+  --s-glow: 0 0 0 3px hsl(18.3673 83.0508% 65.2941% / 0.24);
+  --s-btn-shadow: transparent;
+  --s-btn-outline: transparent;
+}
+
 /* ── Logo: per-theme hue rotation ─────────────────────────────────────────
    The original logo is cyan/blue (≈185°). Each rotation brings that hue to
    the theme accent; the filter is applied to the sidebar and login logo.
@@ -581,4 +684,10 @@
 }
 [data-theme="florida"] {
   --logo-filter: hue-rotate(70deg) saturate(1.15) brightness(1.05);
+}
+[data-theme="rustgrid-light"] {
+  --logo-filter: saturate(0.85);
+}
+[data-theme="rustgrid-dark"] {
+  --logo-filter: saturate(0.9) brightness(1.08);
 }

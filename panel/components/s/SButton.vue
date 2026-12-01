@@ -46,12 +46,12 @@ defineEmits<{ click: [e: MouseEvent] }>();
 
 const classes = computed(() => [
   "s-btn",
-  // "default" is the accent fill; "secondary" is the neutral one (base tokens,
-  // without a modifier class), which used to be achieved —by mistake— by passing a
-  // nonexistent variant.
-  props.variant === "secondary"
+  // "default" and "secondary" are the neutral button; "primary" is the accent CTA.
+  // (RustGrid's shell uses a neutral secondary for Cancel/Refresh and the accent only
+  // for the main action.)
+  props.variant === "default" || props.variant === "secondary"
     ? ""
-    : `s-btn--${props.variant === "default" ? "primary" : props.variant}`,
+    : `s-btn--${props.variant}`,
   props.size !== "md" && `s-btn--${props.size}`,
   props.block && "s-btn--block",
 ]);

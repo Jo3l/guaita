@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// v1 themes: tron, sark and florida. The preference is local (localStorage), no server.
-const THEMES = ["tron", "sark", "florida"] as const;
+// v1 themes: tron, sark, florida and the two RustGrid themes (light/dark, separate entries).
+const THEMES = ["tron", "sark", "florida", "rustgrid-light", "rustgrid-dark"] as const;
 export type ThemeId = (typeof THEMES)[number];
 
 export const THEME_META: Record<
@@ -14,6 +14,18 @@ export const THEME_META: Record<
     description: "Miami sunset: violeta, rosa y naranja",
     bg: "#0b0c12",
     accent: "#7a5cff",
+  },
+  "rustgrid-light": {
+    name: "RustGrid Light",
+    description: "Gris neutro y óxido sobre claro",
+    bg: "#ededef",
+    accent: "#b3491c",
+  },
+  "rustgrid-dark": {
+    name: "RustGrid Dark",
+    description: "Gris neutro y óxido sobre oscuro",
+    bg: "#1c1c1e",
+    accent: "#f07c42",
   },
 };
 
