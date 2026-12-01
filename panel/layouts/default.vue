@@ -1,7 +1,6 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
 // Shared panel shell: navigation sidebar, topbar and content area.
-import logo from "~/assets/guaita-logo.png";
 import { APP_VERSION } from "~/utils/constants";
 
 const route = useRoute();
@@ -117,9 +116,9 @@ watch(() => route.path, closeMobile);
 
     <aside class="sidebar">
       <div class="brand">
-        <img class="brand-logo" :src="logo" alt="Guaita" />
+        <GuaitaLogo class="brand-logo" />
         <span class="brand-version">v{{ APP_VERSION }}</span>
-        <span class="brand-mark">G</span>
+        <GuaitaLogo compact class="brand-mark" />
         <button type="button" class="brand-close" :title="$t('common.close')" @click="closeMobile">
           <span class="mdi mdi-close" />
         </button>
@@ -227,11 +226,8 @@ watch(() => route.path, closeMobile);
 }
 .brand-logo {
   display: block;
-  height: 26px;
+  height: 34px;
   width: auto;
-  border-radius: 6px;
-  filter: var(--logo-filter, none);
-  transition: filter 0.3s;
 }
 .brand-version {
   padding: 1px 5px;
@@ -246,15 +242,10 @@ watch(() => route.path, closeMobile);
 }
 .brand-mark {
   display: none;
-  place-items: center;
   width: 34px;
   height: 34px;
   flex: 0 0 auto;
-  border-radius: 8px;
-  background: var(--s-accent);
-  color: var(--s-text-inverse);
-  font-weight: 700;
-  font-size: 14px;
+  color: var(--s-text);
 }
 .brand-close {
   display: none;
@@ -422,7 +413,7 @@ watch(() => route.path, closeMobile);
   .is-collapsed .brand { justify-content: center; padding: 0; }
   .is-collapsed .brand-logo,
   .is-collapsed .brand-version { display: none; }
-  .is-collapsed .brand-mark { display: grid; }
+  .is-collapsed .brand-mark { display: block; }
   .is-collapsed .nav { padding-top: 12px; }
   .is-collapsed .nav-label,
   .is-collapsed .nav-text,

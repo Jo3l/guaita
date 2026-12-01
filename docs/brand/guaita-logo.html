@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>guaita — Identidad Visual & Logotipo SVG Animado</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Plus Jakarta Sans & Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            display: ['Plus Jakarta Sans', 'sans-serif'],
+          },
+        },
+      },
+    };
+  </script>
+</head>
+<body class="min-h-screen flex flex-col justify-between bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100 transition-colors duration-300 selection:bg-indigo-500 selection:text-white">
+
+  <!-- Barra superior minimalista -->
+  <header class="w-full max-w-5xl mx-auto px-6 py-6 flex flex-wrap items-center justify-between gap-4">
+    <div class="flex items-center gap-2.5">
+      <span class="w-2.5 h-2.5 rounded-full bg-indigo-500 animate-pulse"></span>
+      <span class="text-xs font-semibold uppercase tracking-widest text-zinc-500 dark:text-zinc-400">
+        Identidad Vectorial · SVG Autónomo
+      </span>
+    </div>
+
+    <!-- Controles principales: Tema, Copiar Código y Descargar -->
+    <div class="flex items-center gap-2.5 sm:gap-3">
+      <!-- Botón Cambiar Tema -->
+      <button
+        id="themeToggle"
+        type="button"
+        title="Cambiar entre tema claro y oscuro"
+        aria-label="Cambiar tema claro u oscuro"
+        class="p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-all shadow-sm active:scale-95"
+      >
+        <!-- Icono Sol (visible en oscuro) -->
+        <svg class="w-5 h-5 hidden dark:block" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v2.25m6.364.386l-1.591 1.591M21 12h-2.25m-.386 6.364l-1.591-1.591M12 18.75V21m-4.773-4.227l-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0z" />
+        </svg>
+        <!-- Icono Luna (visible en claro) -->
+        <svg class="w-5 h-5 block dark:hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M21.752 15.002A9.718 9.718 0 0118 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 003 11.25C3 16.635 7.365 21 12.75 21a9.753 9.753 0 009.002-5.998z" />
+        </svg>
+      </button>
+
+      <!-- Botón Copiar Código SVG -->
+      <button
+        id="copySvgBtn"
+        type="button"
+        class="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 text-sm font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-all shadow-sm active:scale-95"
+      >
+        <svg class="w-4 h-4 text-zinc-500 dark:text-zinc-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+        </svg>
+        <span class="hidden sm:inline">Copiar SVG</span>
+      </button>
+
+      <!-- Botón Descargar SVG -->
+      <button
+        id="downloadBtn"
+        type="button"
+        class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 text-sm font-medium hover:bg-zinc-800 dark:hover:bg-zinc-200 transition-all shadow-sm active:scale-95"
+      >
+        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+        </svg>
+        <span>Descargar .SVG</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Escenario Central del Logotipo -->
+  <main class="flex-1 flex flex-col items-center justify-center px-6 py-6">
+    <div class="w-full max-w-3xl bg-white dark:bg-zinc-900/75 border border-zinc-200/80 dark:border-zinc-800/80 rounded-3xl p-8 sm:p-14 md:p-20 shadow-xl shadow-zinc-200/40 dark:shadow-black/40 flex flex-col items-center justify-center relative overflow-hidden transition-colors duration-300">
+      
+      <!-- Sutil resplandor ambiental de fondo -->
+      <div class="pointer-events-none absolute -top-24 -left-24 w-64 h-64 rounded-full bg-indigo-500/5 dark:bg-indigo-500/10 blur-3xl"></div>
+      <div class="pointer-events-none absolute -bottom-24 -right-24 w-64 h-64 rounded-full bg-sky-500/5 dark:bg-sky-500/10 blur-3xl"></div>
+
+      <!-- LOGOTIPO SVG AUTÓNOMO -->
+      <div class="w-full max-w-xl flex items-center justify-center">
+        <svg
+          id="guaitaLogoSvg"
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 580 220"
+          width="100%"
+          height="100%"
+          role="img"
+          aria-labelledby="logoTitle logoDesc"
+          class="overflow-visible select-none"
+        >
+          <title id="logoTitle">Logotipo guaita</title>
+          <desc id="logoDesc">Logotipo geométrico en minúsculas de la palabra guaita. Todo el interior del círculo superior de la letra g es un ojo completo que observa suavemente de un lado a otro con pausas largas y parpadea mediante un párpado interno mientras el anillo exterior de la g permanece completamente estático.</desc>
+
+          <!-- Estilos embebidos en el SVG para autonomía 100% al descargar o incrustar -->
+          <style>
+            /* Paleta base (Modo Claro por defecto) */
+            .guaita-stroke {
+              stroke: #18181b;
+              transition: stroke 0.3s ease;
+            }
+            .guaita-fill {
+              fill: #18181b;
+              transition: fill 0.3s ease;
+            }
+            .guaita-sclera {
+              fill: #fafafa;
+              transition: fill 0.3s ease;
+            }
+            .guaita-iris-outer {
+              fill: #1e3a8a;
+              transition: fill 0.3s ease;
+            }
+            .guaita-iris-inner {
+              fill: #3730a3;
+              transition: fill 0.3s ease;
+            }
+            .guaita-pupil {
+              fill: #09090b;
+            }
+            .guaita-glint {
+              fill: #ffffff;
+            }
+            /* Párpado superior e inferior a juego con el trazo del logotipo */
+            .guaita-eyelid-fill {
+              fill: #27272a;
+              transition: fill 0.3s ease;
+            }
+            .guaita-eyelid-lash {
+              stroke: #18181b;
+              transition: stroke 0.3s ease;
+            }
+
+            /* Adaptación automática del sistema si se abre el SVG suelto */
+            @media (prefers-color-scheme: dark) {
+              .guaita-stroke { stroke: #f4f4f5; }
+              .guaita-fill { fill: #f4f4f5; }
+              .guaita-sclera { fill: #f8fafc; }
+              .guaita-iris-outer { fill: #312e81; }
+              .guaita-iris-inner { fill: #4f46e5; }
+              .guaita-eyelid-fill { fill: #3f3f46; }
+              .guaita-eyelid-lash { stroke: #f4f4f5; }
+            }
+
+            /* Clases explícitas sincronizadas con la interfaz de presentación */
+            .theme-light .guaita-stroke { stroke: #18181b; }
+            .theme-light .guaita-fill { fill: #18181b; }
+            .theme-light .guaita-sclera { fill: #fafafa; }
+            .theme-light .guaita-iris-outer { fill: #1e3a8a; }
+            .theme-light .guaita-iris-inner { fill: #3730a3; }
+            .theme-light .guaita-eyelid-fill { fill: #27272a; }
+            .theme-light .guaita-eyelid-lash { stroke: #18181b; }
+
+            .theme-dark .guaita-stroke { stroke: #f4f4f5; }
+            .theme-dark .guaita-fill { fill: #f4f4f5; }
+            .theme-dark .guaita-sclera { fill: #f8fafc; }
+            .theme-dark .guaita-iris-outer { fill: #312e81; }
+            .theme-dark .guaita-iris-inner { fill: #4f46e5; }
+            .theme-dark .guaita-eyelid-fill { fill: #3f3f46; }
+            .theme-dark .guaita-eyelid-lash { stroke: #f4f4f5; }
+
+            /* =====================================================================
+               ANIMACIÓN 1: Mirada de búsqueda (11s)
+               Pausas prolongadas en cada posición antes de mirar hacia otro lado.
+               Círculo interior radio = 28.5px (cx=84, cy=94), iris radio = 15px.
+               Desplazamiento máximo ±11px mantiene el iris entero dentro del ojo.
+               ===================================================================== */
+            @keyframes guaitaLookAround {
+              0%, 27% {
+                transform: translate(0px, 0px);
+              }
+              32%, 47% {
+                transform: translate(-11px, -1px);
+              }
+              52%, 66% {
+                transform: translate(0px, 0px);
+              }
+              71%, 86% {
+                transform: translate(11px, -1px);
+              }
+              91%, 100% {
+                transform: translate(0px, 0px);
+              }
+            }
+
+            /* =====================================================================
+               ANIMACIÓN 2: Párpado superior interno (8s)
+               Se desliza hacia abajo dentro del clipPath circular para cerrar el ojo
+               y vuelve a subir. El anillo exterior de la "g" NO se mueve.
+               ===================================================================== */
+            @keyframes guaitaUpperLid {
+              0%, 42%, 49%, 88%, 95%, 100% {
+                transform: translateY(-64px);
+              }
+              45.5%, 91.5% {
+                transform: translateY(0px);
+              }
+            }
+
+            /* Ligero ascenso del párpado inferior para un cierre natural */
+            @keyframes guaitaLowerLid {
+              0%, 42%, 49%, 88%, 95%, 100% {
+                transform: translateY(64px);
+              }
+              45.5%, 91.5% {
+                transform: translateY(44px);
+              }
+            }
+
+            /* Parpadeo forzado manualmente desde la interfaz */
+            @keyframes guaitaManualUpperLid {
+              0%, 100% { transform: translateY(-64px); }
+              45%, 55% { transform: translateY(0px); }
+            }
+            @keyframes guaitaManualLowerLid {
+              0%, 100% { transform: translateY(64px); }
+              45%, 55% { transform: translateY(44px); }
+            }
+
+            .eye-gaze-group {
+              animation: guaitaLookAround 11s ease-in-out infinite;
+              will-change: transform;
+            }
+
+            .eye-upper-lid {
+              transform: translateY(-64px);
+              animation: guaitaUpperLid 8s ease-in-out infinite;
+              will-change: transform;
+            }
+
+            .eye-lower-lid {
+              transform: translateY(64px);
+              animation: guaitaLowerLid 8s ease-in-out infinite;
+              will-change: transform;
+            }
+
+            /* Estado de pausa para inspección */
+            .is-paused .eye-gaze-group,
+            .is-paused .eye-upper-lid,
+            .is-paused .eye-lower-lid {
+              animation-play-state: paused;
+            }
+
+            /* Clase temporal para disparar parpadeo manual */
+            .force-blink .eye-upper-lid {
+              animation: guaitaManualUpperLid 0.42s ease-in-out 1 !important;
+            }
+            .force-blink .eye-lower-lid {
+              animation: guaitaManualLowerLid 0.42s ease-in-out 1 !important;
+            }
+          </style>
+
+          <defs>
+            <!-- ClipPath circular exacto del interior del anillo de la "g"
+                 Anillo exterior en (84, 94) con r=36 y stroke-width=15 -> borde interior en r=28.5 -->
+            <clipPath id="guaitaCircleEyeClip">
+              <circle cx="84" cy="94" r="29" />
+            </clipPath>
+
+            <!-- Sombra interna muy sutil bajo el borde superior del círculo para dar profundidad ocular -->
+            <radialGradient id="scleraDepth" cx="50%" cy="45%" r="55%">
+              <stop offset="72%" stop-color="#ffffff" stop-opacity="0" />
+              <stop offset="100%" stop-color="#09090b" stop-opacity="0.12" />
+            </radialGradient>
+          </defs>
+
+          <!-- =================================================================
+               LETRA "g"
+               1) Todo el interior del círculo superior (cx=84, cy=94) es el OJO.
+               2) El anillo circular exterior y el asta descendente permanecen
+                  100% fijos, sólidos y estáticos en todo momento.
+               ================================================================= -->
+          <g id="letter-g">
+            <!-- INTERIOR DEL OJO (Recortado exactamente al círculo interior de la "g") -->
+            <g clip-path="url(#guaitaCircleEyeClip)">
+              <!-- Esclerótica completa ocupando todo el círculo interior -->
+              <circle
+                class="guaita-sclera"
+                cx="84"
+                cy="94"
+                r="29.5"
+              />
+
+              <!-- Grupo móvil de la mirada: Iris + Pupila + Reflejos especulares -->
+              <g class="eye-gaze-group">
+                <!-- Corona exterior del iris (azul cobalto profundo) -->
+                <circle
+                  class="guaita-iris-outer"
+                  cx="84"
+                  cy="94"
+                  r="15"
+                />
+                <!-- Interior luminoso del iris (azul índigo) -->
+                <circle
+                  class="guaita-iris-inner"
+                  cx="84"
+                  cy="94"
+                  r="12.2"
+                />
+                <!-- Pupila central -->
+                <circle
+                  class="guaita-pupil"
+                  cx="84"
+                  cy="94"
+                  r="7.4"
+                />
+                <!-- Reflejo especular principal de luz -->
+                <circle
+                  class="guaita-glint"
+                  cx="78.8"
+                  cy="88.8"
+                  r="3.1"
+                />
+                <!-- Segundo micro-reflejo de luz -->
+                <circle
+                  class="guaita-glint"
+                  cx="88.8"
+                  cy="98.8"
+                  r="1.3"
+                  opacity="0.9"
+                />
+              </g>
+
+              <!-- Sombreado esférico sutil en el borde del globo ocular -->
+              <circle
+                cx="84"
+                cy="94"
+                r="29"
+                fill="url(#scleraDepth)"
+                pointer-events="none"
+              />
+
+              <!-- PÁRPADO SUPERIOR INTERNO (se desliza hacia abajo para cerrar el ojo) -->
+              <g class="eye-upper-lid">
+                <path
+                  class="guaita-eyelid-fill"
+                  d="M 48 58 L 120 58 L 120 112 Q 84 123 48 112 Z"
+                />
+                <!-- Borde/línea curva del párpado superior -->
+                <path
+                  class="guaita-eyelid-lash"
+                  d="M 48 112 Q 84 123 120 112"
+                  fill="none"
+                  stroke-width="3.5"
+                  stroke-linecap="round"
+                />
+              </g>
+
+              <!-- PÁRPADO INFERIOR INTERNO (encuentro sutil en la parte baja al cerrar) -->
+              <g class="eye-lower-lid">
+                <path
+                  class="guaita-eyelid-fill"
+                  d="M 48 68 Q 84 61 120 68 L 120 132 L 48 132 Z"
+                />
+                <path
+                  class="guaita-eyelid-lash"
+                  d="M 48 68 Q 84 61 120 68"
+                  fill="none"
+                  stroke-width="2.5"
+                  stroke-linecap="round"
+                />
+              </g>
+            </g>
+
+            <!-- ESTRUCTURA ESTÁTICA DE LA "g" (Anillo circular + Asta descendente) -->
+            <!-- Asta derecha y gancho inferior descendente -->
+            <path
+              class="guaita-stroke"
+              d="M 120 62 L 120 144 C 120 168, 103 180, 82 180 C 66 180, 54 173, 49 162"
+              fill="none"
+              stroke-width="15"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <!-- Anillo circular exterior de la "g" (100% fijo y sólido) -->
+            <circle
+              class="guaita-stroke"
+              cx="84"
+              cy="94"
+              r="36"
+              fill="none"
+              stroke-width="15"
+            />
+          </g>
+
+          <!-- =================================================================
+               LETRA "u" — Geométrica, equilibrada y con grosor de trazo uniforme
+               ================================================================= -->
+          <g id="letter-u">
+            <path
+              class="guaita-stroke"
+              d="M 156 62 L 156 104 C 156 121, 167 130, 183 130 C 199 130, 210 121, 210 104 L 210 62"
+              fill="none"
+              stroke-width="15"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path
+              class="guaita-stroke"
+              d="M 210 104 L 210 128"
+              fill="none"
+              stroke-width="15"
+              stroke-linecap="round"
+            />
+          </g>
+
+          <!-- =================================================================
+               LETRA "a" — Círculo armónico a juego con la "g"
+               ================================================================= -->
+          <g id="letter-a-1">
+            <circle
+              class="guaita-stroke"
+              cx="278"
+              cy="94"
+              r="36"
+              fill="none"
+              stroke-width="15"
+            />
+            <path
+              class="guaita-stroke"
+              d="M 314 62 L 314 128"
+              fill="none"
+              stroke-width="15"
+              stroke-linecap="round"
+            />
+          </g>
+
+          <!-- =================================================================
+               LETRA "i" — Trazo limpio con punto geométrico
+               ================================================================= -->
+          <g id="letter-i">
+            <circle
+              class="guaita-fill"
+              cx="352"
+              cy="34"
+              r="9"
+            />
+            <path
+              class="guaita-stroke"
+              d="M 352 62 L 352 128"
+              fill="none"
+              stroke-width="15"
+              stroke-linecap="round"
+            />
+          </g>
+
+          <!-- =================================================================
+               LETRA "t" — Asta vertical con remate curvo y travesaño horizontal
+               ================================================================= -->
+          <g id="letter-t">
+            <path
+              class="guaita-stroke"
+              d="M 402 36 L 402 112 C 402 124, 409 130, 421 130 L 427 130"
+              fill="none"
+              stroke-width="15"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path
+              class="guaita-stroke"
+              d="M 384 62 L 426 62"
+              fill="none"
+              stroke-width="14.5"
+              stroke-linecap="round"
+            />
+          </g>
+
+          <!-- =================================================================
+               LETRA "a" — Cierre simétrico de la palabra "guaita"
+               ================================================================= -->
+          <g id="letter-a-2">
+            <circle
+              class="guaita-stroke"
+              cx="492"
+              cy="94"
+              r="36"
+              fill="none"
+              stroke-width="15"
+            />
+            <path
+              class="guaita-stroke"
+              d="M 528 62 L 528 128"
+              fill="none"
+              stroke-width="15"
+              stroke-linecap="round"
+            />
+          </g>
+        </svg>
+      </div>
+
+      <!-- Barra de inspección interactiva de la animación -->
+      <div class="mt-10 pt-6 border-t border-zinc-100 dark:border-zinc-800/80 w-full flex flex-wrap items-center justify-between gap-4">
+        <div class="flex items-center gap-3 text-xs text-zinc-500 dark:text-zinc-400">
+          <span class="inline-flex items-center gap-1.5">
+            <span id="statusDot" class="w-2 h-2 rounded-full bg-emerald-500"></span>
+            <span id="statusText">Animación activa</span>
+          </span>
+          <span class="text-zinc-300 dark:text-zinc-700">•</span>
+          <span>Mirada: 11s · Párpado interno: 8s</span>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <!-- Botón Forzar Parpadeo -->
+          <button
+            id="blinkNowBtn"
+            type="button"
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors active:scale-95"
+          >
+            <svg class="w-3.5 h-3.5 text-indigo-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+            <span>Parpadear ahora</span>
+          </button>
+
+          <!-- Botón Pausar / Reanudar -->
+          <button
+            id="pauseToggleBtn"
+            type="button"
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors active:scale-95"
+          >
+            <svg id="pauseIcon" class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 5.25v13.5m-7.5-13.5v13.5" />
+            </svg>
+            <svg id="playIcon" class="w-3.5 h-3.5 hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.348a1.125 1.125 0 010 1.971l-11.54 6.347a1.125 1.125 0 01-1.667-.985V5.653z" />
+            </svg>
+            <span id="pauseBtnText">Pausar</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pie descriptivo minimalista -->
+    <p class="mt-6 text-center text-sm text-zinc-500 dark:text-zinc-400 max-w-lg leading-relaxed">
+      <strong class="font-medium text-zinc-800 dark:text-zinc-200">guaita</strong> — El círculo interior de la «g» actúa como globo ocular completo recortado con <code class="text-xs px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800 font-mono">&lt;clipPath&gt;</code>, permitiendo el movimiento de mirada y el cierre del párpado sin alterar su anillo exterior.
+    </p>
+  </main>
+
+  <!-- Notificación Toast para confirmar descarga o copiado (sin alert) -->
+  <div
+    id="toastNotification"
+    role="status"
+    class="fixed bottom-6 left-1/2 -translate-x-1/2 translate-y-20 opacity-0 pointer-events-none transition-all duration-300 flex items-center gap-2.5 px-4 py-2.5 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-medium shadow-lg z-50"
+  >
+    <svg class="w-4 h-4 text-emerald-400 dark:text-emerald-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+    </svg>
+    <span id="toastMessage">Acción completada</span>
+  </div>
+
+  <footer class="w-full py-5 text-center text-xs text-zinc-400 dark:text-zinc-600">
+    SVG Vectorial Escalable · 100% Autónomo
+  </footer>
+
+  <script>
+    (function () {
+      const htmlEl = document.documentElement;
+      const svgEl = document.getElementById('guaitaLogoSvg');
+      const themeToggleBtn = document.getElementById('themeToggle');
+      const copySvgBtn = document.getElementById('copySvgBtn');
+      const downloadBtn = document.getElementById('downloadBtn');
+      const blinkNowBtn = document.getElementById('blinkNowBtn');
+      const pauseToggleBtn = document.getElementById('pauseToggleBtn');
+      const pauseIcon = document.getElementById('pauseIcon');
+      const playIcon = document.getElementById('playIcon');
+      const pauseBtnText = document.getElementById('pauseBtnText');
+      const statusDot = document.getElementById('statusDot');
+      const statusText = document.getElementById('statusText');
+      const toastEl = document.getElementById('toastNotification');
+      const toastMessageEl = document.getElementById('toastMessage');
+
+      // Detectar preferencia inicial del sistema
+      let isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      let isPaused = false;
+
+      function applyTheme(dark) {
+        if (dark) {
+          htmlEl.classList.add('dark');
+          svgEl.classList.remove('theme-light');
+          svgEl.classList.add('theme-dark');
+        } else {
+          htmlEl.classList.remove('dark');
+          svgEl.classList.remove('theme-dark');
+          svgEl.classList.add('theme-light');
+        }
+      }
+
+      // Inicializar tema
+      applyTheme(isDark);
+
+      // Alternar modo claro/oscuro
+      themeToggleBtn.addEventListener('click', () => {
+        isDark = !isDark;
+        applyTheme(isDark);
+      });
+
+      // Notificación Toast discreta
+      let toastTimeout;
+      function showToast(htmlText) {
+        clearTimeout(toastTimeout);
+        toastMessageEl.innerHTML = htmlText;
+        toastEl.classList.remove('translate-y-20', 'opacity-0');
+        toastEl.classList.add('translate-y-0', 'opacity-100');
+        toastTimeout = setTimeout(() => {
+          toastEl.classList.add('translate-y-20', 'opacity-0');
+          toastEl.classList.remove('translate-y-0', 'opacity-100');
+        }, 3000);
+      }
+
+      // Serializar SVG limpio y autónomo conservando el tema actual seleccionado
+      function getCleanSvgString() {
+        const clonedSvg = svgEl.cloneNode(true);
+        // Conservar únicamente la clase de tema activo y limpiar estados temporales de la UI
+        clonedSvg.setAttribute('class', isDark ? 'theme-dark' : 'theme-light');
+        clonedSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+
+        const serializer = new XMLSerializer();
+        let source = serializer.serializeToString(clonedSvg);
+        if (!source.startsWith('<?xml')) {
+          source = '<?xml version="1.0" encoding="UTF-8"?>\n' + source;
+        }
+        return source;
+      }
+
+      // Descargar archivo .SVG
+      downloadBtn.addEventListener('click', () => {
+        try {
+          const source = getCleanSvgString();
+          const blob = new Blob([source], { type: 'image/svg+xml;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = 'guaita-logo.svg';
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          showToast('Archivo <strong>guaita-logo.svg</strong> descargado');
+        } catch (err) {
+          console.error('Error al descargar el SVG:', err);
+        }
+      });
+
+      // Copiar código SVG limpio al portapapeles (con fallback execCommand)
+      copySvgBtn.addEventListener('click', () => {
+        try {
+          const source = getCleanSvgString();
+          const textarea = document.createElement('textarea');
+          textarea.value = source;
+          textarea.setAttribute('readonly', '');
+          textarea.style.position = 'fixed';
+          textarea.style.opacity = '0';
+          document.body.appendChild(textarea);
+          textarea.select();
+          document.execCommand('copy');
+          document.body.removeChild(textarea);
+
+          showToast('Código <strong>&lt;svg&gt;</strong> copiado al portapapeles');
+        } catch (err) {
+          console.error('Error al copiar el código SVG:', err);
+        }
+      });
+
+      // Forzar un parpadeo inmediato del párpado interno
+      let blinkTimeout;
+      blinkNowBtn.addEventListener('click', () => {
+        clearTimeout(blinkTimeout);
+        svgEl.classList.remove('force-blink');
+        // Reflow para reiniciar la animación CSS si se pulsa repetidamente
+        void svgEl.offsetWidth;
+        svgEl.classList.add('force-blink');
+
+        blinkTimeout = setTimeout(() => {
+          svgEl.classList.remove('force-blink');
+        }, 460);
+      });
+
+      // Pausar / Reanudar animación para inspección
+      pauseToggleBtn.addEventListener('click', () => {
+        isPaused = !isPaused;
+        if (isPaused) {
+          svgEl.classList.add('is-paused');
+          pauseIcon.classList.add('hidden');
+          playIcon.classList.remove('hidden');
+          pauseBtnText.textContent = 'Reanudar';
+          statusDot.classList.remove('bg-emerald-500');
+          statusDot.classList.add('bg-amber-500');
+          statusText.textContent = 'Animación en pausa';
+        } else {
+          svgEl.classList.remove('is-paused');
+          playIcon.classList.add('hidden');
+          pauseIcon.classList.remove('hidden');
+          pauseBtnText.textContent = 'Pausar';
+          statusDot.classList.remove('bg-amber-500');
+          statusDot.classList.add('bg-emerald-500');
+          statusText.textContent = 'Animación activa';
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

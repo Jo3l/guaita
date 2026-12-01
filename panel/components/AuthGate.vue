@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { TotpEnrollment } from "~/composables/useAuth";
-import logo from "~/assets/guaita-logo.png";
 
 const { state, login, setup, recover, reset } = useAuth();
 const { t } = useI18n();
@@ -141,7 +140,7 @@ async function copySecret() {
   <div class="auth">
     <section class="card">
       <header class="brand">
-        <img class="logo" :src="logo" alt="Guaita" />
+        <GuaitaLogo class="logo" />
         <div>
           <p class="muted small">
             <template v-if="step === 'setup'">{{ $t("auth.taglineSetup") }}</template>
@@ -249,10 +248,7 @@ async function copySecret() {
   height: 46px;
   width: auto;
   max-width: 180px;
-  border-radius: 9px;
-  object-fit: contain;
-  filter: var(--logo-filter, none);
-  transition: filter 0.3s;
+  flex: 0 0 auto;
 }
 h1 { margin: 0 0 2px; font-size: 18px; }
 .form { display: grid; gap: 12px; }
