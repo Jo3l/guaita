@@ -23,6 +23,8 @@
       :disabled="disabled"
       :readonly="readonly"
       :autocomplete="autocomplete"
+      :inputmode="inputmode"
+      :autofocus="autofocus"
       @input="onInput"
       @blur="$emit('blur', $event)"
       @keyup.enter="$emit('enter')"
@@ -42,6 +44,9 @@ const props = withDefaults(
     size?: "sm" | "md" | "lg";
     /// Hint for the password manager (`username`, `current-password`…).
     autocomplete?: string;
+    /// Mobile keyboard hint (`numeric`, `email`…).
+    inputmode?: "text" | "search" | "email" | "url" | "tel" | "numeric" | "decimal" | "none";
+    autofocus?: boolean;
   }>(),
   {
     modelValue: "",

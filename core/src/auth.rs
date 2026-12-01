@@ -152,12 +152,19 @@ struct Session {
     expires: Instant,
 }
 
+#[derive(Debug, Clone)]
+struct PendingTotp {
+    secret: String,
+    expires: Instant,
+}
+
 struct State {
     users: Vec<UserRecord>,
     sessions: HashMap<String, Session>,
     attempts: HashMap<String, VecDeque<Instant>>,
     resets: HashMap<String, ResetToken>,
     recoveries: HashMap<String, VecDeque<Instant>>,
+    pending_totp: HashMap<String, PendingTotp>,
 }
 
 pub struct Auth {
@@ -190,6 +197,7 @@ impl Auth {
                 attempts: HashMap::new(),
                 resets: HashMap::new(),
                 recoveries: HashMap::new(),
+                pending_totp: HashMap::new(),
             }),
         }
     }
@@ -354,6 +362,112 @@ impl Auth {
             );
         }
         Ok(session)
+    }
+
+    /// Starts TOTP enrollment for an existing account. The secret is kept pending until
+    /// [`Self::confirm_totp`] proves that the authenticator has it; a restart drops it.
+    pub fn begin_totp(&self, email: &str) -> Result<TotpEnrollment, AuthError> {
+        let email = email.trim().to_lowercase();
+        {
+            let mut state = self.state.lock().unwrap();
+            let user = state
+                .users
+                .iter()
+                .find(|user| user.email == email)
+                .ok_or_else(|| {
+                    AuthError::BadRequest("there is no account with that email".into())
+                })?;
+            if user.disabled {
+                return Err(AuthError::Forbidden("the account is disabled".into()));
+            }
+            if user.totp_secret.is_some() {
+                return Err(AuthError::BadRequest(
+                    "two-factor authentication is already enabled".into(),
+                ));
+            }
+            let now = Instant::now();
+            state
+                .pending_totp
+                .retain(|_, pending| pending.expires > now);
+        }
+
+        let secret = Secret::generate().to_base32();
+        let totp = build_totp(&secret)?;
+        let url = totp
+            .to_url()
+            .map_err(|err| AuthError::Internal(format!("otpauth: {err}")))?;
+        let enrollment = TotpEnrollment {
+            qr_svg: totp_qr(&url)?,
+            url,
+            secret,
+        };
+        self.state.lock().unwrap().pending_totp.insert(
+            email,
+            PendingTotp {
+                secret: enrollment.secret.clone(),
+                expires: Instant::now() + Duration::from_secs(10 * 60),
+            },
+        );
+        Ok(enrollment)
+    }
+
+    /// Finishes TOTP enrollment after checking a code from the pending secret.
+    pub fn confirm_totp(&self, email: &str, code: &str) -> Result<(), AuthError> {
+        let email = email.trim().to_lowercase();
+        let mut state = self.state.lock().unwrap();
+        let now = Instant::now();
+        state
+            .pending_totp
+            .retain(|_, pending| pending.expires > now);
+        let Some(pending) = state.pending_totp.get(&email).cloned() else {
+            return Err(AuthError::BadRequest(
+                "start the two-factor setup first".into(),
+            ));
+        };
+        if !verify_totp(&pending.secret, code) {
+            return Err(AuthError::Unauthorized("wrong verification code".into()));
+        }
+        let index = state
+            .users
+            .iter()
+            .position(|user| user.email == email && !user.disabled)
+            .ok_or_else(|| AuthError::Unauthorized("the account does not exist".into()))?;
+        state.users[index].totp_secret = Some(pending.secret);
+        self.save(&state.users)?;
+        state.pending_totp.remove(&email);
+        Ok(())
+    }
+
+    /// Turns TOTP off. Requires both the password and a current code.
+    pub fn disable_totp(
+        &self,
+        email: &str,
+        password: &str,
+        code: Option<&str>,
+    ) -> Result<(), AuthError> {
+        let email = email.trim().to_lowercase();
+        let mut state = self.state.lock().unwrap();
+        let index = state
+            .users
+            .iter()
+            .position(|user| user.email == email && !user.disabled)
+            .ok_or_else(|| AuthError::Unauthorized("the account does not exist".into()))?;
+        let user = &state.users[index];
+        if !verify_password(password, &user.password_hash) {
+            return Err(AuthError::Unauthorized("wrong password".into()));
+        }
+        let Some(secret) = user.totp_secret.as_deref() else {
+            return Err(AuthError::BadRequest(
+                "two-factor authentication is not enabled".into(),
+            ));
+        };
+        if !verify_totp(secret, code.unwrap_or("")) {
+            return Err(AuthError::Unauthorized("wrong verification code".into()));
+        }
+        state.users[index].totp_secret = None;
+        self.save(&state.users)?;
+        state.pending_totp.remove(&email);
+        Ok(())
     }
 
     pub fn valid(&self, token: &str) -> bool {
@@ -953,6 +1067,40 @@ mod tests {
             "{}",
             enrollment.url
         );
+    }
+
+    #[test]
+    fn totp_se_puede_activar_despues_del_alta() {
+        let (auth, _dir) = temp_auth();
+        let (session, _) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
+        let enrollment = auth.begin_totp(EMAIL).unwrap();
+        assert!(enrollment.qr_svg.starts_with("<svg"));
+
+        let totp = build_totp(&enrollment.secret).unwrap();
+        let code = totp.generate_current().to_string();
+        assert!(auth.confirm_totp(EMAIL, "000000").is_err());
+        auth.confirm_totp(EMAIL, &code).unwrap();
+        assert!(auth.status(Some(&session)).totp_enabled);
+        assert!(matches!(
+            auth.login("2.2.2.2", EMAIL, PASSWORD, None),
+            Err(AuthError::TotpRequired)
+        ));
+
+        assert!(
+            auth.disable_totp(EMAIL, "wrong-password", Some(&code))
+                .is_err()
+        );
+        let code = totp.generate_current().to_string();
+        auth.disable_totp(EMAIL, PASSWORD, Some(&code)).unwrap();
+        assert!(!auth.status(Some(&session)).totp_enabled);
+        assert!(auth.login("2.2.2.2", EMAIL, PASSWORD, None).is_ok());
+    }
+
+    #[test]
+    fn totp_no_se_activa_dos_veces() {
+        let (auth, _dir) = temp_auth();
+        auth.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
+        assert!(auth.begin_totp(EMAIL).is_err());
     }
 
     #[test]

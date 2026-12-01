@@ -629,7 +629,9 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             || method == Method::PUT
             || method == Method::PATCH
             || method == Method::DELETE;
-        if mutating && role.as_deref() != Some("admin") {
+        // Every account manages its own second factor; the rest of mutations stay admin-only.
+        let self_service = path.starts_with("/api/auth/totp/");
+        if mutating && role.as_deref() != Some("admin") && !self_service {
             return Ok(json_response(
                 StatusCode::FORBIDDEN,
                 json!({ "error": "this account is read-only" }),
@@ -713,6 +715,81 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                             );
                             auth_error(err)
                         }
+                    }
+                }
+                Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+            }
+        }
+        (&Method::POST, "/api/auth/totp/start") => {
+            let Some(email) = author.as_deref() else {
+                return Ok(json_response(
+                    StatusCode::UNAUTHORIZED,
+                    json!({ "error": "not authenticated" }),
+                ));
+            };
+            match app.auth.begin_totp(email) {
+                Ok(totp) => json_response(StatusCode::OK, json!({ "totp": totp })),
+                Err(err) => auth_error(err),
+            }
+        }
+        (&Method::POST, "/api/auth/totp/confirm") => {
+            let Some(email) = author.as_deref() else {
+                return Ok(json_response(
+                    StatusCode::UNAUTHORIZED,
+                    json!({ "error": "not authenticated" }),
+                ));
+            };
+            let ip = client_ip_from(req.headers());
+            match body_json(req).await {
+                Ok(value) => {
+                    let code = value["code"].as_str().unwrap_or_default();
+                    match app.auth.confirm_totp(email, code) {
+                        Ok(()) => {
+                            app.audit.record(
+                                Some(email),
+                                "totp.enabled",
+                                email,
+                                "enabled two-factor authentication",
+                                &ip,
+                            );
+                            json_response(
+                                StatusCode::OK,
+                                json!({ "ok": true, "totp_enabled": true }),
+                            )
+                        }
+                        Err(err) => auth_error(err),
+                    }
+                }
+                Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+            }
+        }
+        (&Method::POST, "/api/auth/totp/disable") => {
+            let Some(email) = author.as_deref() else {
+                return Ok(json_response(
+                    StatusCode::UNAUTHORIZED,
+                    json!({ "error": "not authenticated" }),
+                ));
+            };
+            let ip = client_ip_from(req.headers());
+            match body_json(req).await {
+                Ok(value) => {
+                    let password = value["password"].as_str().unwrap_or_default();
+                    let code = value["code"].as_str();
+                    match app.auth.disable_totp(email, password, code) {
+                        Ok(()) => {
+                            app.audit.record(
+                                Some(email),
+                                "totp.disabled",
+                                email,
+                                "disabled two-factor authentication",
+                                &ip,
+                            );
+                            json_response(
+                                StatusCode::OK,
+                                json!({ "ok": true, "totp_enabled": false }),
+                            )
+                        }
+                        Err(err) => auth_error(err),
                     }
                 }
                 Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),

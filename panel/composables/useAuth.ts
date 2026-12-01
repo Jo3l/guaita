@@ -134,7 +134,62 @@ export function useAuth() {
     }
   }
 
-  return { state, ready, refresh, login, setup, recover, reset, logout };
+  async function startTotp(): Promise<{ error?: string; totp?: TotpEnrollment }> {
+    try {
+      const res = await fetch("/admin/api/auth/totp/start", { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as ApiError & { totp?: TotpEnrollment };
+      if (!res.ok) return { error: errorText(data, res) };
+      return { totp: data.totp };
+    } catch (err) {
+      return { error: networkError(err) };
+    }
+  }
+
+  async function confirmTotp(code: string): Promise<string | null> {
+    try {
+      const res = await fetch("/admin/api/auth/totp/confirm", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: code.trim() }),
+      });
+      const data = (await res.json().catch(() => ({}))) as ApiError;
+      if (!res.ok) return errorText(data, res);
+      state.value.totp_enabled = true;
+      return null;
+    } catch (err) {
+      return networkError(err);
+    }
+  }
+
+  async function disableTotp(password: string, code: string): Promise<string | null> {
+    try {
+      const res = await fetch("/admin/api/auth/totp/disable", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password, code: code.trim() || null }),
+      });
+      const data = (await res.json().catch(() => ({}))) as ApiError;
+      if (!res.ok) return errorText(data, res);
+      state.value.totp_enabled = false;
+      return null;
+    } catch (err) {
+      return networkError(err);
+    }
+  }
+
+  return {
+    state,
+    ready,
+    refresh,
+    login,
+    setup,
+    recover,
+    reset,
+    logout,
+    startTotp,
+    confirmTotp,
+    disableTotp,
+  };
 }
 
 /// fetch that sends the session back to login if the core responds 401.

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
 import type { ThemeId } from "~/composables/useTheme";
+import type { TotpEnrollment } from "~/composables/useAuth";
 import { formatBytes } from "~/utils/bytes";
 
 type Health = {
@@ -49,10 +50,85 @@ type StorageResponse = { prefs: LogPrefs; disk: DiskInfo | null };
 const { currentTheme, setTheme, themes, THEME_META } = useTheme();
 const { locale, apply, locales } = useAppLocale();
 const { t } = useI18n();
-const { state } = useAuth();
+const { state, startTotp, confirmTotp, disableTotp } = useAuth();
 const route = useRoute();
 
 const tab = ref(route.query.tab === "storage" ? "storage" : "appearance");
+
+// ─── Account: self-service TOTP enrollment ───
+const totpOpen = ref(false);
+const totpEnrollment = ref<TotpEnrollment | null>(null);
+const totpCode = ref("");
+const totpBusy = ref(false);
+const totpError = ref<string | null>(null);
+const totpNotice = ref<string | null>(null);
+
+const totpDisableOpen = ref(false);
+const totpPassword = ref("");
+
+function resetTotpDialog() {
+  totpEnrollment.value = null;
+  totpCode.value = "";
+  totpPassword.value = "";
+  totpError.value = null;
+  totpBusy.value = false;
+}
+
+async function openTotp() {
+  resetTotpDialog();
+  totpNotice.value = null;
+  totpOpen.value = true;
+  totpBusy.value = true;
+  const result = await startTotp();
+  totpBusy.value = false;
+  if (result.error) {
+    totpError.value = result.error;
+    return;
+  }
+  totpEnrollment.value = result.totp ?? null;
+}
+
+async function confirmTotpSetup() {
+  totpError.value = null;
+  if (!totpCode.value.trim()) {
+    totpError.value = t("settings.totpCodeRequired");
+    return;
+  }
+  totpBusy.value = true;
+  const error = await confirmTotp(totpCode.value);
+  totpBusy.value = false;
+  if (error) {
+    totpError.value = error;
+    return;
+  }
+  totpOpen.value = false;
+  resetTotpDialog();
+  totpNotice.value = t("settings.totpEnabledNow");
+}
+
+function openTotpDisable() {
+  resetTotpDialog();
+  totpNotice.value = null;
+  totpDisableOpen.value = true;
+}
+
+async function confirmTotpDisable() {
+  totpError.value = null;
+  if (!totpPassword.value) {
+    totpError.value = t("settings.totpPasswordRequired");
+    return;
+  }
+  totpBusy.value = true;
+  const error = await disableTotp(totpPassword.value, totpCode.value);
+  totpBusy.value = false;
+  if (error) {
+    totpError.value = error;
+    return;
+  }
+  totpDisableOpen.value = false;
+  resetTotpDialog();
+  totpNotice.value = t("settings.totpDisabledNow");
+}
 
 const panes = computed(() => [
   { name: "appearance", label: t("settings.tabAppearance") },
@@ -327,8 +403,17 @@ function setAlertPercent(value: number) {
               <STag :variant="state.totp_enabled ? 'success' : 'default'">
                 {{ state.totp_enabled ? $t("settings.totpEnabled") : $t("settings.totpDisabled") }}
               </STag>
+              <SButton
+                v-if="!state.dev"
+                size="sm"
+                :variant="state.totp_enabled ? 'danger' : 'primary'"
+                :label="state.totp_enabled ? $t('settings.totpDisable') : $t('settings.totpEnable')"
+                @click="state.totp_enabled ? openTotpDisable() : openTotp()"
+              />
             </div>
           </div>
+          <SAlert v-if="totpNotice" variant="success">{{ totpNotice }}</SAlert>
+          <p class="muted small">{{ $t("settings.totpHint") }}</p>
           <p class="muted small">{{ $t("settings.passwordNote") }}</p>
         </div>
       </STabPane>
@@ -362,6 +447,67 @@ function setAlertPercent(value: number) {
         </div>
       </STabPane>
     </section>
+
+    <SDialog v-model="totpOpen" :title="$t('settings.totpEnableTitle')">
+      <form class="form" @submit.prevent="confirmTotpSetup">
+        <p class="muted small">{{ $t("settings.totpScan") }}</p>
+        <QrCode
+          v-if="totpEnrollment?.qr_svg"
+          :svg="totpEnrollment.qr_svg"
+          :label="$t('settings.totpQrAlt')"
+        />
+        <p v-else-if="totpBusy" class="muted small">{{ $t("settings.totpPreparing") }}</p>
+        <SFormItem :label="$t('settings.totpSecret')">
+          <SInput :model-value="totpEnrollment?.secret ?? ''" readonly />
+        </SFormItem>
+        <SFormItem :label="$t('settings.totpCodeLabel')">
+          <SInput
+            v-model="totpCode"
+            placeholder="123456"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            autofocus
+          />
+        </SFormItem>
+        <SAlert v-if="totpError" variant="error">{{ totpError }}</SAlert>
+        <div class="dialog-actions">
+          <SButton :label="$t('common.cancel')" @click="totpOpen = false" />
+          <SButton
+            :label="$t('settings.totpConfirm')"
+            variant="primary"
+            native-type="submit"
+            :loading="totpBusy"
+          />
+        </div>
+      </form>
+    </SDialog>
+
+    <SDialog v-model="totpDisableOpen" :title="$t('settings.totpDisableTitle')">
+      <form class="form" @submit.prevent="confirmTotpDisable">
+        <p class="muted small">{{ $t("settings.totpDisableText") }}</p>
+        <SFormItem :label="$t('settings.password')">
+          <SInput v-model="totpPassword" type="password" autocomplete="current-password" />
+        </SFormItem>
+        <SFormItem :label="$t('settings.totpCodeLabel')">
+          <SInput
+            v-model="totpCode"
+            placeholder="123456"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+          />
+        </SFormItem>
+        <SAlert v-if="totpError" variant="error">{{ totpError }}</SAlert>
+        <div class="dialog-actions">
+          <SButton :label="$t('common.cancel')" @click="totpDisableOpen = false" />
+          <SButton
+            :label="$t('settings.totpDisable')"
+            variant="danger"
+            native-type="submit"
+            :loading="totpBusy"
+          />
+        </div>
+      </form>
+    </SDialog>
   </div>
 </template>
 
@@ -387,6 +533,8 @@ function setAlertPercent(value: number) {
 .rows { display: grid; gap: 6px; }
 .row { display: flex; align-items: center; gap: 10px; font-size: 13px; }
 .row .muted { min-width: 120px; }
+.form { display: grid; gap: 10px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
 /* Log partition usage */
 .usage { display: grid; gap: 6px; }
