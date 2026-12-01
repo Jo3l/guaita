@@ -44,6 +44,7 @@
   },
   "auth": {
     "taglineSetup": "First run: create the panel account.",
+    "taglineTotp": "Two-factor authentication",
     "taglineRecover": "Recover your password",
     "taglineReset": "New password",
     "taglineLogin": "Panel sign-in",
@@ -63,7 +64,9 @@
     "backToSignIn": "Back to sign-in",
     "newPasswordMin": "New password (at least 10 characters)",
     "changePassword": "Change password",
-    "accountCreated": "Account created. Add this secret to your authenticator before continuing: it will not be shown again.",
+    "accountCreated": "Account created. The QR and secret are shown only this time.",
+    "scanQr": "Scan the QR with your authenticator app, or enter the secret by hand.",
+    "qrAlt": "QR code to add Guaita to your authenticator app",
     "secret": "Secret (base32)",
     "copySecret": "Copy secret",
     "otpauthUrl": "otpauth URL",

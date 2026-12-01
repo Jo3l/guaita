@@ -144,6 +144,7 @@ async function copySecret() {
         <div>
           <p class="muted small">
             <template v-if="step === 'setup'">{{ $t("auth.taglineSetup") }}</template>
+            <template v-else-if="step === 'totp'">{{ $t("auth.taglineTotp") }}</template>
             <template v-else-if="step === 'recover'">{{ $t("auth.taglineRecover") }}</template>
             <template v-else-if="step === 'reset'">{{ $t("auth.taglineReset") }}</template>
             <template v-else>{{ $t("auth.taglineLogin") }}</template>
@@ -219,6 +220,14 @@ async function copySecret() {
         <SAlert variant="success">
           {{ $t("auth.accountCreated") }}
         </SAlert>
+        <div
+          v-if="enrollment?.qr_svg"
+          class="qr"
+          role="img"
+          :aria-label="$t('auth.qrAlt')"
+          v-html="enrollment.qr_svg"
+        />
+        <p class="muted small qr-help">{{ $t("auth.scanQr") }}</p>
         <SFormItem :label="$t('auth.secret')">
           <SInput :model-value="enrollment?.secret ?? ''" readonly />
         </SFormItem>
@@ -260,6 +269,20 @@ h1 { margin: 0 0 2px; font-size: 18px; }
 .form { display: grid; gap: 12px; }
 .small { font-size: 12px; }
 .muted { color: var(--s-text-secondary); }
+.qr {
+  width: min(240px, 100%);
+  margin: 2px auto 4px;
+  padding: 10px;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 1px 0 rgb(0 0 0 / 8%);
+}
+.qr :deep(svg) {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.qr-help { text-align: center; margin: 0 0 12px; }
 .link {
   justify-self: start;
   background: none;

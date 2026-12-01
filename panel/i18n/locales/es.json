@@ -44,6 +44,7 @@
   },
   "auth": {
     "taglineSetup": "Primer acceso: crea la cuenta del panel.",
+    "taglineTotp": "Verificación en dos pasos",
     "taglineRecover": "Recuperar la contraseña",
     "taglineReset": "Nueva contraseña",
     "taglineLogin": "Acceso al panel",
@@ -63,7 +64,9 @@
     "backToSignIn": "Volver al acceso",
     "newPasswordMin": "Nueva contraseña (mínimo 10 caracteres)",
     "changePassword": "Cambiar contraseña",
-    "accountCreated": "Cuenta creada. Añade este secreto a tu autenticador antes de continuar: no se vuelve a mostrar.",
+    "accountCreated": "Cuenta creada. El QR y el secreto solo se muestran esta vez.",
+    "scanQr": "Escanea el QR con tu aplicación de autenticación o introduce el secreto a mano.",
+    "qrAlt": "Código QR para añadir Guaita a tu aplicación de autenticación",
     "secret": "Secreto (base32)",
     "copySecret": "Copiar secreto",
     "otpauthUrl": "URL otpauth",

@@ -14,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
+use qrcode::QrCode;
+use qrcode::render::svg;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use totp_rs::{Algorithm, Builder, Secret, Totp};
@@ -47,6 +49,8 @@ pub struct TotpEnrollment {
     pub secret: String,
     /// `otpauth://totp/...` for the QR code.
     pub url: String,
+    /// Inline SVG of [`Self::url`], ready to display without extra dependencies.
+    pub qr_svg: String,
 }
 
 /// One account as the panel sees it: never the hash, never the TOTP secret.
@@ -236,11 +240,13 @@ impl Auth {
             let secret = Secret::generate();
             let encoded = secret.to_base32();
             let totp = build_totp(&encoded)?;
+            let url = totp
+                .to_url()
+                .map_err(|err| AuthError::Internal(format!("otpauth: {err}")))?;
             enrollment = Some(TotpEnrollment {
                 secret: encoded.clone(),
-                url: totp
-                    .to_url()
-                    .map_err(|err| AuthError::Internal(format!("otpauth: {err}")))?,
+                qr_svg: totp_qr(&url)?,
+                url,
             });
             totp_secret = Some(encoded);
         }
@@ -645,6 +651,20 @@ fn has_admin(users: &[UserRecord]) -> bool {
         .any(|user| user.role == Role::Admin && !user.disabled)
 }
 
+/// The enrollment QR is rendered once, on first setup, so it travels with the
+/// `otpauth://` URL and the panel does not need a JavaScript QR library.
+fn totp_qr(url: &str) -> Result<String, AuthError> {
+    let code =
+        QrCode::new(url.as_bytes()).map_err(|err| AuthError::Internal(format!("qr: {err}")))?;
+    let svg = code
+        .render::<svg::Color>()
+        .quiet_zone(true)
+        .min_dimensions(240, 240)
+        .build();
+    // The panel injects this into HTML: the XML declaration is noise there.
+    Ok(svg.replacen(r#"<?xml version="1.0" standalone="yes"?>"#, "", 1))
+}
+
 fn valid_session(state: &mut State, token: &str) -> bool {
     let now = Instant::now();
     state.sessions.retain(|_, session| session.expires > now);
@@ -923,6 +943,11 @@ mod tests {
         let totp = build_totp(&enrollment.secret).unwrap();
         let code = totp.generate_current().to_string();
         assert!(auth.login("1.1.1.1", EMAIL, PASSWORD, Some(&code)).is_ok());
+        assert!(
+            enrollment.qr_svg.starts_with("<svg"),
+            "the QR is inline SVG, without the XML declaration"
+        );
+        assert!(enrollment.qr_svg.contains("fill=\"#fff\""));
         assert!(
             enrollment.url.starts_with("otpauth://totp/"),
             "{}",

@@ -11,6 +11,7 @@ export type AuthStatus = {
 export type TotpEnrollment = {
   secret: string;
   url: string;
+  qr_svg: string;
 };
 
 type ApiError = { error?: string; retry_after?: number; totp_required?: boolean };
