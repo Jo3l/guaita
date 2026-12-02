@@ -1,0 +1,360 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<svg
+          id="guaita-logo-light"
+    xmlns="http://www.w3.org/2000/svg"
+    viewBox="0 0 580 220"
+    width="580"
+    height="220"
+    role="img"
+    aria-labelledby="guaita-logo-title guaita-logo-desc"
+  >
+          <title id="guaita-logo-title">Guaita</title>
+          <desc id="guaita-logo-desc">Guaita wordmark: lowercase geometric letters. The inner circle of the letter g is an eye that slowly looks from side to side and blinks behind an inner eyelid, while the outer ring stays still.</desc>
+
+          <!-- Estilos embebidos en el SVG para autonomía 100% al descargar o incrustar -->
+          <style>
+            /* Guaita logo — dark ink for light backgrounds. Static palette: the README picks the file
+               that matches the background, the eye keeps its own colours. */
+            .guaita-stroke { stroke: #18181b; }
+            .guaita-fill { fill: #18181b; }
+            .guaita-sclera { fill: #fafafa; }
+            .guaita-iris-outer { fill: #1e3a8a; }
+            .guaita-iris-inner { fill: #3730a3; }
+            .guaita-pupil { fill: #09090b; }
+            .guaita-glint { fill: #ffffff; }
+            .guaita-eyelid-fill { fill: #27272a; }
+            .guaita-eyelid-lash { stroke: #18181b; }
+
+            @keyframes guaitaLookAround {
+              0%, 27% {
+                transform: translate(0px, 0px);
+              }
+              32%, 47% {
+                transform: translate(-11px, -1px);
+              }
+              52%, 66% {
+                transform: translate(0px, 0px);
+              }
+              71%, 86% {
+                transform: translate(11px, -1px);
+              }
+              91%, 100% {
+                transform: translate(0px, 0px);
+              }
+            }
+
+            /* =====================================================================
+               ANIMACIÓN 2: Párpado superior interno (8s)
+               Se desliza hacia abajo dentro del clipPath circular para cerrar el ojo
+               y vuelve a subir. El anillo exterior de la "g" NO se mueve.
+               ===================================================================== */
+            @keyframes guaitaUpperLid {
+              0%, 42%, 49%, 88%, 95%, 100% {
+                transform: translateY(-64px);
+              }
+              45.5%, 91.5% {
+                transform: translateY(0px);
+              }
+            }
+
+            /* Ligero ascenso del párpado inferior para un cierre natural */
+            @keyframes guaitaLowerLid {
+              0%, 42%, 49%, 88%, 95%, 100% {
+                transform: translateY(64px);
+              }
+              45.5%, 91.5% {
+                transform: translateY(44px);
+              }
+            }
+
+            /* Parpadeo forzado manualmente desde la interfaz */
+            @keyframes guaitaManualUpperLid {
+              0%, 100% { transform: translateY(-64px); }
+              45%, 55% { transform: translateY(0px); }
+            }
+            @keyframes guaitaManualLowerLid {
+              0%, 100% { transform: translateY(64px); }
+              45%, 55% { transform: translateY(44px); }
+            }
+
+            .eye-gaze-group {
+              animation: guaitaLookAround 11s ease-in-out infinite;
+              will-change: transform;
+            }
+
+            .eye-upper-lid {
+              transform: translateY(-64px);
+              animation: guaitaUpperLid 8s ease-in-out infinite;
+              will-change: transform;
+            }
+
+            .eye-lower-lid {
+              transform: translateY(64px);
+              animation: guaitaLowerLid 8s ease-in-out infinite;
+              will-change: transform;
+            }
+
+            /* Estado de pausa para inspección */
+            .is-paused .eye-gaze-group,
+            .is-paused .eye-upper-lid,
+            .is-paused .eye-lower-lid {
+              animation-play-state: paused;
+            }
+
+            /* Clase temporal para disparar parpadeo manual */
+            .force-blink .eye-upper-lid {
+              animation: guaitaManualUpperLid 0.42s ease-in-out 1 !important;
+            }
+            .force-blink .eye-lower-lid {
+              animation: guaitaManualLowerLid 0.42s ease-in-out 1 !important;
+            }
+          
+            /* Respect the reader: the logo is decorative motion, never information. */
+            @media (prefers-reduced-motion: reduce) {
+              .eye-gaze-group,
+              .eye-lid-upper,
+              .eye-lid-lower,
+              .eyelid-upper-inner,
+              .eyelid-lower-inner {
+                animation: none !important;
+              }
+            }
+          </style>
+
+          <defs>
+            <!-- ClipPath circular exacto del interior del anillo de la "g"
+                 Anillo exterior en (84, 94) con r=36 y stroke-width=15 -> borde interior en r=28.5 -->
+            <clipPath id="guaitaCircleEyeClip">
+              <circle cx="84" cy="94" r="29" />
+            </clipPath>
+
+            <!-- Sombra interna muy sutil bajo el borde superior del círculo para dar profundidad ocular -->
+            <radialGradient id="scleraDepth" cx="50%" cy="45%" r="55%">
+              <stop offset="72%" stop-color="#ffffff" stop-opacity="0" />
+              <stop offset="100%" stop-color="#09090b" stop-opacity="0.12" />
+            </radialGradient>
+          </defs>
+
+          <!-- =================================================================
+               LETRA "g"
+               1) Todo el interior del círculo superior (cx=84, cy=94) es el OJO.
+               2) El anillo circular exterior y el asta descendente permanecen
+                  100% fijos, sólidos y estáticos en todo momento.
+               ================================================================= -->
+          <g id="letter-g">
+            <!-- INTERIOR DEL OJO (Recortado exactamente al círculo interior de la "g") -->
+            <g clip-path="url(#guaitaCircleEyeClip)">
+              <!-- Esclerótica completa ocupando todo el círculo interior -->
+              <circle
+                class="guaita-sclera"
+                cx="84"
+                cy="94"
+                r="29.5"
+              />
+
+              <!-- Grupo móvil de la mirada: Iris + Pupila + Reflejos especulares -->
+              <g class="eye-gaze-group">
+                <!-- Corona exterior del iris (azul cobalto profundo) -->
+                <circle
+                  class="guaita-iris-outer"
+                  cx="84"
+                  cy="94"
+                  r="15"
+                />
+                <!-- Interior luminoso del iris (azul índigo) -->
+                <circle
+                  class="guaita-iris-inner"
+                  cx="84"
+                  cy="94"
+                  r="12.2"
+                />
+                <!-- Pupila central -->
+                <circle
+                  class="guaita-pupil"
+                  cx="84"
+                  cy="94"
+                  r="7.4"
+                />
+                <!-- Reflejo especular principal de luz -->
+                <circle
+                  class="guaita-glint"
+                  cx="78.8"
+                  cy="88.8"
+                  r="3.1"
+                />
+                <!-- Segundo micro-reflejo de luz -->
+                <circle
+                  class="guaita-glint"
+                  cx="88.8"
+                  cy="98.8"
+                  r="1.3"
+                  opacity="0.9"
+                />
+              </g>
+
+              <!-- Sombreado esférico sutil en el borde del globo ocular -->
+              <circle
+                cx="84"
+                cy="94"
+                r="29"
+                fill="url(#scleraDepth)"
+                pointer-events="none"
+              />
+
+              <!-- PÁRPADO SUPERIOR INTERNO (se desliza hacia abajo para cerrar el ojo) -->
+              <g class="eye-upper-lid">
+                <path
+                  class="guaita-eyelid-fill"
+                  d="M 48 58 L 120 58 L 120 112 Q 84 123 48 112 Z"
+                />
+                <!-- Borde/línea curva del párpado superior -->
+                <path
+                  class="guaita-eyelid-lash"
+                  d="M 48 112 Q 84 123 120 112"
+                  fill="none"
+                  stroke-width="3.5"
+                  stroke-linecap="round"
+                />
+              </g>
+
+              <!-- PÁRPADO INFERIOR INTERNO (encuentro sutil en la parte baja al cerrar) -->
+              <g class="eye-lower-lid">
+                <path
+                  class="guaita-eyelid-fill"
+                  d="M 48 68 Q 84 61 120 68 L 120 132 L 48 132 Z"
+                />
+                <path
+                  class="guaita-eyelid-lash"
+                  d="M 48 68 Q 84 61 120 68"
+                  fill="none"
+                  stroke-width="2.5"
+                  stroke-linecap="round"
+                />
+              </g>
+            </g>
+
+            <!-- ESTRUCTURA ESTÁTICA DE LA "g" (Anillo circular + Asta descendente) -->
+            <!-- Asta derecha y gancho inferior descendente -->
+            <path
+              class="guaita-stroke"
+              d="M 120 62 L 120 144 C 120 168, 103 180, 82 180 C 66 180, 54 173, 49 162"
+              fill="none"
+              stroke-width="15"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <!-- Anillo circular exterior de la "g" (100% fijo y sólido) -->
+            <circle
+              class="guaita-stroke"
+              cx="84"
+              cy="94"
+              r="36"
+              fill="none"
+              stroke-width="15"
+            />
+          </g>
+
+          <!-- =================================================================
+               LETRA "u" — Geométrica, equilibrada y con grosor de trazo uniforme
+               ================================================================= -->
+          <g id="letter-u">
+            <path
+              class="guaita-stroke"
+              d="M 156 62 L 156 104 C 156 121, 167 130, 183 130 C 199 130, 210 121, 210 104 L 210 62"
+              fill="none"
+              stroke-width="15"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path
+              class="guaita-stroke"
+              d="M 210 104 L 210 128"
+              fill="none"
+              stroke-width="15"
+              stroke-linecap="round"
+            />
+          </g>
+
+          <!-- =================================================================
+               LETRA "a" — Círculo armónico a juego con la "g"
+               ================================================================= -->
+          <g id="letter-a-1">
+            <circle
+              class="guaita-stroke"
+              cx="278"
+              cy="94"
+              r="36"
+              fill="none"
+              stroke-width="15"
+            />
+            <path
+              class="guaita-stroke"
+              d="M 314 62 L 314 128"
+              fill="none"
+              stroke-width="15"
+              stroke-linecap="round"
+            />
+          </g>
+
+          <!-- =================================================================
+               LETRA "i" — Trazo limpio con punto geométrico
+               ================================================================= -->
+          <g id="letter-i">
+            <circle
+              class="guaita-fill"
+              cx="352"
+              cy="34"
+              r="9"
+            />
+            <path
+              class="guaita-stroke"
+              d="M 352 62 L 352 128"
+              fill="none"
+              stroke-width="15"
+              stroke-linecap="round"
+            />
+          </g>
+
+          <!-- =================================================================
+               LETRA "t" — Asta vertical con remate curvo y travesaño horizontal
+               ================================================================= -->
+          <g id="letter-t">
+            <path
+              class="guaita-stroke"
+              d="M 402 36 L 402 112 C 402 124, 409 130, 421 130 L 427 130"
+              fill="none"
+              stroke-width="15"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path
+              class="guaita-stroke"
+              d="M 384 62 L 426 62"
+              fill="none"
+              stroke-width="14.5"
+              stroke-linecap="round"
+            />
+          </g>
+
+          <!-- =================================================================
+               LETRA "a" — Cierre simétrico de la palabra "guaita"
+               ================================================================= -->
+          <g id="letter-a-2">
+            <circle
+              class="guaita-stroke"
+              cx="492"
+              cy="94"
+              r="36"
+              fill="none"
+              stroke-width="15"
+            />
+            <path
+              class="guaita-stroke"
+              d="M 528 62 L 528 128"
+              fill="none"
+              stroke-width="15"
+              stroke-linecap="round"
+            />
+          </g>
+        </svg>

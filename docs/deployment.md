@@ -53,7 +53,7 @@ cross-compilation surprises.
 ```
 /interface/veth/add name=veth-guaita address=172.20.0.2/24 gateway=172.20.0.1
 /interface/bridge/port/add bridge=bridge-lan interface=veth-guaita
-/container/add remote-image=ghcr.io/USUARIO/guaita:latest interface=veth-guaita \
+/container/add remote-image=ghcr.io/jo3l/guaita:latest interface=veth-guaita \
     root-dir=guaita/rootfs mounts=guaita-data
 /ip/firewall/nat/add chain=dstnat protocol=tcp dst-port=80,443 action=dst-nat to-addresses=172.20.0.2
 ```
@@ -101,7 +101,7 @@ None of this is edited by hand: the core is the only writer of `nginx/`.
 ## Updating
 
 ```
-docker pull ghcr.io/USUARIO/guaita:latest
+docker pull ghcr.io/jo3l/guaita:latest
 # recreate the container with the same /data
 ```
 
