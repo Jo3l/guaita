@@ -183,6 +183,10 @@ nginx en el plano de datos; core propio en Rust; panel Nuxt 3.
 
 - Componentes `S*` **portados tal cual** desde TransMule (mismo código GPL-3.0, misma API
   visual y mismas clases). Temas tron y sark primero; `florida` es propio (PortWatch VI).
+- **Tema por defecto: `rustgrid-light`**. La primera visita no tiene preferencia guardada y el
+  panel abre en la paleta clara de RustGrid; a partir de ahí manda `guaita-theme` en
+  `localStorage`. `nuxt.config.ts` lleva un script inline que pone `data-theme` antes del primer
+  pintado: sin él la SPA arranca sin variables `--s-*` y se ve sin estilos hasta hidratar.
 - Sin SSR: `nuxt generate`. API en el mismo origen, sin CORS.
 - Formularios con "añadir" en modal, tablas con acciones, menús contextuales.
 - `SButton` renderiza `type="button"` por defecto (`nativeType`): dentro de un `<form>` hay que

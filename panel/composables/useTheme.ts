@@ -31,8 +31,14 @@ export const THEME_META: Record<
 
 const STORAGE_KEY = "guaita-theme";
 
+/**
+ * First run has nothing saved: open in the neutral light palette instead of neon on
+ * black. Any choice made in Settings wins from then on.
+ */
+export const DEFAULT_THEME: ThemeId = "rustgrid-light";
+
 export function useTheme() {
-  const currentTheme = useState<ThemeId>("theme", () => "tron");
+  const currentTheme = useState<ThemeId>("theme", () => DEFAULT_THEME);
 
   function setTheme(id: ThemeId) {
     currentTheme.value = id;
@@ -45,7 +51,7 @@ export function useTheme() {
   function loadTheme() {
     if (!import.meta.client) return;
     const saved = localStorage.getItem(STORAGE_KEY) as ThemeId | null;
-    setTheme(saved && THEMES.includes(saved) ? saved : "tron");
+    setTheme(saved && THEMES.includes(saved) ? saved : DEFAULT_THEME);
   }
 
   return { currentTheme, setTheme, loadTheme, themes: THEMES, THEME_META };

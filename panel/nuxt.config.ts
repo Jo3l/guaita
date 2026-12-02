@@ -30,6 +30,16 @@ export default defineNuxtConfig({
       title: "Guaita",
       meta: [{ name: "viewport", content: "width=device-width, initial-scale=1" }],
       link: [{ rel: "icon", href: "data:," }],
+      script: [
+        {
+          // Client-only build: without this the first paint has no `--s-*` variables at
+          // all. The plugin corrects an unknown saved id right after hydration.
+          innerHTML:
+            'try{var t=localStorage.getItem("guaita-theme")||"rustgrid-light";' +
+            "document.documentElement.dataset.theme=t}" +
+            'catch(e){document.documentElement.dataset.theme="rustgrid-light"}',
+        },
+      ],
     },
   },
 
