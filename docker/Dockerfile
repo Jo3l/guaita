@@ -7,6 +7,8 @@
 ARG RUST_IMAGE=rust:1.100-slim-bookworm
 ARG NODE_IMAGE=node:24-slim
 ARG NGINX_IMAGE=nginx:1.29-bookworm
+# Outbound tunnel for installations behind CGNAT. Apache-2.0, official builds.
+ARG CLOUDFLARED_VERSION=2026.11.2
 
 # ── panel: Nuxt generates static files (no SSR, no Node at runtime) ────────────────────────────
 # It runs on the runner platform: the result does not depend on the architecture.
@@ -38,6 +40,28 @@ RUN find src -name '*.rs' -exec touch {} + \
 
 # ── runtime: nginx from the official repository (1.29 ships `http2 on;`, stream and auth_basic) ──────
 FROM ${NGINX_IMAGE} AS runtime
+ARG TARGETARCH
+ARG CLOUDFLARED_VERSION
+
+# cloudflared is the only third-party binary besides nginx (AGENTS.md): the core supervises it
+# only when the user saves a tunnel token. It is downloaded for the target architecture so the
+# multi-arch image (amd64, arm64, arm/v7) works out of the box.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl ca-certificates; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in \
+        amd64|arm64) ;; \
+        arm|armhf) arch=armhf ;; \
+        *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /usr/local/bin/cloudflared \
+        "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-${arch}"; \
+    chmod 0755 /usr/local/bin/cloudflared; \
+    rm -rf /var/lib/apt/lists/*; \
+    cloudflared --version
+# curl stays: it is a few hundred KB, keeps the classic CA bundle explicit (the core verifies
+# https upstreams with the system roots) and is the only way to debug a tunnel from inside.
 
 ENV GUAITA_DATA_DIR=/data \
     GUAITA_API_ADDR=127.0.0.1:3080 \

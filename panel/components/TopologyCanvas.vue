@@ -15,13 +15,17 @@ const props = defineProps<{
   networks?: NetworkInterface[];
   hasTailscale?: boolean;
   tailscale?: string[];
+  /** Public (egress) address: what clients type, before the router forwards it. */
+  publicIp?: string | null;
+  /** Cloudflare Tunnel: the ingress is Cloudflare, not the public IP. */
+  tunnel?: { active: boolean; running: boolean; restarts: number; source: string } | null;
 }>();
 
 const emit = defineEmits<{ open: [id: string] }>();
 
 const { t, locale } = useI18n();
 
-type Kind = "ingress" | "tailscale" | "nginx" | "host" | "target";
+type Kind = "ingress" | "tailscale" | "tunnel" | "nginx" | "host" | "target";
 type Node = {
   kind: Kind;
   x: number;
@@ -50,7 +54,7 @@ const W_TS = 132;
 const W_NGINX = 138;
 const W_HOST = 188;
 const W_TARGET = 178;
-const H_INGRESS = 104;
+const H_INGRESS = 112;
 const H_HOST = 68;
 const H_TARGET = 42;
 
@@ -82,10 +86,24 @@ function shortUrl(url: string): string {
   return url.replace(/^https?:\/\//, "").replace(/\/$/, "");
 }
 
+/** A child that keeps dying is not "running": the panel shows the retry, not the last tick. */
+function tunnelBadge(): string {
+  if (!props.tunnel?.running) return t("diagram.tunnelStopped");
+  if ((props.tunnel.restarts ?? 0) > 0) return t("diagram.tunnelRetrying");
+  return t("diagram.tunnelRunning");
+}
+
+function tunnelTone(): "accent" | "warning" | "danger" {
+  if (!props.tunnel?.running) return "danger";
+  if ((props.tunnel.restarts ?? 0) > 0) return "warning";
+  return "accent";
+}
+
 function badgesOf(host: DiagramHost): string {
   const tags: string[] = [];
   // Strategy first: if something must be cut, the least useful goes.
   if (targetsOf(host).length > 1) tags.push(balanceLabel(host.balance));
+  if (host.tunnel) tags.push(t("diagram.badgeTunnel"));
   if (host.tls) tags.push("TLS");
   if (host.acme) tags.push("ACME");
   if (host.grpc) tags.push("gRPC");
@@ -109,11 +127,23 @@ function layout() {
     bands.push({ id: host.id, top: y, height, targets });
     y += height;
   }
-  worldH = Math.max(y + PAD, 200);
+  // Column between internet and nginx: both private access (Tailscale) and the tunnel can
+  // be present, so they stack instead of replacing each other.
+  const extraKinds: ("tailscale" | "tunnel")[] = [];
+  if (props.hasTailscale) extraKinds.push("tailscale");
+  if (props.tunnel?.active) extraKinds.push("tunnel");
+  const extraH = 80;
+  const extraGap = 14;
+  const extrasTotal = extraKinds.length
+    ? extraKinds.length * extraH + (extraKinds.length - 1) * extraGap
+    : 0;
+  worldH = Math.max(y + PAD, extrasTotal + PAD * 2, 200);
 
   const ingressX = PAD;
-  const tsX = ingressX + W_INGRESS + GAP_X;
-  const nginxX = props.hasTailscale ? tsX + W_TS + GAP_X : ingressX + W_INGRESS + GAP_X;
+  const extraX = ingressX + W_INGRESS + GAP_X;
+  const nginxX = extraKinds.length
+    ? extraX + W_TS + GAP_X
+    : ingressX + W_INGRESS + GAP_X;
   const hostX = nginxX + W_NGINX + GAP_X;
   const targetX = hostX + W_HOST + GAP_X;
   worldW = targetX + W_TARGET + PAD;
@@ -130,19 +160,38 @@ function layout() {
     badges: "",
     tone: "accent",
   });
-  if (props.hasTailscale) {
-    nodes.push({
-      kind: "tailscale",
-      key: "tailscale",
-      x: tsX,
-      y: worldH / 2 - 40,
-      w: W_TS,
-      h: 80,
-      title: t("diagram.tailscale"),
-      sub: (props.tailscale ?? []).slice(0, 2).join(", ") || t("diagram.noData"),
-      badges: t("diagram.tailscaleBadge"),
-      tone: "accent",
-    });
+  if (extraKinds.length) {
+    let extraY = worldH / 2 - extrasTotal / 2;
+    for (const kind of extraKinds) {
+      if (kind === "tailscale") {
+        nodes.push({
+          kind,
+          key: "tailscale",
+          x: extraX,
+          y: extraY,
+          w: W_TS,
+          h: extraH,
+          title: t("diagram.tailscale"),
+          sub: (props.tailscale ?? []).slice(0, 2).join(", ") || t("diagram.noData"),
+          badges: t("diagram.tailscaleBadge"),
+          tone: "accent",
+        });
+      } else {
+        nodes.push({
+          kind,
+          key: "tunnel",
+          x: extraX,
+          y: extraY,
+          w: W_TS,
+          h: extraH,
+          title: "Cloudflare",
+          sub: t("diagram.tunnelSub"),
+          badges: tunnelBadge(),
+          tone: tunnelTone(),
+        });
+      }
+      extraY += extraH + extraGap;
+    }
   }
 
   const enabledNets = (props.networks ?? []).filter(
@@ -164,21 +213,14 @@ function layout() {
     badges: props.nginx?.running ? `${props.nginx.server_blocks} server{}${netLabel}` : t("diagram.stopped"),
     tone: props.nginx?.running ? "accent" : "danger",
   });
-  if (props.hasTailscale) {
-    edges.push({ from: "ingress", to: "tailscale", dashed: false, tone: "accent" });
-    edges.push({
-      from: "tailscale",
-      to: "nginx",
-      dashed: false,
-      tone: props.nginx?.running ? "accent" : "danger",
-    });
+  const nginxTone = props.nginx?.running ? "accent" : "danger";
+  if (extraKinds.length) {
+    for (const kind of extraKinds) {
+      edges.push({ from: "ingress", to: kind, dashed: false, tone: "accent" });
+      edges.push({ from: kind, to: "nginx", dashed: false, tone: nginxTone });
+    }
   } else {
-    edges.push({
-      from: "ingress",
-      to: "nginx",
-      dashed: false,
-      tone: props.nginx?.running ? "accent" : "danger",
-    });
+    edges.push({ from: "ingress", to: "nginx", dashed: false, tone: nginxTone });
   }
 
   for (const [i, host] of hosts.entries()) {
@@ -355,7 +397,7 @@ function draw(t: number) {
     if (node.kind === "ingress") {
       ctx.save();
       ctx.globalAlpha = hovered !== null && !linked.has(node.key) ? 0.35 : 1;
-      drawInternetBox(ctx, node, t, isHover, c);
+      drawInternetBox(ctx, node, t, isHover, c, props.publicIp ?? null);
       ctx.restore();
       continue;
     }
@@ -364,7 +406,13 @@ function draw(t: number) {
       ? (props.nginx?.running ? c.ok : c.danger)
       : node.kind === "tailscale"
         ? c.accent
-        : isHover
+        : node.kind === "tunnel"
+          ? tunnelTone() === "accent"
+            ? c.ok
+            : tunnelTone() === "warning"
+              ? c.warning
+              : c.danger
+          : isHover
           ? c.accent
           : c.border;
     ctx.save();
@@ -453,9 +501,10 @@ function drawInternetBox(
   t: number,
   hovered: boolean,
   c: ReturnType<typeof palette>,
+  publicIp: string | null,
 ) {
   const cx = node.x + node.w / 2;
-  const by = node.y + 50;
+  const by = node.y + 58;
 
   // Front face: 108 × 26; the background shifts with the depth vector.
   const half = 54;
@@ -513,6 +562,13 @@ function drawInternetBox(
   ctx.fillStyle = "#3fbf5f";
   ctx.fillText("The internet", cx, node.y + 14);
 
+  // Public address: this is what clients use; the router's NAT is not drawn.
+  if (publicIp) {
+    ctx.font = "600 11.5px ui-monospace, monospace";
+    ctx.fillStyle = c.accent;
+    ctx.fillText(clipText(ctx, publicIp, node.w - 16), cx, node.y + 31);
+  }
+
   ctx.font = "10.5px ui-monospace, monospace";
   ctx.fillStyle = c.muted;
   ctx.fillText(node.sub, cx, node.y + node.h - 5);
@@ -531,6 +587,7 @@ function tooltipLines(node: Node): string[] {
       t("diagram.balanceLabel", { strategy: targets.length > 1 ? balanceLabel(host.balance) : t("diagram.singleTarget") }),
       t("diagram.inspectLabel", { mode: host.inspect ? t("diagram.core") : t("diagram.nginxDirect") }) + (host.grpc ? " · gRPC" : ""),
       t("diagram.tlsLabel", { tls: host.tls ? t("common.yes") : t("common.no"), acme: host.acme ? t("common.yes") : t("common.no") }),
+      ...(host.tunnel ? [t("diagram.tunnelHost")] : []),
     ];
   }
   if (node.kind === "target") {
@@ -563,10 +620,22 @@ function tooltipLines(node: Node): string[] {
       t("diagram.tailscaleBadge"),
     ];
   }
+  if (node.kind === "tunnel") {
+    return [
+      "Cloudflare Tunnel",
+      tunnelBadge(),
+      t("diagram.tunnelSource", { source: props.tunnel?.source ?? "127.0.0.1" }),
+      t("diagram.tunnelNote"),
+    ];
+  }
   return [
     t("diagram.internet"),
+    props.publicIp
+      ? t("diagram.publicIpLabel", { ip: props.publicIp })
+      : t("diagram.publicIpUnknown"),
     t("diagram.httpLine", { http: props.hostsPort, https: props.httpsPort }),
     t("diagram.hostsBehind", props.hosts.length),
+    t("diagram.publicIpNote"),
   ];
 }
 
@@ -699,6 +768,7 @@ function signature() {
         h.grpc ? 1 : 0,
         h.tls ? 1 : 0,
         h.acme ? 1 : 0,
+        h.tunnel ? 1 : 0,
         h.enabled ? 1 : 0,
         targetsOf(h).map((t) => `${t.url}:${t.weight}:${t.backup ? 1 : 0}`).join("+"),
       ].join("~"),
@@ -707,7 +777,7 @@ function signature() {
   const nets = (props.networks ?? [])
     .map((n) => `${n.name}:${n.disabled ? 0 : 1}:${n.addresses.map((a) => a.address).join("+")}`)
     .join("|");
-  return `${hosts}#${props.nginx?.running}#${props.nginx?.server_blocks}#${props.hostsPort}#${props.httpsPort}#${locale.value}#${props.hasTailscale}#${(props.tailscale ?? []).join(",")}#${nets}`;
+  return `${hosts}#${props.nginx?.running}#${props.nginx?.server_blocks}#${props.hostsPort}#${props.httpsPort}#${locale.value}#${props.hasTailscale}#${(props.tailscale ?? []).join(",")}#${props.tunnel?.active ? 1 : 0}${props.tunnel?.running ? 1 : 0}#${nets}`;
 }
 
 let lastSignature = "";

@@ -53,6 +53,8 @@ export type HostConfig = {
   hsts: boolean;
   /** OCSP stapling. */
   ocsp: boolean;
+  /** Published through Cloudflare Tunnel: Cloudflare adds the certificate. */
+  tunnel: boolean;
   /** Custom locations before `location /`. */
   locations: HostLocation[];
   /** Timeouts, body limit and TLS handling for the upstream. */
@@ -82,6 +84,8 @@ export type DiagramHost = {
   grpc: boolean;
   tls: boolean;
   acme: boolean;
+  /** Published through Cloudflare Tunnel (`force_https` is ignored). */
+  tunnel?: boolean;
   enabled: boolean;
   default?: boolean;
 };

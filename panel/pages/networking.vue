@@ -4,6 +4,51 @@ import type { NetworkAddress, NetworkInterface } from "~/types/network";
 
 const { t } = useI18n();
 const { state, loading, load, save } = useNetwork();
+const {
+  state: tunnel,
+  load: loadTunnel,
+  save: saveTunnelSettings,
+} = useTunnel();
+
+const tunnelForm = ref({ enabled: false, token: "", source: "127.0.0.1" });
+const tunnelSaving = ref(false);
+const tunnelSaved = ref(false);
+const tunnelError = ref<string | null>(null);
+
+watch(
+  () => tunnel.value,
+  (status) => {
+    if (!status) return;
+    tunnelForm.value.enabled = status.enabled;
+    tunnelForm.value.source = status.source;
+    // The token is write-only: the field starts empty and only a typed value is sent.
+    tunnelForm.value.token = "";
+  },
+  { immediate: true },
+);
+
+const tunnelState = computed(() => {
+  const status = tunnel.value;
+  if (!status) {
+    return { variant: "default" as const, label: t("networking.tunnelUnknown") };
+  }
+  if (!status.configured) {
+    return { variant: "default" as const, label: t("networking.tunnelNotConfigured") };
+  }
+  if (!status.binary_found) {
+    return {
+      variant: "danger" as const,
+      label: t("networking.tunnelMissing", { binary: status.binary }),
+    };
+  }
+  if (status.running && status.restarts > 0) {
+    return { variant: "warning" as const, label: t("networking.tunnelRetrying") };
+  }
+  if (status.running) {
+    return { variant: "success" as const, label: t("networking.tunnelRunning") };
+  }
+  return { variant: "warning" as const, label: t("networking.tunnelStopped") };
+});
 
 const error = ref<string | null>(null);
 const saving = ref(false);
@@ -99,6 +144,49 @@ function addressLabel(addr: NetworkAddress) {
   return `${addr.address}/${addr.prefix}`;
 }
 
+async function forgetToken() {
+  tunnelError.value = null;
+  tunnelSaved.value = false;
+  tunnelSaving.value = true;
+  try {
+    // Disabling first: the API refuses an enabled tunnel without a token.
+    await saveTunnelSettings({ enabled: false, token: "" });
+    tunnelForm.value.enabled = false;
+    tunnelForm.value.token = "";
+    await loadTunnel();
+  } catch (err) {
+    tunnelError.value = t("networking.saveError", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    tunnelSaving.value = false;
+  }
+}
+
+async function saveTunnel() {
+  tunnelError.value = null;
+  tunnelSaved.value = false;
+  tunnelSaving.value = true;
+  try {
+    const patch: { enabled: boolean; source: string; token?: string } = {
+      enabled: tunnelForm.value.enabled,
+      source: tunnelForm.value.source.trim() || "127.0.0.1",
+    };
+    const token = tunnelForm.value.token.trim();
+    if (token) patch.token = token;
+    await saveTunnelSettings(patch);
+    tunnelForm.value.token = "";
+    tunnelSaved.value = true;
+    await loadTunnel();
+  } catch (err) {
+    tunnelError.value = t("networking.saveError", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    tunnelSaving.value = false;
+  }
+}
+
 async function savePorts() {
   const http = Number(portForm.value.http);
   const https = Number(portForm.value.https);
@@ -131,6 +219,7 @@ async function savePorts() {
 
 onMounted(() => {
   void load();
+  void loadTunnel();
 });
 </script>
 
@@ -244,6 +333,70 @@ onMounted(() => {
       <p class="muted small">{{ $t("networking.portsDocker") }}</p>
     </AppPanel>
 
+    <AppPanel :title="$t('networking.tunnelTitle')" :subtitle="$t('networking.tunnelSub')">
+      <div class="tn-head">
+        <STag :variant="tunnelState.variant">{{ tunnelState.label }}</STag>
+        <span v-if="tunnel?.token_hint" class="mono muted small">{{ tunnel.token_hint }}</span>
+        <span v-if="tunnel?.restarts" class="muted small">
+          {{ $t("networking.tunnelRestarts", { n: tunnel.restarts }) }}
+        </span>
+      </div>
+
+      <div class="tn-row">
+        <div class="tn-text">
+          <strong>{{ $t("networking.tunnelEnabled") }}</strong>
+          <p class="muted small">{{ $t("networking.tunnelEnabledHelp") }}</p>
+        </div>
+        <SSwitch v-model="tunnelForm.enabled" />
+      </div>
+
+      <SFormItem :label="$t('networking.tunnelToken')">
+        <SInput
+          v-model="tunnelForm.token"
+          type="password"
+          autocomplete="off"
+          :placeholder="tunnel?.configured ? $t('networking.tunnelTokenKeep') : $t('networking.tunnelTokenPlaceholder')"
+        />
+      </SFormItem>
+      <p class="muted small">{{ $t("networking.tunnelTokenHelp") }}</p>
+
+      <details class="tn-advanced">
+        <summary>{{ $t("networking.tunnelAdvanced") }}</summary>
+        <SFormItem :label="$t('networking.tunnelSource')">
+          <SInput v-model="tunnelForm.source" />
+        </SFormItem>
+        <p class="muted small">{{ $t("networking.tunnelSourceHelp") }}</p>
+      </details>
+
+      <div class="ports-actions">
+        <SButton
+          size="sm"
+          variant="primary"
+          :label="$t('networking.tunnelSave')"
+          :loading="tunnelSaving"
+          @click="saveTunnel"
+        />
+        <SButton
+          v-if="tunnel?.configured"
+          size="sm"
+          variant="text"
+          :label="$t('networking.tunnelForget')"
+          :disabled="tunnelSaving"
+          @click="forgetToken"
+        />
+        <span v-if="tunnelSaved" class="ok small">{{ $t("networking.tunnelSaved") }}</span>
+        <span v-if="tunnelError" class="err small">{{ tunnelError }}</span>
+      </div>
+
+      <p v-if="tunnel?.last_error" class="tn-error mono">{{ tunnel.last_error }}</p>
+      <details v-if="tunnel?.log.length" class="tn-advanced">
+        <summary>{{ $t("networking.tunnelLog") }}</summary>
+        <pre class="tn-log">{{ tunnel.log.join("\n") }}</pre>
+      </details>
+
+      <p class="muted small">{{ $t("networking.tunnelCertNote") }}</p>
+    </AppPanel>
+
     <AppPanel :title="$t('networking.tailscaleTitle')" :subtitle="$t('networking.tailscaleSub')">
       <div class="ts-head">
         <STag :variant="state?.has_tailscale ? 'success' : 'default'">
@@ -335,4 +488,32 @@ onMounted(() => {
   background: var(--s-bg-surface-alt);
 }
 .port-value { font-size: 18px; font-weight: 600; }
+.tn-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.tn-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 0;
+  border-top: 1px solid var(--s-border);
+  margin-bottom: 6px;
+}
+.tn-text { min-width: 0; }
+.tn-text p { margin: 2px 0 0; }
+.tn-advanced { margin: 10px 0; }
+.tn-advanced summary { cursor: pointer; font-size: 12px; color: var(--s-text-secondary); }
+.tn-log {
+  max-height: 220px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 10px;
+  background: var(--s-bg);
+  border: 1px solid var(--s-border);
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.tn-error { margin: 6px 0 0; color: var(--s-danger); font-size: 12px; }
 </style>

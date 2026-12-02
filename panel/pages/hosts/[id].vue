@@ -92,6 +92,7 @@ const form = ref({
   forceHttps: false,
   hsts: false,
   ocsp: false,
+  tunnel: false,
   locations: [] as HostLocation[],
   upstreamOptions: defaultOptions(),
   headers: [] as HostHeader[],
@@ -142,6 +143,13 @@ const tlsSummary = computed(() => {
   return form.value.acme ? t("hosts.tlsSummaryAcme") : t("hosts.tlsSummarySelf");
 });
 
+// Behind the tunnel Cloudflare terminates TLS: nginx must answer plain HTTP or the
+// redirect would come back to itself (`ERR_TOO_MANY_REDIRECTS`).
+function setTunnel(value: boolean) {
+  form.value.tunnel = value;
+  if (value) form.value.forceHttps = false;
+}
+
 // Turning HTTPS off must clear the options that only exist on top of it.
 function setTls(value: boolean) {
   form.value.tls = value;
@@ -171,6 +179,7 @@ function fill(source: HostConfig | null) {
   form.value.forceHttps = source?.force_https ?? false;
   form.value.hsts = source?.hsts ?? false;
   form.value.ocsp = source?.ocsp ?? false;
+  form.value.tunnel = source?.tunnel ?? false;
   form.value.locations = (source?.locations ?? []).map((entry) => ({
     ...entry,
     strip_prefix: Boolean(entry.strip_prefix),
@@ -273,9 +282,10 @@ async function save() {
     grpc: response === "proxy" && !isDefault.value ? form.value.grpc : false,
     tls: form.value.tls || form.value.forceHttps || form.value.hsts || form.value.acme,
     acme: form.value.acme,
-    force_https: isDefault.value ? false : form.value.forceHttps,
+    force_https: isDefault.value || form.value.tunnel ? false : form.value.forceHttps,
     hsts: isDefault.value ? false : form.value.hsts,
     ocsp: isDefault.value ? false : form.value.ocsp,
+    tunnel: isDefault.value ? false : form.value.tunnel,
     locations: isDefault.value ? [] : form.value.locations,
     upstream_options: isDefault.value ? defaultOptions() : form.value.upstreamOptions,
     headers: isDefault.value ? [] : form.value.headers,
@@ -475,7 +485,8 @@ onMounted(load);
                     :model-value="form.forceHttps"
                     :label="$t('hosts.forceHttps')"
                     :description="$t('hosts.forceHttpsHelp')"
-                    :disabled="!form.tls"
+                    :disabled="!form.tls || form.tunnel"
+                    :locked="form.tunnel ? $t('hosts.tunnelHttpsOff') : ''"
                     @update:model-value="form.forceHttps = $event"
                   />
                   <HostOptionRow
@@ -492,6 +503,22 @@ onMounted(load);
                     :disabled="!form.tls"
                     @update:model-value="form.ocsp = $event"
                   />
+                </section>
+
+                <section class="option-group">
+                  <h3 class="option-group-title">
+                    <span class="mdi mdi-cloud-outline" />
+                    {{ $t("hosts.optionsGroupPublish") }}
+                  </h3>
+                  <HostOptionRow
+                    :model-value="form.tunnel"
+                    :label="$t('hosts.tunnel')"
+                    :description="$t('hosts.tunnelHelp')"
+                    @update:model-value="setTunnel"
+                  />
+                  <p v-if="form.tunnel" class="option-group-hint">
+                    {{ $t("hosts.tunnelHint") }}
+                  </p>
                 </section>
 
                 <section v-if="form.response === 'proxy'" class="option-group">

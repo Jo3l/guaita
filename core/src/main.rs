@@ -68,6 +68,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         network_path: std::env::var("GUAITA_NETWORK")
             .map(PathBuf::from)
             .unwrap_or_else(|_| under("network.json")),
+        tunnel_path: std::env::var("GUAITA_TUNNEL")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| under("tunnel.json")),
         logging_path: std::env::var("GUAITA_LOGGING")
             .map(PathBuf::from)
             .unwrap_or_else(|_| under("logging.json")),
@@ -93,6 +96,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(PathBuf::from),
         https_port: env_or("GUAITA_HTTPS_PORT", "8443").parse().unwrap_or(8443),
         public_url: std::env::var("GUAITA_PUBLIC_URL").ok(),
+        public_ip: std::env::var("GUAITA_PUBLIC_IP").ok(),
+        cloudflared: env_or("GUAITA_CLOUDFLARED", "cloudflared"),
         capture: env_or("GUAITA_CAPTURE_BYTES", "4096")
             .parse()
             .unwrap_or(4096),

@@ -55,6 +55,9 @@ pub struct NetworkSnapshot {
     /// Active Tailscale IPs (detected interface + manual ones).
     pub tailscale: Vec<String>,
     pub has_tailscale: bool,
+    /// Public (egress) address; `None` until the first probe answers. The router's port
+    /// forwarding is not represented: the panel only needs to say which address clients hit.
+    pub public_ip: Option<crate::publicip::PublicIp>,
 }
 
 /// Network preferences the user edits from the panel.
@@ -196,6 +199,7 @@ pub fn snapshot(
     hosts_port: u16,
     https_port: u16,
     prefs: &NetworkPrefs,
+    public_ip: Option<crate::publicip::PublicIp>,
 ) -> NetworkSnapshot {
     let mut interfaces: Vec<InterfaceInfo> = Vec::new();
 
@@ -371,5 +375,6 @@ pub fn snapshot(
         prefs: prefs.clone(),
         has_tailscale: !tailscale.is_empty(),
         tailscale,
+        public_ip,
     }
 }

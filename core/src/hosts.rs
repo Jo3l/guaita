@@ -187,6 +187,10 @@ pub struct Host {
     /// OCSP stapling in the TLS vhost (needs a resolver in the `http` block).
     #[serde(default)]
     pub ocsp: bool,
+    /// Published through Cloudflare Tunnel: nginx serves it over plain HTTP and Cloudflare adds
+    /// the certificate. It suppresses `force_https`, which would loop behind the tunnel.
+    #[serde(default)]
+    pub tunnel: bool,
     /// Custom locations, before `location /`.
     #[serde(default)]
     pub locations: Vec<Location>,
@@ -232,6 +236,7 @@ impl Default for Host {
             force_https: false,
             hsts: false,
             ocsp: false,
+            tunnel: false,
             locations: Vec::new(),
             upstream_options: UpstreamOptions::default(),
             headers: Vec::new(),
@@ -287,6 +292,12 @@ impl Host {
     pub fn is_default_host(&self) -> bool {
         self.is_default || self.id == DEFAULT_HOST_ID
     }
+
+    /// `force_https` only makes sense when nginx is the edge: behind the tunnel the redirect
+    /// comes back to nginx and loops (`ERR_TOO_MANY_REDIRECTS`).
+    pub fn https_only(&self) -> bool {
+        self.tls && self.force_https && !self.tunnel
+    }
 }
 
 /// Optional fields for `PATCH /api/hosts/{id}`: whatever does not arrive is left untouched.
@@ -324,6 +335,8 @@ pub struct HostPatch {
     pub hsts: Option<bool>,
     #[serde(default)]
     pub ocsp: Option<bool>,
+    #[serde(default)]
+    pub tunnel: Option<bool>,
     #[serde(default)]
     pub locations: Option<Vec<Location>>,
     #[serde(default)]

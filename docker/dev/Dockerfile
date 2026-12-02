@@ -2,6 +2,9 @@
 # same as production (ADR 0006). The code is mounted from the repo.
 FROM rust:1.100-slim-bookworm
 
+ARG TARGETARCH
+ARG CLOUDFLARED_VERSION=2026.11.2
+
 ENV DEBIAN_FRONTEND=noninteractive \
     CARGO_TERM_COLOR=always
 
@@ -17,6 +20,19 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         nginx=1.29.8-1~bookworm procps less vim-tiny iproute2 gettext-base \
     && rm -rf /var/lib/apt/lists/*
+
+# Same optional tunnel binary as production, so the panel can start it in development.
+RUN set -eux; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in \
+        amd64|arm64) ;; \
+        arm|armhf) arch=armhf ;; \
+        *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /usr/local/bin/cloudflared \
+        "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-${arch}"; \
+    chmod 0755 /usr/local/bin/cloudflared; \
+    cloudflared --version
 
 # clippy and rustfmt are part of the quality gate (AGENTS.md); the image toolchain does
 # not ship them and `rustup component add` is lost on every container recreation.

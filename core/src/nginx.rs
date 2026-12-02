@@ -248,7 +248,7 @@ impl NginxConfig {
 
     /// Renders the full configuration and records where each host's snippet lands.
     fn render(&self, hosts: &[Host]) -> (String, Vec<Span>) {
-        self.render_with(hosts, None, &[], &LogPrefs::default())
+        self.render_with(hosts, None, &[], &LogPrefs::default(), &Default::default())
     }
 
     /// Directory of the `htpasswd` files nginx reads for `auth_basic`.
@@ -275,6 +275,7 @@ impl NginxConfig {
         access: Option<&crate::access::AccessStore>,
         streams: &[crate::streams::StreamProxy],
         logging: &LogPrefs,
+        tunnel: &crate::tunnel::TunnelPrefs,
     ) -> (String, Vec<Span>) {
         let socket = self.socket.display().to_string();
         let pid = self
@@ -329,6 +330,12 @@ impl NginxConfig {
             line!("    access_log off;");
         }
         line!("    server_tokens off;");
+        if tunnel.active() {
+            // Cloudflare Tunnel: cloudflared is the only client on this address, so the visitor
+            // IP travels in its header and nginx must trust it from there and nowhere else.
+            line!("    set_real_ip_from {};", tunnel.source);
+            line!("    real_ip_header CF-Connecting-IP;");
+        }
         if grpc_any {
             line!("    http2 on;");
         }
@@ -469,7 +476,7 @@ impl NginxConfig {
             let names_line = names.join(" ");
             let is_default_listen = default_id.as_deref() == Some(host.id.as_str());
             let host_access = access.map(|store| store.resolve(host)).unwrap_or_default();
-            let only_https = host.tls && host.force_https;
+            let only_https = host.https_only();
             let hosts_port = self.hosts_port.load(Ordering::Relaxed);
             let https_port = self.https_port.load(Ordering::Relaxed);
 
@@ -848,7 +855,7 @@ impl NginxConfig {
 
     /// Validates and applies. Returns the new state or the `nginx -t` error (already mapped to the snippet).
     pub fn apply(&self, hosts: &[Host]) -> Result<State, String> {
-        self.apply_with(hosts, None, &[], &LogPrefs::default())
+        self.apply_with(hosts, None, &[], &LogPrefs::default(), &Default::default())
     }
 
     /// Same as [`Self::apply`], resolving the host access lists. The `htpasswd` files must
@@ -859,14 +866,15 @@ impl NginxConfig {
         access: Option<&crate::access::AccessStore>,
         streams: &[crate::streams::StreamProxy],
         logging: &LogPrefs,
+        tunnel: &crate::tunnel::TunnelPrefs,
     ) -> Result<State, String> {
         self.ensure_bans_map();
-        let (rendered, spans) = self.render_with(hosts, access, streams, logging);
+        let (rendered, spans) = self.render_with(hosts, access, streams, logging, tunnel);
         // Each enabled host may generate two blocks (HTTP that redirects + HTTPS).
         let expected = 1 + hosts
             .iter()
             .filter(|host| host.enabled)
-            .map(|host| 1 + usize::from(host.tls && host.force_https))
+            .map(|host| 1 + usize::from(host.https_only()))
             .sum::<usize>();
         // Only the blocks the render generates in `http{}`, not a `server {` from custom HTML
         // nor those in `stream{}` (those use another indent and another count).
@@ -1211,6 +1219,56 @@ mod tests {
     }
 
     #[test]
+    fn a_tunneled_host_does_not_redirect_to_https() {
+        let config = config();
+        let mut web = host("web", "web.local", "http://127.0.0.1:3000");
+        web.tls = true;
+        web.force_https = true;
+        web.tunnel = true;
+        let (text, _) = config.render_with(
+            &[web.clone()],
+            None,
+            &[],
+            &LogPrefs::default(),
+            &Default::default(),
+        );
+        assert!(
+            !text.contains("return 301 https://$host$request_uri;"),
+            "{text}"
+        );
+        // Panel + the host block: the tunnel removes the extra HTTP-only block.
+        let blocks = text.lines().filter(|line| *line == "    server {").count();
+        assert_eq!(blocks, 2, "{text}");
+
+        // Without the tunnel the same host redirects: that is what the flag suppresses.
+        web.tunnel = false;
+        let (text, _) =
+            config.render_with(&[web], None, &[], &LogPrefs::default(), &Default::default());
+        assert!(
+            text.contains("return 301 https://$host$request_uri;"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_active_tunnel_adds_real_ip_for_cloudflare_only() {
+        let config = config();
+        let hosts = [host("web", "web.local", "http://127.0.0.1:3000")];
+        let (text, _) =
+            config.render_with(&hosts, None, &[], &LogPrefs::default(), &Default::default());
+        assert!(!text.contains("real_ip_header"), "{text}");
+
+        let tunnel = crate::tunnel::TunnelPrefs {
+            enabled: true,
+            token: "token".to_string(),
+            source: "127.0.0.1".to_string(),
+        };
+        let (text, _) = config.render_with(&hosts, None, &[], &LogPrefs::default(), &tunnel);
+        assert!(text.contains("set_real_ip_from 127.0.0.1;"), "{text}");
+        assert!(text.contains("real_ip_header CF-Connecting-IP;"), "{text}");
+    }
+
+    #[test]
     fn el_log_de_trafico_va_en_formato_compacto() {
         let text = config().render_config(&[host("web", "web.local", "")]);
         assert!(
@@ -1241,7 +1299,13 @@ mod tests {
             alert_percent: 90,
         };
         let text = config()
-            .render_with(&[host("web", "web.local", "")], None, &streams, &prefs)
+            .render_with(
+                &[host("web", "web.local", "")],
+                None,
+                &streams,
+                &prefs,
+                &Default::default(),
+            )
             .0;
         assert!(text.contains("error_log /dev/null warn;"), "{text}");
         assert!(!text.contains("nginx-access.log"), "{text}");
@@ -1259,7 +1323,13 @@ mod tests {
             ..LogPrefs::default()
         };
         let text = config()
-            .render_with(&[host("web", "web.local", "")], None, &[], &prefs)
+            .render_with(
+                &[host("web", "web.local", "")],
+                None,
+                &[],
+                &prefs,
+                &Default::default(),
+            )
             .0;
         assert!(!text.contains("nginx-access.log"), "{text}");
         assert!(text.contains("nginx-traffic.log guaita;"), "{text}");
@@ -1454,7 +1524,13 @@ mod tests {
         let mut web = host("web", "web.local", "");
         web.access_lists = vec![list.id.clone()];
         let text = config()
-            .render_with(&[web], Some(&store), &[], &LogPrefs::default())
+            .render_with(
+                &[web],
+                Some(&store),
+                &[],
+                &LogPrefs::default(),
+                &Default::default(),
+            )
             .0;
         assert!(text.contains("auth_basic \"guaita\";"), "{text}");
         assert!(
@@ -1544,6 +1620,7 @@ mod tests {
                 None,
                 &streams,
                 &LogPrefs::default(),
+                &Default::default(),
             )
             .0;
         assert!(text.contains("\nstream {"), "{text}");

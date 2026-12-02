@@ -12,8 +12,9 @@ nginx en el plano de datos; core propio en Rust; panel Nuxt 3.
   para estudiar lógica, salvo lo que permita esta regla.
 - **Lenguajes:** core en Rust; panel en TypeScript. **Node no se ejecuta en producción**: Nuxt
   compila a estáticos.
-- **nginx es el único componente de terceros en ejecución.** No añadir Node, Python, certbot ni
-  s6 al contenedor.
+- **nginx es el único componente de terceros en ejecución, con una excepción: `cloudflared`**
+  (Apache-2.0, binario de Go de Cloudflare) cuando el usuario configura un túnel. No añadir Node,
+  Python, certbot, s6 ni ningún otro binario al contenedor.
 
 ## Imagen y CI
 
@@ -104,6 +105,40 @@ nginx en el plano de datos; core propio en Rust; panel Nuxt 3.
   ahí). Los puertos por debajo de 1024 y los del panel/API/hosts/HTTPS están vetados.
 - No pasan por el core: ni inspección, ni reglas, ni bans, ni flujos. Es un proxy de bytes.
 
+## Túnel de Cloudflare (cloudflared)
+
+- **`cloudflared` es el único tercero permitido además de nginx**: binario oficial de Cloudflare
+  (Apache-2.0, Go) con builds `linux-amd64`, `arm64`, `arm` y `armhf` (este cubre arm/v7). Se
+  permite por lo que resuelve, no como puerta a otros binarios.
+- Es la salida cuando el router está detrás de CGNAT o no hay puerto que exponer: la conexión es
+  **saliente** (QUIC 7844, fallback TCP 443) y no requiere IP pública ni reenvío. El **servicio es
+  propietario y no se puede auto-hospedar**: el edge y el protocolo son de Cloudflare, así que no se
+  reimplementa en el core. Para hostnames propios hace falta un dominio alojado en Cloudflare.
+- **Los certificados de `/data/certs` no participan**: el navegador valida el certificado del edge
+  (Universal SSL del dominio; los subdominios de segundo nivel necesitan Advanced Certificate o
+  Total TLS). El tramo Cloudflare↔cloudflared va cifrado aparte, con independencia del modo SSL de
+  la zona.
+- El flag **`tunnel` del host** (`/data/hosts.json`) es lo que apaga `force_https` en el render
+  (`https_only()`), porque el redirect volvería a nginx (`ERR_TOO_MANY_REDIRECTS`). Los demás
+  ajustes del host siguen; TLS y ACME quedan para la LAN y el panel lo avisa.
+- Con túnel, **TLS y ACME del host son redundantes**: el reto HTTP-01 puede atravesarlo, pero gasta
+  cuota para un certificado que nadie valida. Van apagados salvo en el modo HTTPS de origen.
+- Con el túnel activo el render emite en `http{}` `set_real_ip_from <source>;
+  real_ip_header CF-Connecting-IP;`, y **solo** desde esa dirección: si se aceptara de cualquier
+  origen la cabecera sería falsificable. `source` por defecto es `127.0.0.1` (cloudflared en el
+  contenedor); con cloudflared en el host se pone la puerta de Docker. Sin esto todo el tráfico
+  parece 127.0.0.1: la allowlist de loopback gana y ni reglas, ni bans, ni las IPs del panel son
+  reales.
+- Por el túnel pasan HTTP(S), WebSocket y gRPC; **no** Capa 4 (streams), que exige `cloudflared
+  access` en cada cliente. Cloudflare Access, si se usa, se suma a las listas del host y corta antes.
+- **El core lanza y vigila `cloudflared`** solo si hay token guardado: reintentos con espera
+  creciente (5 s → 60 s) y parada al desactivar; el fallo se ve en Networking con las últimas
+  líneas del proceso. El token vive en `/data/tunnel.json` (0600), la API nunca lo devuelve (solo
+  `token_hint`) y no entra en la auditoría. Sin token no se ejecuta nada.
+- En el diagrama, con túnel activo, la entrada es un nodo **Cloudflare** entre internet y nginx (la
+  IP pública deja de ser el camino de acceso); cada host tunelado lleva el badge `túnel CF`.
+- El túnel es opcional: sin él Guaita funciona igual con reenvío de puertos, LAN o Tailscale.
+
 ## Acceso
 
 - Página **Acceso** (menú principal): usuarios y listas. Un usuario es nombre + contraseña; la
@@ -123,6 +158,12 @@ nginx en el plano de datos; core propio en Rust; panel Nuxt 3.
   seguridad.
 - El panel no se bloquea nunca por bans (`if ($guaita_blocked)` va solo en los hosts), y esa misma
   regla es la que justifica lo anterior.
+
+- El diagrama de topología muestra la **IP pública** en el nodo de internet: es la dirección a la
+  que apuntan los clientes. El router no se dibuja (el NAT es invisible para nginx). La resuelve el
+  core contra `api.ipify.org` (respaldo `ifconfig.me`, `icanhazip.com`), la cachea 10 min y la
+  expone en `/api/system/network`; `GUAITA_PUBLIC_IP` la sobreescribe y admite nombre. Nunca bloquea
+  una petición ni el arranque: si el sondeo falla, el nodo se queda sin esa línea.
 
 - Componentes `S*` **portados tal cual** desde TransMule (mismo código GPL-3.0, misma API
   visual y mismas clases). Temas tron y sark primero; `florida` es propio (PortWatch VI).

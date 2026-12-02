@@ -32,7 +32,16 @@ ruzstd = "0.9.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2.6.1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "signal",
+    "time",
+    "sync",
+    "io-util",
+    "process",
+] }
 tokio-stream = "0.1"
 totp-rs = { version = "6.0.0", features = ["gen_secret", "otpauth"] }
 tracing = "0.1"

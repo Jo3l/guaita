@@ -27,6 +27,14 @@ export type NetworkPrefs = {
   https_port: number;
 };
 
+/** Public (egress) address of the installation, as seen from the internet. */
+export type PublicIp = {
+  address: string;
+  /** `config` (GUAITA_PUBLIC_IP) or the host of the service that answered. */
+  source: string;
+  age_s: number;
+};
+
 export type NetworkSnapshot = {
   interfaces: NetworkInterface[];
   suggested: { name: string; address: string; url: string } | null;
@@ -38,4 +46,6 @@ export type NetworkSnapshot = {
   prefs: NetworkPrefs;
   tailscale: string[];
   has_tailscale: boolean;
+  /** `null` until the first probe answers or when there is no egress. */
+  public_ip: PublicIp | null;
 };

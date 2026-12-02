@@ -56,6 +56,8 @@ pub struct Config {
     pub conf_path: PathBuf,
     pub auth_path: PathBuf,
     pub network_path: PathBuf,
+    /// Cloudflare Tunnel preferences (enabled flag and token).
+    pub tunnel_path: PathBuf,
     pub logging_path: PathBuf,
     pub rules_path: PathBuf,
     pub bans_path: PathBuf,
@@ -70,6 +72,10 @@ pub struct Config {
     pub https_port: u16,
     /// Public base for email links; if `None`, the request `Host` is used.
     pub public_url: Option<String>,
+    /// Public (egress) address shown in the diagram (`GUAITA_PUBLIC_IP`). Empty = resolve it.
+    pub public_ip: Option<String>,
+    /// `cloudflared` binary; the core supervises it when a tunnel is configured.
+    pub cloudflared: String,
     pub capture: usize,
     pub max_flows: usize,
     pub max_bytes: usize,
@@ -108,6 +114,8 @@ pub struct App {
     history: Arc<History>,
     certs: Arc<CertStore>,
     network: Arc<crate::net::NetworkStore>,
+    /// Cloudflare Tunnel: preferences, token and the supervised child.
+    tunnel: Arc<crate::tunnel::TunnelStore>,
     /// Which logs nginx writes to disk, and the free-space threshold.
     logging: Arc<crate::logging::LogStore>,
     rules: Arc<crate::rules::RuleStore>,
@@ -118,6 +126,8 @@ pub struct App {
     acme: Arc<crate::acme::Acme>,
     mail: Arc<Mailer>,
     public_url: Option<String>,
+    /// Public (egress) address, resolved in the background and cached.
+    public_ip: Arc<crate::publicip::Resolver>,
     upstream: proxy::Pool,
     balancer: Arc<crate::balance::Balancer>,
     /// Per-minute traffic folded from the nginx traffic log.
@@ -136,6 +146,7 @@ impl App {
         // Public ports live in /data/network.json; the environment only provides the
         // initial value when the preference is 0 (fresh install or explicit reset).
         let network = crate::net::NetworkStore::load(&config.network_path);
+        let tunnel = crate::tunnel::TunnelStore::load(&config.tunnel_path, &config.cloudflared);
         let logging = Arc::new(crate::logging::LogStore::load(&config.logging_path));
         let prefs = network.get();
         let hosts_port = if prefs.hosts_port == 0 {
@@ -215,6 +226,7 @@ impl App {
             history: Arc::new(History::new(config.history_dir.clone())),
             certs: Arc::clone(&certs),
             network: Arc::new(network),
+            tunnel: Arc::new(tunnel),
             logging,
             rules,
             access,
@@ -223,6 +235,7 @@ impl App {
             acme,
             mail: Arc::new(Mailer::from_env()),
             public_url: config.public_url.clone(),
+            public_ip: Arc::new(crate::publicip::Resolver::new(config.public_ip.clone())),
             upstream: proxy::Pool::new(),
             balancer: crate::balance::Balancer::new(),
             stats,
@@ -277,10 +290,12 @@ impl App {
         let access = Arc::clone(&self.access);
         let streams = self.streams.enabled();
         let logging = self.logging.get();
+        let tunnel = Arc::clone(&self.tunnel);
         let result = tokio::task::spawn_blocking(move || {
             // The `htpasswd` files must exist before `nginx -t`.
             access.sync(&hosts, &nginx.access_dir())?;
-            nginx.apply_with(&hosts, Some(&access), &streams, &logging)
+            let tunnel = tunnel.get();
+            nginx.apply_with(&hosts, Some(&access), &streams, &logging, &tunnel)
         })
         .await
         .unwrap_or_else(|err| Err(err.to_string()));
@@ -904,6 +919,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 hosts_port,
                 https_port,
                 &app.network.get(),
+                app.public_ip.get(),
             ))
             .unwrap_or_default()
         }),
@@ -911,8 +927,14 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             StatusCode::OK,
             serde_json::to_value({
                 let (hosts_port, https_port) = app.public_ports();
-                crate::net::snapshot(app.admin_port, hosts_port, https_port, &app.network.get())
-                    .interfaces
+                crate::net::snapshot(
+                    app.admin_port,
+                    hosts_port,
+                    https_port,
+                    &app.network.get(),
+                    app.public_ip.get(),
+                )
+                .interfaces
             })
             .unwrap_or_default(),
         ),
@@ -1064,6 +1086,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                                 hosts_port,
                                 https_port,
                                 &saved,
+                                app.public_ip.get(),
                             ))
                             .unwrap_or_default(),
                         )
@@ -1153,6 +1176,115 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     &client_ip,
                 );
                 json_response(StatusCode::OK, app.storage_snapshot())
+            }
+            Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+        },
+        // ---- Cloudflare Tunnel: token, supervision and real_ip -------------------------------
+        (&Method::GET, "/api/system/tunnel") => json_response(
+            StatusCode::OK,
+            serde_json::to_value(app.tunnel.status()).unwrap_or_default(),
+        ),
+        (&Method::PUT, "/api/system/tunnel") => match body_json(req).await {
+            Ok(value) => {
+                let current = app.tunnel.get();
+                let enabled = value
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(current.enabled);
+                // `null`/absent keeps the saved value; an empty string clears it.
+                let text = |key: &str, fallback: &str| -> Result<String, String> {
+                    match value.get(key) {
+                        None | Some(Value::Null) => Ok(fallback.to_string()),
+                        Some(Value::String(raw)) => Ok(raw.clone()),
+                        Some(_) => Err(format!("{key} must be a string")),
+                    }
+                };
+                let token = match text("token", &current.token) {
+                    Ok(value) => value,
+                    Err(err) => {
+                        return Ok(json_response(
+                            StatusCode::BAD_REQUEST,
+                            json!({ "error": err }),
+                        ));
+                    }
+                };
+                let source = match text("source", &current.source) {
+                    Ok(value) => value,
+                    Err(err) => {
+                        return Ok(json_response(
+                            StatusCode::BAD_REQUEST,
+                            json!({ "error": err }),
+                        ));
+                    }
+                };
+                let prefs = crate::tunnel::TunnelPrefs {
+                    enabled,
+                    token,
+                    source,
+                };
+                let saved = match app.tunnel.set(prefs) {
+                    Ok(saved) => saved,
+                    Err(err) => {
+                        return Ok(json_response(
+                            StatusCode::BAD_REQUEST,
+                            json!({ "error": err }),
+                        ));
+                    }
+                };
+                if saved == current {
+                    app.tunnel.sync();
+                    return Ok(json_response(
+                        StatusCode::OK,
+                        json!({ "ok": true, "tunnel": app.tunnel.status() }),
+                    ));
+                }
+
+                // `real_ip` lives in the `http{}` block: same pipeline as everything else.
+                let applied = app.apply().await;
+                let reload_error = applied.get("ok").and_then(Value::as_bool) != Some(true)
+                    || applied
+                        .pointer("/nginx/last_error")
+                        .map(|value| !value.is_null())
+                        .unwrap_or(false);
+                if reload_error {
+                    let _ = app.tunnel.set(current.clone());
+                    let _ = app.apply().await;
+                    app.tunnel.sync();
+                    let detail = applied
+                        .pointer("/nginx/last_error")
+                        .filter(|value| !value.is_null())
+                        .cloned()
+                        .or_else(|| applied.get("error").cloned())
+                        .unwrap_or_else(|| json!("nginx did not accept the tunnel settings"));
+                    return Ok(json_response(
+                        StatusCode::CONFLICT,
+                        json!({ "error": format!("could not apply the tunnel settings: {detail}") }),
+                    ));
+                }
+                app.tunnel.sync();
+                // The token never reaches the audit trail.
+                let token_state = if saved.token.is_empty() {
+                    "none"
+                } else if saved.token != current.token {
+                    "set"
+                } else {
+                    "kept"
+                };
+                let detail = format!(
+                    "enabled={} source={} token={token_state}",
+                    saved.enabled, saved.source
+                );
+                app.audit.record(
+                    author.as_deref(),
+                    "tunnel.save",
+                    "tunnel",
+                    &detail,
+                    &client_ip,
+                );
+                json_response(
+                    StatusCode::OK,
+                    json!({ "ok": true, "tunnel": app.tunnel.status() }),
+                )
             }
             Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
         },
@@ -1820,6 +1952,13 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                         host.ocsp = ocsp;
                         if ocsp {
                             host.tls = true;
+                        }
+                    }
+                    if let Some(tunnel) = patch.tunnel {
+                        host.tunnel = tunnel;
+                        // Behind Cloudflare the redirect to HTTPS loops back into nginx.
+                        if tunnel {
+                            host.force_https = false;
                         }
                     }
                     if let Some(locations) = patch.locations {
@@ -2496,6 +2635,10 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     tokio::spawn(renew_loop(Arc::clone(&app)));
+    // Public address for the diagram; it never blocks a request or the startup.
+    crate::publicip::spawn(&app.public_ip);
+    // Cloudflare Tunnel: starts the child if a token is saved and restarts it with backoff.
+    app.tunnel.supervise();
     // Traffic history: nginx appends one line per request to this file.
     Arc::clone(&app.stats).spawn_tailer(config.data_dir.join("logs/nginx-traffic.log"));
 
@@ -2524,6 +2667,7 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         hosts_port,
         https_port,
         &app.network.get(),
+        app.public_ip.get(),
     );
     match &snapshot.suggested {
         Some(suggested) => info!(

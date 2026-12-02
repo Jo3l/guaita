@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import type { DiagramHost, NginxStatus } from "~/types/hosts";
 import type { NetworkSnapshot } from "~/types/network";
+import type { TunnelStatus } from "~/types/tunnel";
 import { useGeo } from "~/composables/useGeo";
 
 type Health = {
@@ -51,6 +52,7 @@ const diagramHosts = computed(() =>
 );
 const nginx = ref<NginxStatus | null>(null);
 const network = ref<NetworkSnapshot | null>(null);
+const tunnel = ref<TunnelStatus | null>(null);
 const history = ref<TrafficHistory | null>(null);
 const error = ref<string | null>(null);
 const loading = ref(true);
@@ -161,18 +163,20 @@ async function get<T>(path: string): Promise<T> {
 async function refresh(quiet = false) {
   if (!quiet) loading.value = true;
   try {
-    const [h, hs, st, net, hist] = await Promise.all([
+    const [h, hs, st, net, hist, tn] = await Promise.all([
       get<Health>("/admin/api/health"),
       get<{ hosts: DiagramHost[] }>("/admin/api/hosts"),
       get<NginxStatus>("/admin/api/nginx/status"),
       get<NetworkSnapshot>("/admin/api/system/network"),
       get<TrafficHistory>("/admin/api/stats/history?hours=24"),
+      get<TunnelStatus>("/admin/api/system/tunnel"),
     ]);
     health.value = h;
     hosts.value = hs.hosts;
     nginx.value = st;
     network.value = net;
     history.value = hist;
+    tunnel.value = tn;
     error.value = null;
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err);
@@ -299,6 +303,17 @@ onBeforeUnmount(() => {
       :networks="network?.interfaces ?? []"
       :has-tailscale="network?.has_tailscale ?? false"
       :tailscale="network?.tailscale ?? []"
+      :public-ip="network?.public_ip?.address ?? null"
+      :tunnel="
+        tunnel && tunnel.enabled && tunnel.configured
+          ? {
+              active: true,
+              running: tunnel.running,
+              restarts: tunnel.restarts,
+              source: tunnel.source,
+            }
+          : null
+      "
       @open="navigateTo('/hosts')"
     />
 

@@ -71,6 +71,9 @@ cross-compilation surprises.
 | `GUAITA_ACME_DIRECTORY` | Let's Encrypt production | Switch to staging or to Pebble |
 | `GUAITA_ACME_CA` | empty | Extra root for ACME (Pebble, own CA) |
 | `GUAITA_PUBLIC_URL` | empty | Base for the email links |
+| `GUAITA_TUNNEL` | `/data/tunnel.json` | Cloudflare Tunnel preferences and token (mode 0600) |
+| `GUAITA_CLOUDFLARED` | `cloudflared` | Tunnel binary; the core supervises it when a token is saved |
+| `GUAITA_PUBLIC_IP` | empty | Public address shown in the diagram; empty = detect it against an external service (accepts a host name) |
 | `RUST_LOG` | `guaita=info,info` | Log level |
 
 The public ports are also changed at runtime from **Networking** (they are stored in
