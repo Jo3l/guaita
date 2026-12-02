@@ -262,6 +262,32 @@ impl NginxConfig {
         self.data_dir.join("nginx").join("tmp")
     }
 
+    /// `nginx/client-ca/`: the CA bundles that validate client certificates (mTLS).
+    pub fn client_ca_dir(&self) -> PathBuf {
+        self.conf_path
+            .parent()
+            .map(|dir| dir.join("client-ca"))
+            .unwrap_or_else(|| PathBuf::from("/data/nginx/client-ca"))
+    }
+
+    fn client_ca_path(&self, host_id: &str) -> PathBuf {
+        self.client_ca_dir().join(format!("{host_id}.pem"))
+    }
+
+    /// Writes the CA bundles before `nginx -t`: a missing file fails the whole configuration.
+    fn sync_client_cas(&self, hosts: &[Host]) -> Result<(), String> {
+        let dir = self.client_ca_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        for host in hosts.iter().filter(|host| host.client_tls.enabled()) {
+            let path = self.client_ca_path(&host.id);
+            let pem = host.client_tls.ca_pem.trim();
+            if std::fs::read_to_string(&path).unwrap_or_default() != pem {
+                std::fs::write(&path, pem).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn access_dir(&self) -> PathBuf {
         self.conf_path
             .parent()
@@ -284,10 +310,6 @@ impl NginxConfig {
             .map(|dir| dir.join("nginx.pid").display().to_string())
             .unwrap_or_else(|| "/data/nginx/nginx.pid".to_string());
 
-        // gRPC needs h2c; on nginx >= 1.25.1 `http2 on` coexists with HTTP/1.1 on the listener.
-        let grpc_any = hosts
-            .iter()
-            .any(|host| host.enabled && host.response == ResponseMode::Proxy && host.grpc);
         let mut lines: Vec<String> = Vec::new();
         macro_rules! line {
             ($($arg:tt)*) => { lines.push(format!($($arg)*)) };
@@ -336,9 +358,6 @@ impl NginxConfig {
             line!("    set_real_ip_from {};", tunnel.source);
             line!("    real_ip_header CF-Connecting-IP;");
         }
-        if grpc_any {
-            line!("    http2 on;");
-        }
         if hosts.iter().any(|host| host.enabled && host.tls) {
             line!("    ssl_protocols TLSv1.2 TLSv1.3;");
             line!("    ssl_session_cache shared:SSL:10m;");
@@ -373,6 +392,41 @@ impl NginxConfig {
         line!("        include {};", self.bans_map_path().display());
         line!("    }}");
         line!("");
+
+        // Per-host limits. The key is empty for loopback and private ranges, and nginx does not
+        // account for an empty key: the allowlist wins, as it does for the rules engine.
+        if hosts.iter().any(|host| host.enabled && host.limits.rates()) {
+            line!("    # request limits — loopback and private ranges are never counted");
+            line!("    map $remote_addr $guaita_limit_key {{");
+            line!("        default $binary_remote_addr;");
+            line!("        \"~^127\\.\" \"\";");
+            line!("        \"~^::1$\" \"\";");
+            line!("        \"~^10\\.\" \"\";");
+            line!("        \"~^192\\.168\\.\" \"\";");
+            line!("        \"~^172\\.(1[6-9]|2[0-9]|3[01])\\.\" \"\";");
+            line!("        \"~^fe80:\" \"\";");
+            line!("        \"~^f[cd]\" \"\";");
+            line!("    }}");
+            for host in hosts
+                .iter()
+                .filter(|host| host.enabled && host.limits.rates())
+            {
+                if host.limits.rps > 0 {
+                    line!(
+                        "    limit_req_zone $guaita_limit_key zone=guaita_rl_{}:10m rate={}r/s;",
+                        host.id,
+                        host.limits.rps
+                    );
+                }
+                if host.limits.connections > 0 {
+                    line!(
+                        "    limit_conn_zone $guaita_limit_key zone=guaita_cl_{}:10m;",
+                        host.id
+                    );
+                }
+            }
+            line!("");
+        }
 
         // Panel + API: always present, this is the administration path.
         line!("    # panel + API (always)");
@@ -477,6 +531,34 @@ impl NginxConfig {
             let is_default_listen = default_id.as_deref() == Some(host.id.as_str());
             let host_access = access.map(|store| store.resolve(host)).unwrap_or_default();
             let only_https = host.https_only();
+            // Headers set at `server{}` level are not inherited by a location that defines its
+            // own, so the identity from mTLS and forward-auth travels with the host's headers.
+            let mut headers = host.headers.clone();
+            if host.forward_auth.enabled() {
+                for (name, value) in [
+                    ("X-Auth-Request-User", "$guaita_auth_user"),
+                    ("X-Auth-Request-Email", "$guaita_auth_email"),
+                    ("X-Auth-Request-Groups", "$guaita_auth_groups"),
+                ] {
+                    headers.push(crate::hosts::Header {
+                        name: name.to_string(),
+                        value: value.to_string(),
+                        response: false,
+                    });
+                }
+            }
+            if host.client_tls.enabled() && host.client_tls.headers {
+                for (name, value) in [
+                    ("X-Client-Verify", "$ssl_client_verify"),
+                    ("X-Client-DN", "$ssl_client_s_dn"),
+                ] {
+                    headers.push(crate::hosts::Header {
+                        name: name.to_string(),
+                        value: value.to_string(),
+                        response: false,
+                    });
+                }
+            }
             let hosts_port = self.hosts_port.load(Ordering::Relaxed);
             let https_port = self.https_port.load(Ordering::Relaxed);
 
@@ -532,6 +614,21 @@ impl NginxConfig {
                 line!("        listen {hosts_port};");
             }
             line!("        server_name {names_line};");
+            // HTTP/2 is negotiated with ALPN, so it only applies to a TLS listener; gRPC needs
+            // it even without TLS (h2c with prior knowledge).
+            if (host.tls && host.http2) || host.grpc {
+                line!("        http2 on;");
+            }
+            if host.gzip {
+                line!("        gzip on;");
+                line!("        gzip_vary on;");
+                line!("        gzip_proxied any;");
+                line!("        gzip_comp_level 5;");
+                line!("        gzip_min_length 256;");
+                line!(
+                    "        gzip_types text/plain text/css text/xml application/json application/javascript application/xml image/svg+xml;"
+                );
+            }
             for extra in body_limit_lines(&host.upstream_options, "        ") {
                 line!("{extra}");
             }
@@ -543,6 +640,21 @@ impl NginxConfig {
                 let key = self.certs_dir.join(&host.id).join("privkey.pem");
                 line!("        ssl_certificate     {};", cert.display());
                 line!("        ssl_certificate_key {};", key.display());
+                if host.client_tls.enabled() {
+                    line!(
+                        "        ssl_client_certificate {};",
+                        self.client_ca_path(&host.id).display()
+                    );
+                    line!(
+                        "        ssl_verify_client {};",
+                        if host.client_tls.mode == crate::hosts::ClientTlsMode::Required {
+                            "on"
+                        } else {
+                            "optional"
+                        }
+                    );
+                    line!("        ssl_verify_depth 3;");
+                }
                 if host.hsts {
                     line!(
                         "        add_header Strict-Transport-Security \"max-age=31536000\" always;"
@@ -556,6 +668,42 @@ impl NginxConfig {
             }
 
             line!("        if ($guaita_blocked) {{ return 403; }}");
+            if host.limits.rps > 0 {
+                // `burst` is the bucket nginx needs to reject instead of delaying, and it does
+                // not accept 0: without an extra allowance the floor is 1.
+                line!(
+                    "        limit_req zone=guaita_rl_{} burst={} nodelay;",
+                    host.id,
+                    host.limits.burst.max(1)
+                );
+                line!("        limit_req_status 429;");
+                if host.limits.dry_run {
+                    line!("        limit_req_dry_run on;");
+                }
+            }
+            if host.limits.connections > 0 {
+                line!(
+                    "        limit_conn guaita_cl_{} {};",
+                    host.id,
+                    host.limits.connections
+                );
+                line!("        limit_conn_status 429;");
+            }
+            if host.forward_auth.enabled() {
+                line!("        auth_request /_guaita_forward_auth;");
+                line!(
+                    "        auth_request_set $guaita_auth_user $upstream_http_x_auth_request_user;"
+                );
+                line!(
+                    "        auth_request_set $guaita_auth_email $upstream_http_x_auth_request_email;"
+                );
+                line!(
+                    "        auth_request_set $guaita_auth_groups $upstream_http_x_auth_request_groups;"
+                );
+                if !host.forward_auth.login_url.trim().is_empty() {
+                    line!("        error_page 401 = @guaita_forward_auth_login;");
+                }
+            }
             // `satisfy any`: an allowed IP gets through without a password; the rest need one.
             if !host_access.allow.is_empty() && host_access.needs_auth() {
                 line!("        satisfy any;");
@@ -603,6 +751,10 @@ impl NginxConfig {
             line!("");
             line!("        # ACME challenge (http-01): served from disk, never from the upstream");
             line!("        location ^~ /.well-known/acme-challenge/ {{");
+            if host.forward_auth.enabled() {
+                // Let's Encrypt cannot authenticate: the challenge skips the subrequest.
+                line!("            auth_request off;");
+            }
             if !host_access.is_empty() {
                 // Let's Encrypt cannot authenticate: the challenge is left out of auth and IPs.
                 line!("            auth_basic off;");
@@ -614,6 +766,41 @@ impl NginxConfig {
             line!("            access_log off;");
             line!("        }}");
             line!("");
+            if host.forward_auth.enabled() {
+                let timeout = if host.forward_auth.timeout_ms > 0 {
+                    format!("{}ms", host.forward_auth.timeout_ms)
+                } else {
+                    "2s".to_string()
+                };
+                line!("        # delegated authentication (auth_request): oauth2-proxy, Authelia…");
+                line!("        location = /_guaita_forward_auth {{");
+                line!("            internal;");
+                line!("            auth_request off;");
+                line!("            proxy_pass {};", host.forward_auth.url.trim());
+                line!("            proxy_pass_request_body off;");
+                line!("            proxy_set_header Content-Length \"\";");
+                line!(
+                    "            proxy_set_header X-Original-URL $scheme://$http_host$request_uri;"
+                );
+                line!("            proxy_set_header X-Original-Method $request_method;");
+                line!("            proxy_set_header X-Real-IP $remote_addr;");
+                line!("            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;");
+                line!("            proxy_set_header X-Forwarded-Proto $scheme;");
+                line!("            proxy_connect_timeout {timeout};");
+                line!("            proxy_read_timeout {timeout};");
+                line!("        }}");
+                let login = host.forward_auth.login_url.trim();
+                if !login.is_empty() {
+                    let separator = if login.contains('?') { '&' } else { '?' };
+                    line!("");
+                    line!("        location @guaita_forward_auth_login {{");
+                    line!(
+                        "            return 302 {login}{separator}rd=$scheme://$http_host$request_uri;"
+                    );
+                    line!("        }}");
+                }
+                line!("");
+            }
             // Custom locations: they go before `location /` and do not pass through the core.
             for location in &host.locations {
                 let path = location.path.trim();
@@ -645,8 +832,7 @@ impl NginxConfig {
                 for extra in upstream_option_lines(&location.options, target, "            ") {
                     line!("{extra}");
                 }
-                for extra in request_header_lines(&host.headers, "proxy_set_header", "            ")
-                {
+                for extra in request_header_lines(&headers, "proxy_set_header", "            ") {
                     line!("{extra}");
                 }
                 line!("        }}");
@@ -690,7 +876,7 @@ impl NginxConfig {
                         line!("            grpc_read_timeout {read};");
                         line!("            grpc_send_timeout {send};");
                         for extra in
-                            request_header_lines(&host.headers, "grpc_set_header", "            ")
+                            request_header_lines(&headers, "grpc_set_header", "            ")
                         {
                             line!("{extra}");
                         }
@@ -713,7 +899,7 @@ impl NginxConfig {
                         );
                         line!("            proxy_buffering off;");
                         for extra in
-                            request_header_lines(&host.headers, "proxy_set_header", "            ")
+                            request_header_lines(&headers, "proxy_set_header", "            ")
                         {
                             line!("{extra}");
                         }
@@ -751,7 +937,7 @@ impl NginxConfig {
                             );
                         }
                         for extra in
-                            request_header_lines(&host.headers, "proxy_set_header", "            ")
+                            request_header_lines(&headers, "proxy_set_header", "            ")
                         {
                             line!("{extra}");
                         }
@@ -869,6 +1055,8 @@ impl NginxConfig {
         tunnel: &crate::tunnel::TunnelPrefs,
     ) -> Result<State, String> {
         self.ensure_bans_map();
+        // mTLS: the bundles must exist before `nginx -t` reads them.
+        self.sync_client_cas(hosts)?;
         let (rendered, spans) = self.render_with(hosts, access, streams, logging, tunnel);
         // Each enabled host may generate two blocks (HTTP that redirects + HTTPS).
         let expected = 1 + hosts
@@ -981,6 +1169,7 @@ impl NginxConfig {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("/tmp"));
         std::fs::create_dir_all(&dir).ok();
+        self.sync_client_cas(hosts).ok();
         let mut failures = Vec::new();
         for host in hosts.iter().filter(|host| host.enabled) {
             let (rendered, _) = self.render(std::slice::from_ref(host));
@@ -1266,6 +1455,81 @@ mod tests {
         let (text, _) = config.render_with(&hosts, None, &[], &LogPrefs::default(), &tunnel);
         assert!(text.contains("set_real_ip_from 127.0.0.1;"), "{text}");
         assert!(text.contains("real_ip_header CF-Connecting-IP;"), "{text}");
+    }
+
+    #[test]
+    fn entrega_limites_y_auth_se_renderizan_por_host() {
+        let config = config();
+        let mut web = host("web", "web.local", "http://127.0.0.1:3000");
+        web.tls = true;
+        web.limits = crate::hosts::Limits {
+            rps: 10,
+            burst: 20,
+            connections: 8,
+            dry_run: true,
+        };
+        web.forward_auth = crate::hosts::ForwardAuth {
+            url: "http://127.0.0.1:4181/verify".to_string(),
+            login_url: "https://auth.local/login".to_string(),
+            timeout_ms: 1500,
+        };
+        web.client_tls = crate::hosts::ClientTls {
+            mode: crate::hosts::ClientTlsMode::Required,
+            ca_pem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----".to_string(),
+            headers: true,
+        };
+        let text = config.render_config(&[web]);
+        assert!(
+            text.contains("limit_req_zone $guaita_limit_key zone=guaita_rl_web:10m rate=10r/s;"),
+            "{text}"
+        );
+        assert!(text.contains("limit_conn_zone $guaita_limit_key zone=guaita_cl_web:10m;"));
+        assert!(text.contains("limit_req zone=guaita_rl_web burst=20 nodelay;"));
+        assert!(text.contains("limit_req_dry_run on;"));
+        assert!(text.contains("limit_conn guaita_cl_web 8;"));
+        assert!(text.contains("limit_req_status 429;"));
+        assert!(text.contains("limit_conn_status 429;"));
+        assert!(text.contains("\n        http2 on;\n"), "{text}");
+        assert!(text.contains("\n        gzip on;\n"));
+        assert!(text.contains("auth_request /_guaita_forward_auth;"));
+        assert!(text.contains("location = /_guaita_forward_auth {"));
+        assert!(
+            text.contains(
+                "return 302 https://auth.local/login?rd=$scheme://$http_host$request_uri;"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("ssl_verify_client on;"));
+        assert!(text.contains("X-Client-Verify"));
+        // The private ranges are not throttled: empty key in the map.
+        assert!(text.contains("\"~^192\\.168\\.\" \"\";"));
+    }
+
+    #[test]
+    fn sin_rafaga_la_tasa_sigue_rechazando() {
+        let config = config();
+        let mut web = host("web", "web.local", "http://127.0.0.1:3000");
+        web.limits.rps = 3;
+        // nginx rejects `burst=0`; the floor is 1, which still returns 429 on excess.
+        let text = config.render_config(&[web]);
+        assert!(
+            text.contains("limit_req zone=guaita_rl_web burst=1 nodelay;"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn http2_se_puede_apagar_salvo_para_grpc() {
+        let config = config();
+        let mut web = host("web", "web.local", "http://127.0.0.1:3000");
+        web.tls = true;
+        web.http2 = false;
+        let text = config.render_config(&[web.clone()]);
+        assert!(!text.contains("http2 on;"), "{text}");
+
+        web.grpc = true;
+        let text = config.render_config(&[web]);
+        assert!(text.contains("http2 on;"), "{text}");
     }
 
     #[test]

@@ -67,6 +67,22 @@ nginx en el plano de datos; core propio en Rust; panel Nuxt 3.
   el reto ACME se queda en el HTTP; `hsts` añade `Strict-Transport-Security` y `ocsp` enciende
   `ssl_stapling` con un `resolver` en el bloque `http`. El conteo de `server{}` del apply cuenta
   ese bloque extra.
+- **HTTP/2 va por host** (`http2`, activo por defecto) y se emite dentro de su `server{}`; `grpc`
+  lo fuerza. Antes era global y activaba h2c en el puerto claro de todos los hosts.
+- **gzip por host** (`gzip`, activo por defecto): tipos fijos (texto, CSS, JS, JSON, SVG), sin
+  `text/event-stream` para no romper SSE. Brotli exigiría un módulo que la imagen no trae.
+- **Límites por host** (`limits`): zonas en `http{}` sobre `map $remote_addr $guaita_limit_key`,
+  que deja la clave vacía para loopback y rangos privados (sin clave, nginx no cuenta: la
+  allowlist gana, como en las reglas). Se emite `limit_req ... burst=max(1, burst) nodelay`
+  (nginx rechaza `burst=0` y sin `nodelay` solo encola) y `limit_conn`, ambos con **429**;
+  `limit_req_dry_run` mide sin cortar.
+- **ForwardAuth por host** (`forward_auth`): `auth_request` más una location interna
+  `/_guaita_forward_auth` (con `auth_request off` y sin cuerpo) que pregunta al servicio y exige
+  2xx; un 401 va al `login_url` con `?rd=<url original>`. El reto ACME lleva `auth_request off`.
+  Usuario, email y grupos viajan al backend como `X-Auth-Request-*`.
+- **mTLS por host** (`client_tls`): la CA en PEM se escribe en `nginx/client-ca/<host_id>.pem`
+  antes de `nginx -t`; `ssl_verify_client` en `on` (obligatorio) u `optional`, y con `headers` la
+  identidad va al backend como `X-Client-Verify` / `X-Client-DN`. Exige TLS activo.
 - Ubicaciones propias (`locations`): `location ^~ <ruta>` (o `= <ruta>`) antes del `location /`,
   con su `proxy_pass` y cabeceras de WebSocket. No pasan por el core, así que no se inspeccionan.
 - Listas de acceso: `allow`/`deny` en el `server{}` y `auth_basic` con

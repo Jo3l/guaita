@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import type {
   Balance,
+  ClientTlsMode,
   HostConfig,
   HostHeader,
   HostLocation,
@@ -59,6 +60,12 @@ const responseOptions = computed(() => [
   { label: t("hosts.responseHtml"), value: "html" },
 ]);
 
+const clientTlsOptions = computed(() => [
+  { label: t("hosts.clientTlsOff"), value: "off" },
+  { label: t("hosts.clientTlsOptional"), value: "optional" },
+  { label: t("hosts.clientTlsRequired"), value: "required" },
+]);
+
 const redirectCodeOptions = computed(() =>
   [301, 302, 303, 307, 308].map((code) => ({
     label: `${code} · ${t(`hosts.code${code}`)}`,
@@ -92,6 +99,11 @@ const form = ref({
   forceHttps: false,
   hsts: false,
   ocsp: false,
+  http2: true,
+  gzip: true,
+  limits: { rps: 0, burst: 0, connections: 0, dry_run: false },
+  forwardAuth: { url: "", login_url: "", timeout_ms: 0 },
+  clientTls: { mode: "off" as ClientTlsMode, ca_pem: "", headers: false },
   tunnel: false,
   locations: [] as HostLocation[],
   upstreamOptions: defaultOptions(),
@@ -158,6 +170,8 @@ function setTls(value: boolean) {
     form.value.forceHttps = false;
     form.value.hsts = false;
     form.value.ocsp = false;
+    // mTLS lives in the TLS handshake: without TLS there is nothing to verify.
+    form.value.clientTls.mode = "off";
   }
 }
 
@@ -179,6 +193,27 @@ function fill(source: HostConfig | null) {
   form.value.forceHttps = source?.force_https ?? false;
   form.value.hsts = source?.hsts ?? false;
   form.value.ocsp = source?.ocsp ?? false;
+  form.value.http2 = source?.http2 ?? true;
+  form.value.gzip = source?.gzip ?? true;
+  form.value.limits = {
+    rps: 0,
+    burst: 0,
+    connections: 0,
+    dry_run: false,
+    ...(source?.limits ?? {}),
+  };
+  form.value.forwardAuth = {
+    url: "",
+    login_url: "",
+    timeout_ms: 0,
+    ...(source?.forward_auth ?? {}),
+  };
+  form.value.clientTls = {
+    mode: "off",
+    ca_pem: "",
+    headers: false,
+    ...(source?.client_tls ?? {}),
+  };
   form.value.tunnel = source?.tunnel ?? false;
   form.value.locations = (source?.locations ?? []).map((entry) => ({
     ...entry,
@@ -285,6 +320,15 @@ async function save() {
     force_https: isDefault.value || form.value.tunnel ? false : form.value.forceHttps,
     hsts: isDefault.value ? false : form.value.hsts,
     ocsp: isDefault.value ? false : form.value.ocsp,
+    http2: form.value.http2,
+    gzip: form.value.gzip,
+    limits: isDefault.value ? { rps: 0, burst: 0, connections: 0, dry_run: false } : form.value.limits,
+    forward_auth: isDefault.value
+      ? { url: "", login_url: "", timeout_ms: 0 }
+      : form.value.forwardAuth,
+    client_tls: isDefault.value
+      ? { mode: "off", ca_pem: "", headers: false }
+      : form.value.clientTls,
     tunnel: isDefault.value ? false : form.value.tunnel,
     locations: isDefault.value ? [] : form.value.locations,
     upstream_options: isDefault.value ? defaultOptions() : form.value.upstreamOptions,
@@ -521,6 +565,52 @@ onMounted(load);
                   </p>
                 </section>
 
+                <section class="option-group">
+                  <h3 class="option-group-title">
+                    <span class="mdi mdi-truck-delivery-outline" />
+                    {{ $t("hosts.optionsGroupDelivery") }}
+                  </h3>
+                  <HostOptionRow
+                    :model-value="form.http2"
+                    :label="$t('hosts.http2')"
+                    :description="form.tls ? $t('hosts.http2Help') : $t('hosts.http2NeedsTls')"
+                    :disabled="!form.tls && !form.grpc"
+                    @update:model-value="form.http2 = $event"
+                  />
+                  <HostOptionRow
+                    :model-value="form.gzip"
+                    :label="$t('hosts.gzip')"
+                    :description="$t('hosts.gzipHelp')"
+                    @update:model-value="form.gzip = $event"
+                  />
+                </section>
+
+                <section class="option-group">
+                  <h3 class="option-group-title">
+                    <span class="mdi mdi-speedometer" />
+                    {{ $t("hosts.optionsGroupLimits") }}
+                  </h3>
+                  <div class="limit-grid">
+                    <SFormItem :label="$t('hosts.limitRps')">
+                      <SInputNumber v-model="form.limits.rps" :min="0" :max="100000" />
+                    </SFormItem>
+                    <SFormItem :label="$t('hosts.limitBurst')">
+                      <SInputNumber v-model="form.limits.burst" :min="0" :max="1000000" />
+                    </SFormItem>
+                    <SFormItem :label="$t('hosts.limitConn')">
+                      <SInputNumber v-model="form.limits.connections" :min="0" :max="100000" />
+                    </SFormItem>
+                  </div>
+                  <HostOptionRow
+                    :model-value="form.limits.dry_run"
+                    :label="$t('hosts.limitDryRun')"
+                    :description="$t('hosts.limitDryRunHelp')"
+                    :disabled="form.limits.rps === 0 && form.limits.connections === 0"
+                    @update:model-value="form.limits.dry_run = $event"
+                  />
+                  <p class="option-group-hint">{{ $t("hosts.limitsHint") }}</p>
+                </section>
+
                 <section v-if="form.response === 'proxy'" class="option-group">
                   <h3 class="option-group-title">
                     <span class="mdi mdi-radar" />
@@ -577,7 +667,32 @@ onMounted(load);
       </STabPane>
 
       <STabPane name="access" :active="activeTab === 'access'">
-        <HostAccess v-model:lists="form.accessLists" v-model:users="form.accessUsers" />
+        <div class="stack">
+          <HostAccess v-model:lists="form.accessLists" v-model:users="form.accessUsers" />
+
+          <AppPanel
+            v-if="!isDefault"
+            :title="$t('hosts.forwardAuthTitle')"
+            :subtitle="$t('hosts.forwardAuthSub')"
+          >
+            <p class="muted small">{{ $t("hosts.forwardAuthHelp") }}</p>
+            <div class="limit-grid">
+              <SFormItem :label="$t('hosts.forwardAuthUrl')">
+                <SInput v-model="form.forwardAuth.url" placeholder="http://127.0.0.1:4181/verify" />
+              </SFormItem>
+              <SFormItem :label="$t('hosts.forwardAuthLogin')">
+                <SInput
+                  v-model="form.forwardAuth.login_url"
+                  placeholder="https://auth.example.com/login"
+                />
+              </SFormItem>
+              <SFormItem :label="$t('hosts.forwardAuthTimeout')">
+                <SInputNumber v-model="form.forwardAuth.timeout_ms" :min="0" :max="30000" />
+              </SFormItem>
+            </div>
+            <p class="option-group-hint">{{ $t("hosts.forwardAuthHint") }}</p>
+          </AppPanel>
+        </div>
       </STabPane>
 
       <STabPane name="actions" :active="activeTab === 'actions'">
@@ -589,12 +704,46 @@ onMounted(load);
       </STabPane>
 
       <STabPane name="certificate" :active="activeTab === 'certificate'">
-        <HostCertificate
-          v-if="host && activeTab === 'certificate'"
-          :host-id="host.id"
-          :hostname="host.hostname"
-          @changed="reloadStatus"
-        />
+        <div class="stack">
+          <HostCertificate
+            v-if="host && activeTab === 'certificate'"
+            :host-id="host.id"
+            :hostname="host.hostname"
+            @changed="reloadStatus"
+          />
+
+          <AppPanel
+            v-if="!isDefault"
+            :title="$t('hosts.clientTlsTitle')"
+            :subtitle="$t('hosts.clientTlsSub')"
+          >
+            <p class="muted small">{{ $t("hosts.clientTlsHelp") }}</p>
+            <SFormItem :label="$t('hosts.clientTlsMode')">
+              <SSelect
+                :model-value="form.clientTls.mode"
+                :options="clientTlsOptions"
+                @update:model-value="form.clientTls.mode = $event as ClientTlsMode"
+              />
+            </SFormItem>
+            <template v-if="form.clientTls.mode !== 'off'">
+              <SFormItem :label="$t('hosts.clientTlsCa')">
+                <textarea
+                  v-model="form.clientTls.ca_pem"
+                  class="snippet"
+                  spellcheck="false"
+                  :placeholder="$t('hosts.clientTlsCaPlaceholder')"
+                />
+              </SFormItem>
+              <HostOptionRow
+                :model-value="form.clientTls.headers"
+                :label="$t('hosts.clientTlsHeaders')"
+                :description="$t('hosts.clientTlsHeadersHelp')"
+                @update:model-value="form.clientTls.headers = $event"
+              />
+            </template>
+            <p v-if="!form.tls" class="option-group-hint">{{ $t("hosts.clientTlsNeedsTls") }}</p>
+          </AppPanel>
+        </div>
       </STabPane>
 
       <STabPane name="history" :active="activeTab === 'history'">
@@ -625,6 +774,11 @@ onMounted(load);
 .form { display: grid; gap: 12px; }
 .options { display: grid; gap: 14px; }
 .option-group { display: grid; gap: 0; }
+.limit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
 .option-group-title {
   display: flex;
   align-items: center;

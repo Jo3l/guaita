@@ -1822,6 +1822,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     crate::hosts::normalize_aliases(&mut host.aliases);
                     crate::hosts::normalize_headers(&mut host.headers);
                     crate::hosts::normalize_options(&mut host.upstream_options);
+                    crate::hosts::normalize_auth(&mut host);
                     crate::hosts::normalize_locations(&mut host.locations);
                     // The self-signed certificate writes /certs/<host_id>, so the id must exist
                     // before ensure_certificate (upsert would assign it too late).
@@ -1954,6 +1955,21 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                             host.tls = true;
                         }
                     }
+                    if let Some(http2) = patch.http2 {
+                        host.http2 = http2;
+                    }
+                    if let Some(gzip) = patch.gzip {
+                        host.gzip = gzip;
+                    }
+                    if let Some(limits) = patch.limits {
+                        host.limits = limits;
+                    }
+                    if let Some(auth) = patch.forward_auth {
+                        host.forward_auth = auth;
+                    }
+                    if let Some(client) = patch.client_tls {
+                        host.client_tls = client;
+                    }
                     if let Some(tunnel) = patch.tunnel {
                         host.tunnel = tunnel;
                         // Behind Cloudflare the redirect to HTTPS loops back into nginx.
@@ -1976,6 +1992,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     if let Some(snippet) = patch.snippet {
                         host.snippet = snippet;
                     }
+                    crate::hosts::normalize_auth(&mut host);
                     if let Err(err) = crate::snippet::validate(&host.snippet) {
                         return Ok(json_response(
                             StatusCode::BAD_REQUEST,

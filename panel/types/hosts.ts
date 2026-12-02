@@ -19,6 +19,30 @@ export type UpstreamOptions = {
   retry_next: boolean;
 };
 
+/** Request limits per client IP. 0 = disabled. */
+export type HostLimits = {
+  rps: number;
+  burst: number;
+  connections: number;
+  dry_run: boolean;
+};
+
+/** Delegated authentication (`auth_request`): oauth2-proxy, Authelia… */
+export type ForwardAuth = {
+  url: string;
+  login_url: string;
+  timeout_ms: number;
+};
+
+export type ClientTlsMode = "off" | "optional" | "required";
+
+/** mTLS: the client must present a certificate signed by `ca_pem`. */
+export type ClientTls = {
+  mode: ClientTlsMode;
+  ca_pem: string;
+  headers: boolean;
+};
+
 /** Header added to the request sent to the app or to the response given to the visitor. */
 export type HostHeader = { name: string; value: string; response: boolean };
 
@@ -53,6 +77,16 @@ export type HostConfig = {
   hsts: boolean;
   /** OCSP stapling. */
   ocsp: boolean;
+  /** HTTP/2 on the listener (ALPN); gRPC forces it. */
+  http2: boolean;
+  /** gzip for this host. */
+  gzip: boolean;
+  /** Request rate and simultaneous connections per client IP. */
+  limits: HostLimits;
+  /** Authentication delegated to an external service. */
+  forward_auth: ForwardAuth;
+  /** Client certificates (mTLS). */
+  client_tls: ClientTls;
   /** Published through Cloudflare Tunnel: Cloudflare adds the certificate. */
   tunnel: boolean;
   /** Custom locations before `location /`. */

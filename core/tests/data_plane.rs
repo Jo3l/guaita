@@ -2024,3 +2024,84 @@ async fn un_upstream_https_con_inspeccion_negocia_tls() {
         "the core cannot speak in the clear with an https upstream"
     );
 }
+
+/// A real self-signed CA: nginx parses the bundle at config time, so a fake PEM would fail.
+fn test_ca_pem() -> String {
+    let key = rcgen::KeyPair::generate().expect("key");
+    let mut params =
+        rcgen::CertificateParams::new(vec!["guaita-test-ca".to_string()]).expect("params");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.self_signed(&key).expect("cert").pem()
+}
+
+#[tokio::test]
+async fn limites_auth_y_mtls_llegan_al_render_y_a_nginx() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let upstream = upstream_h1(count).await;
+    let (addr, api, _app, dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let cookie = setup_session(api, "contraseña-larga-123").await;
+
+    let ca = test_ca_pem();
+    let (status, payload) = api_json(
+        api,
+        Method::PATCH,
+        "/api/hosts/app",
+        &cookie,
+        Some(serde_json::json!({
+            "tls": true,
+            "http2": true,
+            "gzip": true,
+            "limits": { "rps": 5, "burst": 10, "connections": 4 },
+            "forward_auth": {
+                "url": "http://127.0.0.1:9/verify",
+                "login_url": "https://auth.local/login",
+                "timeout_ms": 1200
+            },
+            "client_tls": { "mode": "required", "ca_pem": ca, "headers": true }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+
+    // The CA bundle is written before `nginx -t`, in the config directory.
+    let ca_file = dir.path().join("client-ca").join("app.pem");
+    assert!(ca_file.is_file(), "missing {}", ca_file.display());
+
+    let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).expect("nginx.conf");
+    for needle in [
+        "limit_req_zone $guaita_limit_key zone=guaita_rl_app:10m rate=5r/s;",
+        "limit_req zone=guaita_rl_app burst=10 nodelay;",
+        "limit_conn guaita_cl_app 4;",
+        "limit_req_status 429;",
+        "http2 on;",
+        "gzip on;",
+        "auth_request /_guaita_forward_auth;",
+        "location = /_guaita_forward_auth {",
+        "ssl_verify_client on;",
+        "X-Client-Verify",
+    ] {
+        assert!(conf.contains(needle), "missing {needle} in\n{conf}");
+    }
+
+    // A CA that is not a PEM is rejected before touching nginx.
+    let (status, payload) = api_json(
+        api,
+        Method::PATCH,
+        "/api/hosts/app",
+        &cookie,
+        Some(serde_json::json!({
+            "client_tls": { "mode": "required", "ca_pem": "nope", "headers": false }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+
+    // The values survive a reload and the render keeps them.
+    let (status, payload) = api_json(api, Method::GET, "/api/hosts/app", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    assert_eq!(payload["host"]["limits"]["rps"], 5);
+    assert_eq!(payload["host"]["client_tls"]["mode"], "required");
+    assert_eq!(payload["host"]["http2"], true);
+    let _ = addr;
+}

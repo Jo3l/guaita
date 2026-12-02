@@ -142,6 +142,85 @@ pub struct Header {
 /// Maximum locations per host.
 pub const MAX_LOCATIONS: usize = 20;
 
+/// Maximum size of the client CA bundle: a chain, not a store.
+pub const MAX_CLIENT_CA_BYTES: usize = 256 * 1024;
+
+/// Request limits per client IP (nginx `limit_req` / `limit_conn`). 0 = disabled.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Limits {
+    /// Requests per second allowed per client IP.
+    #[serde(default)]
+    pub rps: u32,
+    /// Extra requests accepted at once (served immediately, not queued).
+    #[serde(default)]
+    pub burst: u32,
+    /// Simultaneous connections per client IP.
+    #[serde(default)]
+    pub connections: u32,
+    /// Counts and logs without rejecting (only affects the request rate).
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+impl Limits {
+    /// Any limit is active: zones must be declared in `http{}`.
+    pub fn rates(&self) -> bool {
+        self.rps > 0 || self.connections > 0
+    }
+}
+
+/// Delegated authentication: nginx `auth_request` against oauth2-proxy, Authelia or similar.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ForwardAuth {
+    /// Verification endpoint (`http://127.0.0.1:4181/verify`). Empty = disabled.
+    #[serde(default)]
+    pub url: String,
+    /// Where to send the browser on 401. Empty = return the 401 as is.
+    #[serde(default)]
+    pub login_url: String,
+    /// Timeout for the subrequest in ms. 0 = 2000.
+    #[serde(default)]
+    pub timeout_ms: u32,
+}
+
+impl ForwardAuth {
+    pub fn enabled(&self) -> bool {
+        !self.url.trim().is_empty()
+    }
+}
+
+/// Client certificate requirement (mTLS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientTlsMode {
+    #[default]
+    Off,
+    /// The certificate is requested and validated when present.
+    Optional,
+    /// The handshake fails without a valid certificate.
+    Required,
+}
+
+/// mTLS: the client must present a certificate signed by the configured CA.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClientTls {
+    #[serde(default)]
+    pub mode: ClientTlsMode,
+    /// PEM bundle of the CA (or CAs) that sign the client certificates.
+    #[serde(default)]
+    pub ca_pem: String,
+    /// Pass `X-Client-Verify` and `X-Client-DN` to the app.
+    #[serde(default)]
+    pub headers: bool,
+}
+
+impl ClientTls {
+    /// A mode with no CA has nothing to verify against: the render would fail.
+    pub fn enabled(&self) -> bool {
+        self.mode != ClientTlsMode::Off && !self.ca_pem.trim().is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Host {
     /// Identifier that nginx sends in `X-Host-Id` and key in the API. If empty it is
@@ -187,6 +266,21 @@ pub struct Host {
     /// OCSP stapling in the TLS vhost (needs a resolver in the `http` block).
     #[serde(default)]
     pub ocsp: bool,
+    /// HTTP/2 on the listener (ALPN). On by default; gRPC forces it.
+    #[serde(default = "default_true")]
+    pub http2: bool,
+    /// Compress the response with gzip for this host.
+    #[serde(default = "default_true")]
+    pub gzip: bool,
+    /// Request rate and simultaneous connections per client IP.
+    #[serde(default)]
+    pub limits: Limits,
+    /// Delegate authentication to an external service.
+    #[serde(default)]
+    pub forward_auth: ForwardAuth,
+    /// Require a client certificate (mTLS) on the TLS listener.
+    #[serde(default)]
+    pub client_tls: ClientTls,
     /// Published through Cloudflare Tunnel: nginx serves it over plain HTTP and Cloudflare adds
     /// the certificate. It suppresses `force_https`, which would loop behind the tunnel.
     #[serde(default)]
@@ -236,6 +330,11 @@ impl Default for Host {
             force_https: false,
             hsts: false,
             ocsp: false,
+            http2: true,
+            gzip: true,
+            limits: Limits::default(),
+            forward_auth: ForwardAuth::default(),
+            client_tls: ClientTls::default(),
             tunnel: false,
             locations: Vec::new(),
             upstream_options: UpstreamOptions::default(),
@@ -335,6 +434,16 @@ pub struct HostPatch {
     pub hsts: Option<bool>,
     #[serde(default)]
     pub ocsp: Option<bool>,
+    #[serde(default)]
+    pub http2: Option<bool>,
+    #[serde(default)]
+    pub gzip: Option<bool>,
+    #[serde(default)]
+    pub limits: Option<Limits>,
+    #[serde(default)]
+    pub forward_auth: Option<ForwardAuth>,
+    #[serde(default)]
+    pub client_tls: Option<ClientTls>,
     #[serde(default)]
     pub tunnel: Option<bool>,
     #[serde(default)]
@@ -491,6 +600,9 @@ impl HostStore {
             host.force_https = false;
             host.hsts = false;
             host.ocsp = false;
+            host.limits = Limits::default();
+            host.forward_auth = ForwardAuth::default();
+            host.client_tls = ClientTls::default();
             host.locations.clear();
             host.access_lists.clear();
             host.access_users.clear();
@@ -604,6 +716,12 @@ pub fn normalize_headers(headers: &mut Vec<Header>) {
     }
 }
 
+pub fn normalize_auth(host: &mut Host) {
+    host.forward_auth.url = host.forward_auth.url.trim().to_string();
+    host.forward_auth.login_url = host.forward_auth.login_url.trim().to_string();
+    host.client_tls.ca_pem = host.client_tls.ca_pem.trim().to_string();
+}
+
 pub fn normalize_locations(locations: &mut [Location]) {
     for location in locations.iter_mut() {
         location.path = location.path.trim().to_string();
@@ -705,6 +823,60 @@ pub fn validate(host: &Host) -> Result<(), String> {
     }
     if (host.hsts || host.ocsp) && !host.tls {
         return Err("HSTS and OCSP only make sense with TLS enabled".into());
+    }
+    if host.limits.rps > 100_000 {
+        return Err("the request rate cannot exceed 100000 r/s".into());
+    }
+    if host.limits.burst > 1_000_000 {
+        return Err("the burst cannot exceed 1000000 requests".into());
+    }
+    if host.limits.burst > 0 && host.limits.rps == 0 {
+        return Err("a burst needs a request rate".into());
+    }
+    if host.limits.connections > 100_000 {
+        return Err("the connection limit cannot exceed 100000".into());
+    }
+    if host.limits.dry_run && !host.limits.rates() {
+        return Err("dry run needs a limit to measure".into());
+    }
+    if host.forward_auth.enabled() {
+        let url = host.forward_auth.url.trim();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err("the forward-auth URL must start with http:// or https://".into());
+        }
+        if url.len() > 512 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err("the forward-auth URL cannot contain spaces or line breaks".into());
+        }
+        let login = host.forward_auth.login_url.trim();
+        if !login.is_empty() {
+            if !(login.starts_with("http://") || login.starts_with("https://")) {
+                return Err("the login URL must start with http:// or https://".into());
+            }
+            if login.len() > 512 || login.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err("the login URL cannot contain spaces or line breaks".into());
+            }
+        }
+        if host.forward_auth.timeout_ms > 30_000 {
+            return Err("the forward-auth timeout cannot exceed 30000 ms".into());
+        }
+    }
+    if host.client_tls.mode != ClientTlsMode::Off {
+        if !host.tls {
+            return Err("client certificates (mTLS) need TLS enabled".into());
+        }
+        let ca = host.client_tls.ca_pem.trim();
+        if ca.is_empty() {
+            return Err("client certificates (mTLS) need a CA bundle".into());
+        }
+        if ca.len() > MAX_CLIENT_CA_BYTES {
+            return Err(format!(
+                "the client CA bundle cannot exceed {} KiB",
+                MAX_CLIENT_CA_BYTES / 1024
+            ));
+        }
+        if !ca.contains("BEGIN CERTIFICATE") {
+            return Err("the client CA bundle must contain PEM certificates".into());
+        }
     }
     validate_locations(host)?;
     for id in &host.access_lists {
@@ -1083,6 +1255,50 @@ mod tests {
         web.hsts = true;
         assert!(validate(&web).is_err());
         web.tls = true;
+        assert!(validate(&web).is_ok());
+    }
+
+    #[test]
+    fn los_limites_tienen_sentido_por_si_solos() {
+        let mut web = host("http://127.0.0.1:3000", true, false);
+        web.limits.burst = 20;
+        assert!(validate(&web).is_err(), "a burst without a rate");
+        web.limits.rps = 10;
+        assert!(validate(&web).is_ok());
+        web.limits.burst = 0;
+        web.limits.dry_run = true;
+        assert!(validate(&web).is_ok(), "dry run over a rate limit");
+        web.limits.rps = 0;
+        assert!(validate(&web).is_err(), "dry run with nothing to measure");
+    }
+
+    #[test]
+    fn forward_auth_valida_urls_y_timeout() {
+        let mut web = host("http://127.0.0.1:3000", true, false);
+        web.forward_auth.url = "auth.local/verify".into();
+        assert!(validate(&web).is_err(), "no scheme");
+        web.forward_auth.url = "http://127.0.0.1:4181/verify".into();
+        assert!(validate(&web).is_ok());
+        web.forward_auth.login_url = "javascript:alert(1)".into();
+        assert!(validate(&web).is_err(), "login must be http(s)");
+        web.forward_auth.login_url = "https://auth.local/login?rd=x".into();
+        web.forward_auth.timeout_ms = 60_000;
+        assert!(validate(&web).is_err(), "timeout cap");
+        web.forward_auth.timeout_ms = 2000;
+        assert!(validate(&web).is_ok());
+    }
+
+    #[test]
+    fn mtls_exige_tls_y_una_ca_en_pem() {
+        let mut web = host("http://127.0.0.1:3000", true, false);
+        web.client_tls.mode = ClientTlsMode::Required;
+        assert!(validate(&web).is_err(), "no TLS yet");
+        web.tls = true;
+        assert!(validate(&web).is_err(), "no CA yet");
+        web.client_tls.ca_pem = "not a certificate".into();
+        assert!(validate(&web).is_err(), "not PEM");
+        web.client_tls.ca_pem =
+            "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----".into();
         assert!(validate(&web).is_ok());
     }
 }
