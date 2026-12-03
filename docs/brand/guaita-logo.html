@@ -144,6 +144,15 @@
               transition: stroke 0.3s ease;
             }
 
+            /* Profundidad de marca: rojo teja del panel y los dos azules del iris del ojo
+               apilados como sombras, para que el trazo claro se lea también sobre blanco. */
+            #guaitaLogoSvg {
+              filter:
+                drop-shadow(4px 4px 0 #b4441c)
+                drop-shadow(8px 8px 0 #4f46e5)
+                drop-shadow(12px 12px 0 #1e3a8a);
+            }
+
             /* Adaptación automática del sistema si se abre el SVG suelto */
             @media (prefers-color-scheme: dark) {
               .guaita-stroke { stroke: #f4f4f5; }

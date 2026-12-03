@@ -26,6 +26,15 @@
             .guaita-eyelid-fill { fill: #27272a; }
             .guaita-eyelid-lash { stroke: #18181b; }
 
+            /* Profundidad de marca: rojo teja del panel y los dos azules del iris del ojo
+               apilados como sombras, para que el trazo se lea también sobre blanco. */
+            #guaita-logo-light {
+              filter:
+                drop-shadow(4px 4px 0 #b4441c)
+                drop-shadow(8px 8px 0 #4f46e5)
+                drop-shadow(12px 12px 0 #1e3a8a);
+            }
+
             @keyframes guaitaLookAround {
               0%, 27% {
                 transform: translate(0px, 0px);
