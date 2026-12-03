@@ -21,11 +21,11 @@
   <a href="https://github.com/Jo3l/guaita/actions/workflows/image.yml"><img alt="Image build workflow" src="https://github.com/Jo3l/guaita/actions/workflows/image.yml/badge.svg"></a>
 </p>
 
-**Guaita** (Basque for *watchtower*) is a **managed reverse proxy** for home labs and small
-deployments. It does not hide nginx behind an abstraction: nginx is still the thing terminating
-TLS and serving bytes, but its configuration is rendered, validated and reloaded by a core written
-in Rust, and everything it needs — hostnames, certificates, access lists, rules, bans — is edited
-in a web panel that ships as static files.
+**Guaita** (Catalan for *lookout*, as in *torre de guaita*, watchtower) is a **managed reverse
+proxy** for home labs and small deployments. It does not hide nginx behind an abstraction: nginx is
+still the thing terminating TLS and serving bytes, but its configuration is rendered, validated and
+reloaded by a core written in Rust, and everything it needs — hostnames, certificates, access lists,
+rules, bans — is edited in a web panel that ships as static files.
 
 The point is not another YAML file: it is **seeing** what goes through your proxy and **acting** on
 it. Each host can be inspected (with response capture bounded per flow), attack traffic can be
