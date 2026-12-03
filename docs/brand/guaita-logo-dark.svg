@@ -26,13 +26,19 @@
             .guaita-eyelid-fill { fill: #3f3f46; }
             .guaita-eyelid-lash { stroke: #f4f4f5; }
 
-            /* Profundidad de marca: rojo teja del panel y los dos azules del iris del ojo
-               apilados como sombras, para que el trazo claro se lea también sobre blanco. */
+            /* Degradado de marca: ocho pasos de 1px que arrancan en gris oscuro y se funden con la
+               tinta del wordmark, para que la sombra no se corte. Va dentro del SVG porque
+               GitHub borra el atributo style de las imágenes del README. */
             #guaita-logo-dark {
               filter:
-                drop-shadow(4px 4px 0 #b4441c)
-                drop-shadow(8px 8px 0 #4f46e5)
-                drop-shadow(12px 12px 0 #1e3a8a);
+                drop-shadow(1px 1px 0 #27272a)
+                drop-shadow(1px 1px 0 #444447)
+                drop-shadow(1px 1px 0 #626264)
+                drop-shadow(1px 1px 0 #7f7f81)
+                drop-shadow(1px 1px 0 #9c9c9e)
+                drop-shadow(1px 1px 0 #b9b9bb)
+                drop-shadow(1px 1px 0 #d7d7d8)
+                drop-shadow(1px 1px 0 #f4f4f5);
             }
 
             @keyframes guaitaLookAround {

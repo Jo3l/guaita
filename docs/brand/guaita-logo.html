@@ -144,13 +144,32 @@
               transition: stroke 0.3s ease;
             }
 
-            /* Profundidad de marca: rojo teja del panel y los dos azules del iris del ojo
-               apilados como sombras, para que el trazo claro se lea también sobre blanco. */
+            /* Degradado de marca: ocho pasos de 1px que arrancan en gris oscuro y se funden con la
+               tinta del wordmark, para que la sombra no se corte. Va dentro del SVG porque
+               GitHub borra el atributo style de las imágenes del README. */
             #guaitaLogoSvg {
               filter:
-                drop-shadow(4px 4px 0 #b4441c)
-                drop-shadow(8px 8px 0 #4f46e5)
-                drop-shadow(12px 12px 0 #1e3a8a);
+                drop-shadow(1px 1px 0 #27272a)
+                drop-shadow(1px 1px 0 #252528)
+                drop-shadow(1px 1px 0 #232326)
+                drop-shadow(1px 1px 0 #212124)
+                drop-shadow(1px 1px 0 #1e1e21)
+                drop-shadow(1px 1px 0 #1c1c1f)
+                drop-shadow(1px 1px 0 #1a1a1d)
+                drop-shadow(1px 1px 0 #18181b);
+            }
+
+            /* La variante oscura repite el degradado con su tinta clara. */
+            #guaitaLogoSvg.theme-dark {
+              filter:
+                drop-shadow(1px 1px 0 #27272a)
+                drop-shadow(1px 1px 0 #444447)
+                drop-shadow(1px 1px 0 #626264)
+                drop-shadow(1px 1px 0 #7f7f81)
+                drop-shadow(1px 1px 0 #9c9c9e)
+                drop-shadow(1px 1px 0 #b9b9bb)
+                drop-shadow(1px 1px 0 #d7d7d8)
+                drop-shadow(1px 1px 0 #f4f4f5);
             }
 
             /* Adaptación automática del sistema si se abre el SVG suelto */
