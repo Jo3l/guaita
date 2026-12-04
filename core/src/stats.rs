@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Traffic history: nginx writes one line per request to `logs/nginx-traffic.log`
-//! (`$host $status $body_bytes_sent`) and this module folds it into per-minute counters.
-//! The snapshot lives in `stats.json` so the dashboard survives restarts; no bodies,
-//! no per-request rows.
+//! Traffic history: nginx writes one JSON line per request to `logs/nginx-traffic.log`
+//! (`host`, `status`, `bytes`, `in`, `rt`, `ut`, `method`, `uri`, `ip`, `proto`, `tls`,
+//! `us`) and this module folds it into per-minute counters, per host. The snapshot lives in
+//! `stats.json` so the panel survives restarts; no bodies, no per-request rows, and the top
+//! talkers stay in memory.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -11,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use http_body_util::BodyExt;
 use serde::{Deserialize, Serialize};
 
 /// A day of minutes; the panel never asks for more.
@@ -19,13 +21,31 @@ const RETAIN_MINUTES: i64 = 24 * 60;
 const SNAPSHOT_TICKS: u32 = 15;
 /// How much of the log is read per tick, so a huge backlog does not block the core.
 const MAX_READ: u64 = 4 * 1024 * 1024;
+/// The top talkers are a live view: sixty minutes, in memory, never written to disk.
+const TOP_MINUTES: i64 = 60;
+/// Distinct paths and addresses kept per minute and host, so a scan cannot grow the map.
+const TOP_KEYS: usize = 20;
+/// Hosts kept per minute. A scan that invents `Host:` headers lands in `OTHER_HOST`.
+const MAX_HOSTS: usize = 64;
+/// Name the overflow bucket gets, so the panel can label it instead of showing a fake host.
+const OTHER_HOST: &str = "*";
+/// Latency buckets in milliseconds: each count lands in the first bound it fits.
+const BUCKETS_MS: [u64; 12] = [1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10_000];
+/// One more bucket than bounds: the last one is "10 s or more".
+const BUCKETS: usize = BUCKETS_MS.len() + 1;
+/// The snapshot shape changed; an older file is dropped and the tailer rebuilds from the log.
+const SNAPSHOT_VERSION: u8 = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Counters {
     #[serde(default)]
     pub requests: u64,
+    /// Bytes sent to the clients (`$body_bytes_sent`).
     #[serde(default)]
     pub bytes: u64,
+    /// Bytes read from the clients (`$request_length`).
+    #[serde(default)]
+    pub bytes_in: u64,
     #[serde(default)]
     pub s2xx: u64,
     #[serde(default)]
@@ -37,21 +57,10 @@ pub struct Counters {
 }
 
 impl Counters {
-    fn add(&mut self, status: u16, bytes: u64) {
-        self.requests += 1;
-        self.bytes += bytes;
-        match status {
-            200..=299 => self.s2xx += 1,
-            300..=399 => self.s3xx += 1,
-            400..=499 => self.s4xx += 1,
-            500..=599 => self.s5xx += 1,
-            _ => {}
-        }
-    }
-
     fn merge(&mut self, other: &Counters) {
         self.requests += other.requests;
         self.bytes += other.bytes;
+        self.bytes_in += other.bytes_in;
         self.s2xx += other.s2xx;
         self.s3xx += other.s3xx;
         self.s4xx += other.s4xx;
@@ -59,16 +68,185 @@ impl Counters {
     }
 }
 
+/// Everything one host did in one minute: traffic, latency, and the breakdowns the panel
+/// draws (codes, protocol, TLS, methods, upstream outcome).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct HostMinute {
+    #[serde(default)]
+    requests: u64,
+    #[serde(default)]
+    bytes: u64,
+    #[serde(default)]
+    bytes_in: u64,
+    #[serde(default)]
+    s2xx: u64,
+    #[serde(default)]
+    s3xx: u64,
+    #[serde(default)]
+    s4xx: u64,
+    #[serde(default)]
+    s5xx: u64,
+    /// Request time, bucketed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rt: Vec<u64>,
+    /// Upstream response time, bucketed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ut: Vec<u64>,
+    #[serde(default)]
+    rt_sum: f64,
+    #[serde(default)]
+    ut_sum: f64,
+    #[serde(default)]
+    rt_max: f64,
+    /// Exact status codes seen, not just their class.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    codes: BTreeMap<u16, u64>,
+    /// `HTTP/1.1`, `HTTP/2.0`, `HTTP/3.0`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    proto: BTreeMap<String, u64>,
+    /// `TLSv1.3`, `TLSv1.2`, `none` for clear text.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tls: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    methods: BTreeMap<String, u64>,
+    /// Requests that reached an upstream.
+    #[serde(default)]
+    upstream: u64,
+    /// Of those, the ones where the backend answered an error.
+    #[serde(default)]
+    upstream_bad: u64,
+    /// 5xx where no upstream answered at all: the connection failed or timed out.
+    #[serde(default)]
+    gateway: u64,
+}
+
+impl HostMinute {
+    /// Buckets from a snapshot written before latency existed are grown on first use.
+    fn grow(&mut self) {
+        if self.rt.len() != BUCKETS {
+            self.rt.resize(BUCKETS, 0);
+        }
+        if self.ut.len() != BUCKETS {
+            self.ut.resize(BUCKETS, 0);
+        }
+    }
+
+    fn add(&mut self, sample: &Sample<'_>) {
+        self.requests += 1;
+        self.bytes += sample.bytes;
+        self.bytes_in += sample.bytes_in;
+        match sample.status {
+            200..=299 => self.s2xx += 1,
+            300..=399 => self.s3xx += 1,
+            400..=499 => self.s4xx += 1,
+            500..=599 => self.s5xx += 1,
+            _ => {}
+        }
+        if let Some(ms) = sample.request_ms {
+            self.grow();
+            self.rt[bucket(ms)] += 1;
+            self.rt_sum += ms;
+            self.rt_max = self.rt_max.max(ms);
+        }
+        if let Some(ms) = sample.upstream_ms {
+            self.grow();
+            self.ut[bucket(ms)] += 1;
+            self.ut_sum += ms;
+        }
+        *self.codes.entry(sample.status).or_default() += 1;
+        if let Some(proto) = sample.proto {
+            *self.proto.entry(proto.to_string()).or_default() += 1;
+        }
+        if let Some(tls) = sample.tls {
+            let name = if tls.is_empty() { "none" } else { tls };
+            *self.tls.entry(name.to_string()).or_default() += 1;
+        }
+        if let Some(method) = sample.method {
+            *self.methods.entry(method.to_string()).or_default() += 1;
+        }
+        match upsteam_codes(sample.upstream_status) {
+            Some(codes) => {
+                self.upstream += 1;
+                if codes.iter().any(|code| *code >= 400) {
+                    self.upstream_bad += 1;
+                }
+            }
+            None => {
+                if sample.status >= 502 {
+                    self.gateway += 1;
+                }
+            }
+        }
+    }
+
+    fn counters(&self) -> Counters {
+        Counters {
+            requests: self.requests,
+            bytes: self.bytes,
+            bytes_in: self.bytes_in,
+            s2xx: self.s2xx,
+            s3xx: self.s3xx,
+            s4xx: self.s4xx,
+            s5xx: self.s5xx,
+        }
+    }
+
+    fn merge(&mut self, other: &HostMinute) {
+        self.requests += other.requests;
+        self.bytes += other.bytes;
+        self.bytes_in += other.bytes_in;
+        self.s2xx += other.s2xx;
+        self.s3xx += other.s3xx;
+        self.s4xx += other.s4xx;
+        self.s5xx += other.s5xx;
+        self.grow();
+        if other.rt.len() == BUCKETS {
+            for (index, count) in other.rt.iter().enumerate() {
+                self.rt[index] += count;
+            }
+        }
+        if other.ut.len() == BUCKETS {
+            for (index, count) in other.ut.iter().enumerate() {
+                self.ut[index] += count;
+            }
+        }
+        self.rt_sum += other.rt_sum;
+        self.ut_sum += other.ut_sum;
+        self.rt_max = self.rt_max.max(other.rt_max);
+        for (code, count) in &other.codes {
+            *self.codes.entry(*code).or_default() += count;
+        }
+        for (name, count) in &other.methods {
+            *self.methods.entry(name.clone()).or_default() += count;
+        }
+        for (name, count) in &other.proto {
+            *self.proto.entry(name.clone()).or_default() += count;
+        }
+        for (name, count) in &other.tls {
+            *self.tls.entry(name.clone()).or_default() += count;
+        }
+        self.upstream += other.upstream;
+        self.upstream_bad += other.upstream_bad;
+        self.gateway += other.gateway;
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Minute {
     #[serde(default)]
-    total: Counters,
-    #[serde(default)]
-    hosts: BTreeMap<String, Counters>,
+    hosts: BTreeMap<String, HostMinute>,
+}
+
+#[derive(Debug, Default)]
+struct Tops {
+    paths: BTreeMap<String, u32>,
+    ips: BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Snapshot {
+    #[serde(default)]
+    version: u8,
     #[serde(default)]
     minutes: BTreeMap<i64, Minute>,
 }
@@ -90,6 +268,7 @@ pub struct HostPoint {
     pub host: String,
     pub requests: u64,
     pub bytes: u64,
+    pub bytes_in: u64,
     pub s2xx: u64,
     pub s3xx: u64,
     pub s4xx: u64,
@@ -104,9 +283,96 @@ pub struct History {
     pub retain_minutes: i64,
 }
 
+/// One minute of the monitoring series: traffic plus the latency it saw.
+#[derive(Debug, Serialize)]
+pub struct MonitorPoint {
+    pub t: i64,
+    pub requests: u64,
+    pub bytes: u64,
+    pub bytes_in: u64,
+    pub s2xx: u64,
+    pub s3xx: u64,
+    pub s4xx: u64,
+    pub s5xx: u64,
+    /// Approximate: the upper bound of the bucket the percentile falls in.
+    pub p50_ms: Option<u64>,
+    pub p95_ms: Option<u64>,
+    /// Worst request of the minute, as measured.
+    pub max_ms: Option<u64>,
+    /// Mean time spent waiting for the upstream, when there was one.
+    pub upstream_ms: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NamedCount {
+    pub name: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CodeCount {
+    pub code: u16,
+    pub count: u64,
+}
+
+/// Upstream outcome over the window, so "the backend is down" and "the backend answers 500"
+/// are not the same number.
+#[derive(Debug, Default, Serialize)]
+pub struct Upstream {
+    pub requests: u64,
+    pub errors: u64,
+    pub gateways: u64,
+}
+
+/// nginx's own counters, read from `stub_status` over its Unix socket.
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct Connections {
+    pub active: u64,
+    pub reading: u64,
+    pub writing: u64,
+    pub waiting: u64,
+    pub accepts: u64,
+    pub handled: u64,
+    pub requests: u64,
+    /// When the sample was taken (epoch seconds); 0 means "never".
+    pub at: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Monitor {
+    pub minutes: Vec<MonitorPoint>,
+    pub hosts: Vec<HostPoint>,
+    /// Over the window, for the host the caller filtered by (all of them when unset).
+    pub totals: Counters,
+    pub codes: Vec<CodeCount>,
+    pub protocols: Vec<NamedCount>,
+    pub tls: Vec<NamedCount>,
+    pub methods: Vec<NamedCount>,
+    pub upstream: Upstream,
+    /// Last hour only: the map is a live view, not history.
+    pub top_paths: Vec<NamedCount>,
+    pub top_ips: Vec<NamedCount>,
+    pub connections: Connections,
+    pub retain_minutes: i64,
+    pub top_minutes: i64,
+    /// The host the series belong to; `None` means every host.
+    pub host: Option<String>,
+}
+
+/// What `dense` produces: the series, the per-host totals and the window aggregate.
+struct Dense {
+    minutes: Vec<MonitorPoint>,
+    hosts: BTreeMap<String, Counters>,
+    totals: Counters,
+    window: HostMinute,
+}
+
 pub struct TrafficStats {
     path: PathBuf,
     inner: Mutex<Snapshot>,
+    /// Live only: per minute and host, the busiest paths and addresses.
+    tops: Mutex<BTreeMap<i64, BTreeMap<String, Tops>>>,
+    connections: Mutex<Connections>,
     dirty: AtomicBool,
 }
 
@@ -117,8 +383,134 @@ fn now_second() -> i64 {
         .unwrap_or(0)
 }
 
-/// `app.local 200 1234` → host, status, bytes. Anything else is ignored.
-fn parse_line(line: &str) -> Option<(&str, u16, u64)> {
+/// Index of the first bucket whose bound the value fits, or the overflow bucket.
+fn bucket(ms: f64) -> usize {
+    match BUCKETS_MS.iter().position(|bound| ms <= *bound as f64) {
+        Some(index) => index,
+        None => BUCKETS_MS.len(),
+    }
+}
+
+/// The bucket bound the percentile falls in; the overflow bucket reports the cap.
+fn percentile(counts: &[u64], target: f64) -> Option<u64> {
+    let total: u64 = counts.iter().sum();
+    if total == 0 {
+        return None;
+    }
+    let rank = ((total as f64 * target).ceil() as u64).max(1);
+    let mut seen = 0;
+    for (index, count) in counts.iter().enumerate() {
+        seen += count;
+        if seen >= rank {
+            return Some(BUCKETS_MS.get(index).copied().unwrap_or(10_000));
+        }
+    }
+    Some(10_000)
+}
+
+/// One request, as the log describes it. `None` when the line is unusable.
+struct Sample<'a> {
+    host: &'a str,
+    status: u16,
+    bytes: u64,
+    bytes_in: u64,
+    request_ms: Option<f64>,
+    upstream_ms: Option<f64>,
+    method: Option<&'a str>,
+    uri: Option<&'a str>,
+    ip: Option<&'a str>,
+    proto: Option<&'a str>,
+    tls: Option<&'a str>,
+    upstream_status: Option<&'a str>,
+}
+
+/// The JSON shape nginx writes. Every field after the first three is optional, so a line
+/// from before this format existed still counts for the totals.
+#[derive(Deserialize)]
+struct Line<'a> {
+    host: &'a str,
+    status: u16,
+    #[serde(default)]
+    bytes: u64,
+    #[serde(default, rename = "in")]
+    bytes_in: u64,
+    #[serde(default)]
+    rt: Option<f64>,
+    #[serde(default)]
+    ut: Option<&'a str>,
+    #[serde(default)]
+    method: Option<&'a str>,
+    #[serde(default)]
+    uri: Option<&'a str>,
+    #[serde(default)]
+    ip: Option<&'a str>,
+    #[serde(default)]
+    proto: Option<&'a str>,
+    #[serde(default)]
+    tls: Option<&'a str>,
+    #[serde(default)]
+    us: Option<&'a str>,
+}
+
+/// `$upstream_response_time` is `-` without an upstream and `a, b` when nginx retried.
+fn upstream_ms(raw: &str) -> Option<f64> {
+    if raw.contains('-') {
+        return None;
+    }
+    let mut total = 0.0;
+    let mut seen = false;
+    for part in raw.split(',') {
+        if let Ok(value) = part.trim().parse::<f64>() {
+            total += value;
+            seen = true;
+        }
+    }
+    seen.then_some(total * 1000.0)
+}
+
+/// `$upstream_status` is empty without an upstream, `-` when the peer gave no answer, and
+/// `a, b` when nginx retried.
+fn upsteam_codes(raw: Option<&str>) -> Option<Vec<u16>> {
+    let raw = raw?.trim();
+    if raw.is_empty() || raw == "-" {
+        return None;
+    }
+    let mut codes = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part == "-" {
+            continue;
+        }
+        if let Ok(code) = part.parse::<u16>() {
+            codes.push(code);
+        }
+    }
+    (!codes.is_empty()).then_some(codes)
+}
+
+/// JSON line, or the old `host status bytes` one while the log still has both.
+fn parse_line(line: &str) -> Option<Sample<'_>> {
+    let line = line.trim();
+    if line.starts_with('{') {
+        let parsed: Line = serde_json::from_str(line).ok()?;
+        if parsed.host.is_empty() || !(100..=599).contains(&parsed.status) {
+            return None;
+        }
+        return Some(Sample {
+            host: parsed.host,
+            status: parsed.status,
+            bytes: parsed.bytes,
+            bytes_in: parsed.bytes_in,
+            request_ms: parsed.rt.filter(|ms| *ms >= 0.0).map(|ms| ms * 1000.0),
+            upstream_ms: parsed.ut.and_then(upstream_ms),
+            method: parsed.method,
+            uri: parsed.uri,
+            ip: parsed.ip,
+            proto: parsed.proto,
+            tls: parsed.tls,
+            upstream_status: parsed.us,
+        });
+    }
     let mut parts = line.split_whitespace();
     let host = parts.next()?;
     let status: u16 = parts.next()?.parse().ok()?;
@@ -126,18 +518,57 @@ fn parse_line(line: &str) -> Option<(&str, u16, u64)> {
     if host.is_empty() || !(100..=599).contains(&status) {
         return None;
     }
-    Some((host, status, bytes))
+    Some(Sample {
+        host,
+        status,
+        bytes,
+        bytes_in: 0,
+        request_ms: None,
+        upstream_ms: None,
+        method: None,
+        uri: None,
+        ip: None,
+        proto: None,
+        tls: None,
+        upstream_status: None,
+    })
+}
+
+/// Keeps a map bounded: new keys replace the least requested entry once it is full.
+fn bump(map: &mut BTreeMap<String, u32>, key: &str) {
+    if let Some(count) = map.get_mut(key) {
+        *count += 1;
+        return;
+    }
+    if map.len() >= TOP_KEYS
+        && let Some(smallest) = map
+            .iter()
+            .min_by_key(|(_, count)| **count)
+            .map(|(key, _)| key.clone())
+    {
+        map.remove(&smallest);
+    }
+    map.insert(key.to_string(), 1);
 }
 
 impl TrafficStats {
     pub fn load(path: &Path) -> Self {
-        let snapshot = std::fs::read_to_string(path)
+        let mut snapshot = std::fs::read_to_string(path)
             .ok()
             .and_then(|raw| serde_json::from_str::<Snapshot>(&raw).ok())
+            .filter(|snapshot| snapshot.version == SNAPSHOT_VERSION)
             .unwrap_or_default();
+        snapshot.version = SNAPSHOT_VERSION;
+        for minute in snapshot.minutes.values_mut() {
+            for host in minute.hosts.values_mut() {
+                host.grow();
+            }
+        }
         Self {
             path: path.to_path_buf(),
             inner: Mutex::new(snapshot),
+            tops: Mutex::new(BTreeMap::new()),
+            connections: Mutex::new(Connections::default()),
             dirty: AtomicBool::new(false),
         }
     }
@@ -147,18 +578,33 @@ impl TrafficStats {
         minutes.retain(|minute, _| *minute >= oldest);
     }
 
-    fn record(&self, host: &str, status: u16, bytes: u64, second: i64) {
+    fn record(&self, sample: &Sample<'_>, second: i64) {
         let minute = second / 60;
         if let Ok(mut data) = self.inner.lock() {
             Self::prune(&mut data.minutes, minute);
             let entry = data.minutes.entry(minute).or_default();
-            entry.total.add(status, bytes);
-            entry
-                .hosts
-                .entry(host.to_string())
-                .or_default()
-                .add(status, bytes);
+            // A scan that invents host names would otherwise fill the snapshot; everything
+            // past the cap shares the overflow bucket instead of being dropped.
+            let key = if entry.hosts.contains_key(sample.host) || entry.hosts.len() < MAX_HOSTS {
+                sample.host.to_string()
+            } else {
+                OTHER_HOST.to_string()
+            };
+            entry.hosts.entry(key).or_default().add(sample);
             self.dirty.store(true, Ordering::Relaxed);
+        }
+        if let (Some(method), Some(uri)) = (sample.method, sample.uri)
+            && let Ok(mut tops) = self.tops.lock()
+        {
+            tops.retain(|minute_key, _| *minute_key > minute - TOP_MINUTES);
+            let by_host = tops.entry(minute).or_default();
+            if by_host.contains_key(sample.host) || by_host.len() < MAX_HOSTS {
+                let entry = by_host.entry(sample.host.to_string()).or_default();
+                bump(&mut entry.paths, &format!("{method} {uri}"));
+                if let Some(ip) = sample.ip {
+                    bump(&mut entry.ips, ip);
+                }
+            }
         }
     }
 
@@ -214,8 +660,8 @@ impl TrafficStats {
                     let read = tokio::task::spawn_blocking(move || {
                         read_chunk(&path, start).map(|(text, consumed)| {
                             for line in text.lines() {
-                                if let Some((host, status, bytes)) = parse_line(line) {
-                                    counter.record(host, status, bytes, now_second());
+                                if let Some(sample) = parse_line(line) {
+                                    counter.record(&sample, now_second());
                                 }
                             }
                             consumed
@@ -236,50 +682,278 @@ impl TrafficStats {
         });
     }
 
-    pub fn history(&self, hours: i64) -> History {
+    /// Reads `stub_status` every five seconds. A failure leaves the previous sample in
+    /// place: the panel decides whether it is old enough to hide.
+    pub fn spawn_nginx_status(self: Arc<Self>, socket: PathBuf) {
+        tokio::spawn(async move {
+            loop {
+                if let Some(connections) = fetch_status(&socket).await
+                    && let Ok(mut slot) = self.connections.lock()
+                {
+                    *slot = connections;
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+    }
+
+    /// One point per minute from the first sample kept to the current minute: a minute
+    /// with no traffic is a zero, never a straight line drawn from the sample before it.
+    /// `host` narrows the series, the window totals and the breakdowns to one vhost.
+    fn dense(&self, hours: i64, host: Option<&str>) -> Dense {
         let hours = hours.clamp(1, 24);
         let now = now_second();
         let from = (now / 60) - hours * 60;
-        let mut hosts: BTreeMap<String, Counters> = BTreeMap::new();
-        let mut totals = Counters::default();
-        let mut minutes = Vec::new();
-        if let Ok(data) = self.inner.lock() {
-            for (minute, entry) in data.minutes.iter().filter(|(minute, _)| **minute >= from) {
-                minutes.push(MinutePoint {
-                    t: minute * 60,
-                    requests: entry.total.requests,
-                    bytes: entry.total.bytes,
-                    s2xx: entry.total.s2xx,
-                    s3xx: entry.total.s3xx,
-                    s4xx: entry.total.s4xx,
-                    s5xx: entry.total.s5xx,
-                });
-                totals.merge(&entry.total);
-                for (host, counters) in &entry.hosts {
-                    hosts.entry(host.clone()).or_default().merge(counters);
+        let current = now / 60;
+        let mut dense = Dense {
+            minutes: Vec::new(),
+            hosts: BTreeMap::new(),
+            totals: Counters::default(),
+            window: HostMinute::default(),
+        };
+        let Ok(data) = self.inner.lock() else {
+            return dense;
+        };
+        let first = data.minutes.range(from..).next().map(|(minute, _)| *minute);
+        let last = data
+            .minutes
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(current)
+            .max(current);
+        let Some(first) = first else {
+            return dense;
+        };
+        dense.minutes.reserve((last - first + 1) as usize);
+        for minute in first..=last {
+            let entry = data.minutes.get(&minute);
+            // The host list always covers every host, so the selector does not collapse to
+            // the one being looked at.
+            if let Some(entry) = entry {
+                for (name, counters) in &entry.hosts {
+                    dense
+                        .hosts
+                        .entry(name.clone())
+                        .or_default()
+                        .merge(&counters.counters());
                 }
             }
+            let mut acc = HostMinute::default();
+            match (entry, host) {
+                (Some(entry), None) => {
+                    for counters in entry.hosts.values() {
+                        acc.merge(counters);
+                    }
+                }
+                (Some(entry), Some(name)) => {
+                    if let Some(counters) = entry.hosts.get(name) {
+                        acc = counters.clone();
+                    }
+                }
+                (None, _) => {}
+            }
+            dense.minutes.push(point(minute, &acc));
+            dense.totals.merge(&acc.counters());
+            dense.window.merge(&acc);
         }
-        let mut host_list: Vec<HostPoint> = hosts
-            .into_iter()
-            .map(|(host, counters)| HostPoint {
-                host,
-                requests: counters.requests,
-                bytes: counters.bytes,
-                s2xx: counters.s2xx,
-                s3xx: counters.s3xx,
-                s4xx: counters.s4xx,
-                s5xx: counters.s5xx,
-            })
-            .collect();
-        host_list.sort_by_key(|point| std::cmp::Reverse(point.requests));
+        dense
+    }
+
+    pub fn history(&self, hours: i64) -> History {
+        let dense = self.dense(hours, None);
         History {
-            minutes,
-            hosts: host_list,
-            totals,
+            minutes: dense
+                .minutes
+                .iter()
+                .map(|point| MinutePoint {
+                    t: point.t,
+                    requests: point.requests,
+                    bytes: point.bytes,
+                    s2xx: point.s2xx,
+                    s3xx: point.s3xx,
+                    s4xx: point.s4xx,
+                    s5xx: point.s5xx,
+                })
+                .collect(),
+            hosts: host_list(dense.hosts),
+            totals: dense.totals,
             retain_minutes: RETAIN_MINUTES,
         }
     }
+
+    pub fn monitor(&self, hours: i64, host: Option<&str>) -> Monitor {
+        let dense = self.dense(hours, host);
+        let (top_paths, top_ips) = self.tops(host);
+        Monitor {
+            minutes: dense.minutes,
+            hosts: host_list(dense.hosts),
+            totals: dense.totals,
+            codes: codes(&dense.window.codes),
+            protocols: rank(&dense.window.proto),
+            tls: rank(&dense.window.tls),
+            methods: rank(&dense.window.methods),
+            upstream: Upstream {
+                requests: dense.window.upstream,
+                errors: dense.window.upstream_bad,
+                gateways: dense.window.gateway,
+            },
+            top_paths,
+            top_ips,
+            connections: self
+                .connections
+                .lock()
+                .map(|sample| sample.clone())
+                .unwrap_or_default(),
+            retain_minutes: RETAIN_MINUTES,
+            top_minutes: TOP_MINUTES,
+            host: host.map(|name| name.to_string()),
+        }
+    }
+
+    fn tops(&self, host: Option<&str>) -> (Vec<NamedCount>, Vec<NamedCount>) {
+        let Ok(tops) = self.tops.lock() else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut paths: BTreeMap<String, u64> = BTreeMap::new();
+        let mut ips: BTreeMap<String, u64> = BTreeMap::new();
+        for by_host in tops.values() {
+            for (name, entry) in by_host {
+                if host.is_some_and(|wanted| wanted != name) {
+                    continue;
+                }
+                for (path, count) in &entry.paths {
+                    *paths.entry(path.clone()).or_default() += u64::from(*count);
+                }
+                for (ip, count) in &entry.ips {
+                    *ips.entry(ip.clone()).or_default() += u64::from(*count);
+                }
+            }
+        }
+        (rank(&paths), rank(&ips))
+    }
+}
+
+fn point(minute: i64, counters: &HostMinute) -> MonitorPoint {
+    let upstream: u64 = counters.ut.iter().sum();
+    MonitorPoint {
+        t: minute * 60,
+        requests: counters.requests,
+        bytes: counters.bytes,
+        bytes_in: counters.bytes_in,
+        s2xx: counters.s2xx,
+        s3xx: counters.s3xx,
+        s4xx: counters.s4xx,
+        s5xx: counters.s5xx,
+        p50_ms: percentile(&counters.rt, 0.50),
+        p95_ms: percentile(&counters.rt, 0.95),
+        max_ms: (counters.rt_max > 0.0).then(|| counters.rt_max.round() as u64),
+        upstream_ms: (upstream > 0).then(|| (counters.ut_sum / upstream as f64).round() as u64),
+    }
+}
+
+fn codes(counts: &BTreeMap<u16, u64>) -> Vec<CodeCount> {
+    let mut list: Vec<CodeCount> = counts
+        .iter()
+        .map(|(code, count)| CodeCount {
+            code: *code,
+            count: *count,
+        })
+        .collect();
+    list.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then(left.code.cmp(&right.code))
+    });
+    list
+}
+
+fn rank(counts: &BTreeMap<String, u64>) -> Vec<NamedCount> {
+    let mut list: Vec<NamedCount> = counts
+        .iter()
+        .map(|(name, count)| NamedCount {
+            name: name.clone(),
+            count: *count,
+        })
+        .collect();
+    list.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then(left.name.cmp(&right.name))
+    });
+    list.truncate(TOP_KEYS);
+    list
+}
+
+fn host_list(hosts: BTreeMap<String, Counters>) -> Vec<HostPoint> {
+    let mut list: Vec<HostPoint> = hosts
+        .into_iter()
+        .map(|(host, counters)| HostPoint {
+            host,
+            requests: counters.requests,
+            bytes: counters.bytes,
+            bytes_in: counters.bytes_in,
+            s2xx: counters.s2xx,
+            s3xx: counters.s3xx,
+            s4xx: counters.s4xx,
+            s5xx: counters.s5xx,
+        })
+        .collect();
+    list.sort_by_key(|point| std::cmp::Reverse(point.requests));
+    list
+}
+
+/// GET `/status` over nginx's Unix socket. The socket is inside the data root, so this is
+/// the only client nginx has to trust.
+async fn fetch_status(path: &Path) -> Option<Connections> {
+    let stream = tokio::net::UnixStream::connect(path).await.ok()?;
+    let io = hyper_util::rt::TokioIo::new(stream);
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(io).await.ok()?;
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let request = hyper::Request::builder()
+        .method(hyper::Method::GET)
+        .uri("/status")
+        .header(hyper::header::HOST, "guaita")
+        .body(http_body_util::Empty::<hyper::body::Bytes>::new())
+        .ok()?;
+    let response = sender.send_request(request).await.ok()?;
+    let body = response.into_body().collect().await.ok()?.to_bytes();
+    parse_status(&String::from_utf8_lossy(&body))
+}
+
+/// The three lines `stub_status` writes.
+fn parse_status(text: &str) -> Option<Connections> {
+    let mut out = Connections {
+        at: now_second(),
+        ..Default::default()
+    };
+    let mut seen = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Active connections:") {
+            out.active = rest.trim().parse().ok()?;
+            seen = true;
+        } else if let Some(rest) = line.strip_prefix("Reading:") {
+            // Reading: 1 Writing: 2 Waiting: 3
+            let mut parts = rest.split_whitespace();
+            out.reading = parts.next()?.parse().ok()?;
+            out.writing = parts.nth(1)?.parse().ok()?;
+            out.waiting = parts.nth(1)?.parse().ok()?;
+            seen = true;
+        } else if line.starts_with(|c: char| c.is_ascii_digit()) {
+            // 16630948 16630948 31070465
+            let mut parts = line.split_whitespace();
+            out.accepts = parts.next()?.parse().ok()?;
+            out.handled = parts.next()?.parse().ok()?;
+            out.requests = parts.next()?.parse().ok()?;
+            seen = true;
+        }
+    }
+    seen.then_some(out)
 }
 
 /// Reads from `offset` up to the last complete line; returns the text and bytes consumed.
@@ -300,27 +974,82 @@ fn read_chunk(path: &Path, offset: u64) -> std::io::Result<(String, u64)> {
 mod tests {
     use super::*;
 
+    fn line(host: &str, status: u16, bytes: u64) -> Sample<'_> {
+        Sample {
+            host,
+            status,
+            bytes,
+            bytes_in: 0,
+            request_ms: None,
+            upstream_ms: None,
+            method: None,
+            uri: None,
+            ip: None,
+            proto: None,
+            tls: None,
+            upstream_status: None,
+        }
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("guaita-stats-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
     #[test]
-    fn parsea_la_linea_del_log() {
+    fn parsea_la_linea_vieja() {
+        let parsed = parse_line("app.local 200 1234").expect("legacy");
         assert_eq!(
-            parse_line("app.local 200 1234"),
-            Some(("app.local", 200, 1234))
+            (parsed.host, parsed.status, parsed.bytes),
+            ("app.local", 200, 1234)
         );
-        assert_eq!(parse_line("app.local 301 0"), Some(("app.local", 301, 0)));
-        assert_eq!(parse_line("basura"), None);
-        assert_eq!(parse_line("app.local nope 12"), None);
+        assert!(parsed.request_ms.is_none());
+        assert_eq!(parse_line("app.local 301 0").map(|s| s.status), Some(301));
+        assert!(parse_line("basura").is_none());
+        assert!(parse_line("app.local nope 12").is_none());
+    }
+
+    #[test]
+    fn parsea_la_linea_json() {
+        let raw = r#"{"host":"web.local","status":502,"bytes":0,"rt":0.812,"ut":"0.500, 0.312","method":"GET","uri":"/a b","ip":"192.0.2.7"}"#;
+        let parsed = parse_line(raw).expect("json");
+        assert_eq!(parsed.host, "web.local");
+        assert_eq!(parsed.status, 502);
+        assert_eq!(parsed.method, Some("GET"));
+        assert_eq!(parsed.uri, Some("/a b"));
+        assert_eq!(parsed.ip, Some("192.0.2.7"));
+        assert!((parsed.request_ms.expect("rt") - 812.0).abs() < 0.001);
+        assert!((parsed.upstream_ms.expect("ut") - 812.0).abs() < 0.001);
+        // No upstream: nginx writes a dash and the sample carries no upstream time.
+        let raw = r#"{"host":"web.local","status":200,"bytes":1,"rt":0.001,"ut":"-","method":"GET","uri":"/","ip":"::1"}"#;
+        assert!(parse_line(raw).expect("json").upstream_ms.is_none());
+        assert!(parse_line(r#"{"host":"","status":200}"#).is_none());
+    }
+
+    #[test]
+    fn los_percentiles_salen_de_los_buckets() {
+        let mut counts = vec![0u64; BUCKETS];
+        for _ in 0..90 {
+            counts[bucket(8.0)] += 1;
+        }
+        for _ in 0..10 {
+            counts[bucket(400.0)] += 1;
+        }
+        assert_eq!(percentile(&counts, 0.50), Some(10));
+        assert_eq!(percentile(&counts, 0.95), Some(500));
+        assert_eq!(percentile(&[0u64; BUCKETS], 0.95), None);
+        assert_eq!(bucket(20_000.0), BUCKETS_MS.len());
     }
 
     #[test]
     fn agrega_por_minuto_y_hace_historial() {
-        let path = std::env::temp_dir().join(format!("guaita-stats-{}", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let stats = TrafficStats::load(&path);
+        let stats = TrafficStats::load(&temp("hist"));
         // Align to a minute boundary so the three samples fall in known minutes.
         let second = now_second() - (now_second() % 60);
-        stats.record("app.local", 200, 100, second);
-        stats.record("app.local", 404, 20, second + 5);
-        stats.record("otro.local", 500, 50, second + 70);
+        stats.record(&line("app.local", 200, 100), second);
+        stats.record(&line("app.local", 404, 20), second + 5);
+        stats.record(&line("otro.local", 500, 50), second + 70);
 
         let history = stats.history(24);
         assert_eq!(history.totals.requests, 3);
@@ -333,13 +1062,332 @@ mod tests {
     }
 
     #[test]
+    fn los_minutos_sin_trafico_son_cero() {
+        let stats = TrafficStats::load(&temp("gaps"));
+        let second = now_second() - (now_second() % 60);
+        stats.record(&line("app.local", 200, 10), second);
+        stats.record(&line("app.local", 200, 30), second + 180);
+
+        let history = stats.history(1);
+        assert_eq!(history.totals.requests, 2, "the gaps add nothing");
+        assert_eq!(history.minutes.len(), 4);
+        assert_eq!(history.minutes[0].requests, 1);
+        assert_eq!(history.minutes[1].requests, 0);
+        assert_eq!(history.minutes[2].requests, 0);
+        assert_eq!(history.minutes[3].requests, 1);
+    }
+
+    #[test]
+    fn el_monitor_da_latencias_y_los_mas_pedidos() {
+        let stats = TrafficStats::load(&temp("monitor"));
+        let second = now_second() - (now_second() % 60);
+        for _ in 0..4 {
+            let sample = Sample {
+                host: "web.local",
+                status: 200,
+                bytes: 100,
+                bytes_in: 42,
+                request_ms: Some(12.0),
+                upstream_ms: Some(8.0),
+                method: Some("GET"),
+                uri: Some("/panel"),
+                ip: Some("192.0.2.7"),
+                proto: Some("HTTP/2.0"),
+                tls: Some("TLSv1.3"),
+                upstream_status: Some("200"),
+            };
+            stats.record(&sample, second);
+        }
+        let sample = Sample {
+            host: "web.local",
+            status: 500,
+            bytes: 1,
+            bytes_in: 7,
+            request_ms: Some(900.0),
+            upstream_ms: None,
+            method: Some("POST"),
+            uri: Some("/api"),
+            ip: Some("192.0.2.9"),
+            proto: Some("HTTP/1.1"),
+            tls: Some(""),
+            upstream_status: Some("-"),
+        };
+        stats.record(&sample, second);
+
+        let monitor = stats.monitor(1, None);
+        let point = monitor.minutes.last().expect("a point");
+        assert_eq!(point.requests, 5);
+        assert_eq!(point.p50_ms, Some(25));
+        assert_eq!(point.p95_ms, Some(1000));
+        assert_eq!(point.max_ms, Some(900));
+        assert_eq!(point.upstream_ms, Some(8));
+        assert_eq!(monitor.top_paths[0].name, "GET /panel");
+        assert_eq!(monitor.top_paths[0].count, 4);
+        assert_eq!(monitor.top_ips.len(), 2);
+    }
+
+    #[test]
+    fn los_tops_no_crecen_sin_limite() {
+        let stats = TrafficStats::load(&temp("tops"));
+        let second = now_second() - (now_second() % 60);
+        for index in 0..(TOP_KEYS + 30) {
+            let sample = Sample {
+                host: "web.local",
+                status: 200,
+                bytes: 1,
+                bytes_in: 0,
+                request_ms: None,
+                upstream_ms: None,
+                method: Some("GET"),
+                uri: Some(&format!("/p{index}")),
+                ip: Some("192.0.2.7"),
+                proto: None,
+                tls: None,
+                upstream_status: None,
+            };
+            stats.record(&sample, second);
+        }
+        let monitor = stats.monitor(1, None);
+        assert!(monitor.top_paths.len() <= TOP_KEYS);
+        assert!(monitor.top_ips.len() <= TOP_KEYS);
+    }
+
+    #[test]
     fn descarta_lo_mas_viejo_que_un_dia() {
-        let path = std::env::temp_dir().join(format!("guaita-stats-prune-{}", std::process::id()));
-        let stats = TrafficStats::load(&path);
+        let stats = TrafficStats::load(&temp("prune"));
         let now = now_second();
-        stats.record("app.local", 200, 1, now - 25 * 3600);
-        stats.record("app.local", 200, 1, now);
+        stats.record(&line("app.local", 200, 1), now - 25 * 3600);
+        stats.record(&line("app.local", 200, 1), now);
         let data = stats.inner.lock().unwrap();
         assert_eq!(data.minutes.len(), 1, "the 25 h old minute must be gone");
+    }
+
+    #[test]
+    fn lee_el_stub_status() {
+        let text = "Active connections: 291 \nserver accepts handled requests\n 16630948 16630948 31070465 \nReading: 6 Writing: 179 Waiting: 106 \n";
+        let connections = parse_status(text).expect("status");
+        assert_eq!(connections.active, 291);
+        assert_eq!(connections.accepts, 16_630_948);
+        assert_eq!(connections.requests, 31_070_465);
+        assert_eq!(connections.reading, 6);
+        assert_eq!(connections.writing, 179);
+        assert_eq!(connections.waiting, 106);
+        assert!(parse_status("nada").is_none());
+    }
+
+    /// A sample with every field the JSON line can carry.
+    #[allow(clippy::too_many_arguments)]
+    fn full<'a>(
+        host: &'a str,
+        status: u16,
+        method: &'a str,
+        uri: &'a str,
+        ip: &'a str,
+        proto: &'a str,
+        tls: &'a str,
+        upstream_status: &'a str,
+    ) -> Sample<'a> {
+        Sample {
+            host,
+            status,
+            bytes: 100,
+            bytes_in: 40,
+            request_ms: Some(5.0),
+            upstream_ms: (upstream_status.trim() != "-" && !upstream_status.trim().is_empty())
+                .then_some(4.0),
+            method: Some(method),
+            uri: Some(uri),
+            ip: Some(ip),
+            proto: Some(proto),
+            tls: Some(tls),
+            upstream_status: Some(upstream_status),
+        }
+    }
+
+    #[test]
+    fn el_reparto_exacto_de_codigos_protocolo_y_tls() {
+        let stats = TrafficStats::load(&temp("breakdown"));
+        let second = now_second() - (now_second() % 60);
+        stats.record(
+            &full(
+                "web.local",
+                200,
+                "GET",
+                "/",
+                "192.0.2.1",
+                "HTTP/2.0",
+                "TLSv1.3",
+                "200",
+            ),
+            second,
+        );
+        stats.record(
+            &full(
+                "web.local",
+                200,
+                "GET",
+                "/a",
+                "192.0.2.1",
+                "HTTP/2.0",
+                "TLSv1.3",
+                "200",
+            ),
+            second,
+        );
+        stats.record(
+            &full(
+                "web.local",
+                404,
+                "GET",
+                "/nada",
+                "192.0.2.2",
+                "HTTP/1.1",
+                "",
+                "-",
+            ),
+            second,
+        );
+
+        let monitor = stats.monitor(1, None);
+        assert_eq!(monitor.codes[0].code, 200);
+        assert_eq!(monitor.codes[0].count, 2);
+        assert_eq!(monitor.codes[1].code, 404);
+        assert_eq!(monitor.protocols[0].name, "HTTP/2.0");
+        assert_eq!(monitor.protocols[0].count, 2);
+        // Clear text is its own line, not a missing protocol.
+        assert!(
+            monitor
+                .tls
+                .iter()
+                .any(|item| item.name == "none" && item.count == 1)
+        );
+        assert_eq!(monitor.methods[0].name, "GET");
+        assert_eq!(monitor.methods[0].count, 3);
+        assert_eq!(monitor.totals.bytes_in, 120);
+        assert_eq!(monitor.minutes.last().expect("point").bytes_in, 120);
+    }
+
+    #[test]
+    fn un_502_sin_respuesta_no_es_un_500_del_backend() {
+        let stats = TrafficStats::load(&temp("upstream"));
+        let second = now_second() - (now_second() % 60);
+        stats.record(
+            &full(
+                "web.local",
+                502,
+                "GET",
+                "/",
+                "192.0.2.1",
+                "HTTP/1.1",
+                "",
+                "-",
+            ),
+            second,
+        );
+        stats.record(
+            &full(
+                "web.local",
+                500,
+                "GET",
+                "/",
+                "192.0.2.1",
+                "HTTP/1.1",
+                "",
+                "500",
+            ),
+            second,
+        );
+        stats.record(
+            &full(
+                "web.local",
+                200,
+                "GET",
+                "/",
+                "192.0.2.1",
+                "HTTP/1.1",
+                "",
+                "200",
+            ),
+            second,
+        );
+
+        let monitor = stats.monitor(1, None);
+        assert_eq!(monitor.upstream.requests, 2, "two lines saw an upstream");
+        assert_eq!(monitor.upstream.errors, 1, "the backend answered 500");
+        assert_eq!(monitor.upstream.gateways, 1, "the backend gave no answer");
+    }
+
+    #[test]
+    fn el_filtro_por_host_aisla_la_serie_y_los_tops() {
+        let stats = TrafficStats::load(&temp("filter"));
+        let second = now_second() - (now_second() % 60);
+        stats.record(
+            &full(
+                "a.local",
+                200,
+                "GET",
+                "/a",
+                "192.0.2.1",
+                "HTTP/1.1",
+                "",
+                "-",
+            ),
+            second,
+        );
+        stats.record(
+            &full(
+                "a.local",
+                200,
+                "GET",
+                "/a",
+                "192.0.2.1",
+                "HTTP/1.1",
+                "",
+                "-",
+            ),
+            second,
+        );
+        stats.record(
+            &full(
+                "b.local",
+                500,
+                "POST",
+                "/b",
+                "192.0.2.2",
+                "HTTP/1.1",
+                "",
+                "-",
+            ),
+            second,
+        );
+
+        let all = stats.monitor(1, None);
+        assert_eq!(all.totals.requests, 3);
+        assert_eq!(all.hosts.len(), 2);
+
+        let only = stats.monitor(1, Some("a.local"));
+        assert_eq!(only.host.as_deref(), Some("a.local"));
+        assert_eq!(only.totals.requests, 2);
+        assert_eq!(only.totals.s5xx, 0);
+        assert_eq!(only.minutes.last().expect("point").requests, 2);
+        // The selector still has every host, so it does not collapse to the chosen one.
+        assert_eq!(only.hosts.len(), 2);
+        assert_eq!(only.top_paths[0].name, "GET /a");
+        assert_eq!(only.top_ips[0].name, "192.0.2.1");
+    }
+
+    #[test]
+    fn un_escaneo_de_hosts_no_hincha_el_snapshot() {
+        let stats = TrafficStats::load(&temp("hosts-cap"));
+        let second = now_second() - (now_second() % 60);
+        for index in 0..(MAX_HOSTS + 5) {
+            let host = format!("scan-{index}.local");
+            stats.record(&line(&host, 404, 1), second);
+        }
+        let monitor = stats.monitor(1, None);
+        assert_eq!(monitor.totals.requests, (MAX_HOSTS + 5) as u64);
+        // The overflow shares one bucket instead of growing the map without limit.
+        assert!(monitor.hosts.len() <= MAX_HOSTS + 1);
+        assert!(monitor.hosts.iter().any(|row| row.host == OTHER_HOST));
     }
 }

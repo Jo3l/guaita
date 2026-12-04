@@ -276,6 +276,14 @@ onBeforeUnmount(() => {
     </section>
 
     <AppPanel :title="$t('dashboard.historyTitle')" :subtitle="$t('dashboard.historySub')">
+      <template #actions>
+        <SButton
+          size="sm"
+          icon="mdi-chart-timeline-variant"
+          :label="$t('monitor.open')"
+          @click="navigateTo('/monitoring')"
+        />
+      </template>
       <div class="history">
         <div class="history-numbers">
           <div class="number">

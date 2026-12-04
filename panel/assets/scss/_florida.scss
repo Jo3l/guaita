@@ -11,9 +11,12 @@
   color: #ffffff;
 }
 
-// Thin line under the topbar.
+// Thin gradient frame around the topbar. `border-image` ignores `border-radius`, so the
+// corners stay square on purpose in this theme.
 html[data-theme="florida"] .topbar {
+  -o-border-image: var(--florida-grad) 1;
   border-image: var(--florida-grad) 1;
+  border-radius: 0;
 }
 
 // Rail and background of the active sidebar item.

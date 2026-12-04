@@ -17,6 +17,10 @@ use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use totp_rs::{Algorithm, Builder, Secret, Totp};
+use webauthn_rs::prelude::{
+    CreationChallengeResponse, Passkey, PasskeyAuthentication, PasskeyRegistration,
+    PublicKeyCredential, RegisterPublicKeyCredential, RequestChallengeResponse, Uuid, Webauthn,
+};
 
 pub const SESSION_COOKIE: &str = "guaita_session";
 /// Twelve hours; restarting the core loses every session anyway.
@@ -29,6 +33,8 @@ const MIN_PASSWORD: usize = 10;
 const MAX_PASSWORD: usize = 200;
 const MAX_EMAIL: usize = 200;
 const MAX_USERS: usize = 50;
+/// A WebAuthn ceremony is one round trip: five minutes is the library's own timeout.
+const CEREMONY_TTL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
@@ -58,6 +64,15 @@ pub struct UserView {
     pub disabled: bool,
     pub created_ms: u64,
     pub current: bool,
+}
+
+/// One registered passkey as the panel sees it: the credential itself stays opaque.
+#[derive(Debug, Clone, Serialize)]
+pub struct PasskeyView {
+    /// Hex credential id: enough to identify and revoke it, useless on its own.
+    pub id: String,
+    pub name: String,
+    pub created_ms: u64,
 }
 
 #[derive(Debug)]
@@ -126,6 +141,22 @@ struct UserRecord {
     disabled: bool,
     #[serde(default)]
     created_ms: u64,
+    /// Stable WebAuthn user handle, created the first time a passkey is registered.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    passkey_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    passkeys: Vec<StoredPasskey>,
+}
+
+/// A passkey as it is written to `auth.json`: the library keeps the public key and the
+/// signature counter inside `Passkey`, which serialises itself to JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredPasskey {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    created_ms: u64,
+    key: Passkey,
 }
 
 /// On-disk shape. Old installs have a bare `UserRecord`; [`Auth::load`] migrates it in memory
@@ -161,6 +192,26 @@ struct State {
     resets: HashMap<String, ResetToken>,
     recoveries: HashMap<String, VecDeque<Instant>>,
     pending_totp: HashMap<String, PendingTotp>,
+    /// WebAuthn ceremonies waiting for the browser, keyed by their one-time id.
+    passkey_flows: HashMap<String, PendingCeremony>,
+}
+
+/// A ceremony in flight: the challenge state the library needs to check the answer, plus
+/// the account it belongs to. Kept in memory and dropped after one use, like the sessions.
+enum Ceremony {
+    Registration {
+        email: String,
+        state: PasskeyRegistration,
+    },
+    Authentication {
+        email: String,
+        state: PasskeyAuthentication,
+    },
+}
+
+struct PendingCeremony {
+    ceremony: Ceremony,
+    expires: Instant,
 }
 
 pub struct Auth {
@@ -194,6 +245,7 @@ impl Auth {
                 resets: HashMap::new(),
                 recoveries: HashMap::new(),
                 pending_totp: HashMap::new(),
+                passkey_flows: HashMap::new(),
             }),
         }
     }
@@ -261,6 +313,8 @@ impl Auth {
             role: Role::Admin,
             disabled: false,
             created_ms: now_ms(),
+            passkey_id: String::new(),
+            passkeys: Vec::new(),
         };
 
         let session = random_token();
@@ -461,6 +515,270 @@ impl Auth {
         Ok(())
     }
 
+    /// Passkeys registered on the session account, for the Account page.
+    pub fn passkeys(&self, token: &str) -> Vec<PasskeyView> {
+        let Some(email) = self.session_email(token) else {
+            return Vec::new();
+        };
+        let state = self.state.lock().unwrap();
+        state
+            .users
+            .iter()
+            .find(|user| user.email == email)
+            .map(|user| {
+                user.passkeys
+                    .iter()
+                    .map(|passkey| PasskeyView {
+                        id: hex(passkey.key.cred_id()),
+                        name: passkey.name.clone(),
+                        created_ms: passkey.created_ms,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Starts registering a passkey for the session account. The challenge state stays in
+    /// memory, tied to the account and usable once.
+    pub fn begin_passkey_registration(
+        &self,
+        webauthn: &Webauthn,
+        token: &str,
+    ) -> Result<(String, CreationChallengeResponse), AuthError> {
+        let email = self
+            .session_email(token)
+            .ok_or_else(|| AuthError::Unauthorized("not authenticated".into()))?;
+        let (handle, registered) = {
+            let mut state = self.state.lock().unwrap();
+            let index = state
+                .users
+                .iter()
+                .position(|user| user.email == email && !user.disabled)
+                .ok_or_else(|| AuthError::Forbidden("the account is disabled".into()))?;
+            if state.users[index].passkey_id.is_empty() {
+                // The WebAuthn user handle: stable for the life of the account, so a
+                // credential kept in a phone still points at this user.
+                state.users[index].passkey_id = Uuid::new_v4().to_string();
+                self.save(&state.users)?;
+            }
+            let user = &state.users[index];
+            (
+                user.passkey_id.clone(),
+                user.passkeys
+                    .iter()
+                    .map(|passkey| passkey.key.cred_id().clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let handle = Uuid::parse_str(&handle)
+            .map_err(|err| AuthError::Internal(format!("passkey handle: {err}")))?;
+        // Already registered passkeys are excluded, so the authenticator cannot enrol twice.
+        let exclude = (!registered.is_empty()).then_some(registered);
+        let (challenge, state) = webauthn
+            .start_passkey_registration(handle, &email, &email, exclude)
+            .map_err(|err| AuthError::Internal(format!("passkeys: {err}")))?;
+        let flow = random_token();
+        let mut guard = self.state.lock().unwrap();
+        prune_flows(&mut guard);
+        guard.passkey_flows.insert(
+            flow.clone(),
+            PendingCeremony {
+                ceremony: Ceremony::Registration { email, state },
+                expires: Instant::now() + CEREMONY_TTL,
+            },
+        );
+        Ok((flow, challenge))
+    }
+
+    /// Finishes the registration after the authenticator signed the challenge.
+    pub fn finish_passkey_registration(
+        &self,
+        webauthn: &Webauthn,
+        token: &str,
+        flow: &str,
+        name: &str,
+        credential: &RegisterPublicKeyCredential,
+    ) -> Result<(), AuthError> {
+        let email = self
+            .session_email(token)
+            .ok_or_else(|| AuthError::Unauthorized("not authenticated".into()))?;
+        let state = {
+            let mut guard = self.state.lock().unwrap();
+            prune_flows(&mut guard);
+            match guard.passkey_flows.remove(flow) {
+                Some(PendingCeremony {
+                    ceremony:
+                        Ceremony::Registration {
+                            email: owner,
+                            state,
+                        },
+                    ..
+                }) if owner == email => state,
+                _ => {
+                    return Err(AuthError::BadRequest(
+                        "the passkey request expired; start again".into(),
+                    ));
+                }
+            }
+        };
+        let passkey = webauthn
+            .finish_passkey_registration(credential, &state)
+            .map_err(|err| {
+                tracing::warn!(error = %err, "passkey registration rejected");
+                AuthError::Unauthorized("the passkey was rejected".into())
+            })?;
+        let mut guard = self.state.lock().unwrap();
+        if guard.users.iter().any(|user| {
+            user.passkeys
+                .iter()
+                .any(|held| held.key.cred_id() == passkey.cred_id())
+        }) {
+            return Err(AuthError::BadRequest(
+                "that passkey is already registered".into(),
+            ));
+        }
+        let index = guard
+            .users
+            .iter()
+            .position(|user| user.email == email && !user.disabled)
+            .ok_or_else(|| AuthError::Forbidden("the account is disabled".into()))?;
+        guard.users[index].passkeys.push(StoredPasskey {
+            name: passkey_name(name),
+            created_ms: now_ms(),
+            key: passkey,
+        });
+        self.save(&guard.users)
+    }
+
+    /// Starts a passkey sign-in. No session exists until the credential answers.
+    pub fn begin_passkey_login(
+        &self,
+        webauthn: &Webauthn,
+        ip: &str,
+        email: &str,
+    ) -> Result<(String, RequestChallengeResponse), AuthError> {
+        self.check_attempts(ip)?;
+        let wanted = email.trim().to_lowercase();
+        let keys: Vec<Passkey> = {
+            let state = self.state.lock().unwrap();
+            let user = state
+                .users
+                .iter()
+                .find(|user| constant_time_eq(user.email.as_bytes(), wanted.as_bytes()))
+                .filter(|user| !user.disabled)
+                .ok_or_else(|| AuthError::Unauthorized("wrong email or password".into()))?;
+            user.passkeys
+                .iter()
+                .map(|passkey| passkey.key.clone())
+                .collect()
+        };
+        if keys.is_empty() {
+            return Err(AuthError::BadRequest(
+                "this account has no passkey yet".into(),
+            ));
+        }
+        let (challenge, state) = webauthn
+            .start_passkey_authentication(&keys)
+            .map_err(|err| AuthError::Internal(format!("passkeys: {err}")))?;
+        let flow = random_token();
+        let mut guard = self.state.lock().unwrap();
+        prune_flows(&mut guard);
+        guard.passkey_flows.insert(
+            flow.clone(),
+            PendingCeremony {
+                ceremony: Ceremony::Authentication {
+                    email: wanted,
+                    state,
+                },
+                expires: Instant::now() + CEREMONY_TTL,
+            },
+        );
+        Ok((flow, challenge))
+    }
+
+    /// Closes the sign-in: verifies the assertion, updates the signature counter and opens
+    /// the session. A rejection counts as a failed attempt.
+    pub fn finish_passkey_login(
+        &self,
+        webauthn: &Webauthn,
+        ip: &str,
+        flow: &str,
+        credential: &PublicKeyCredential,
+    ) -> Result<String, AuthError> {
+        let (email, state) = {
+            let mut guard = self.state.lock().unwrap();
+            prune_flows(&mut guard);
+            match guard.passkey_flows.remove(flow) {
+                Some(PendingCeremony {
+                    ceremony: Ceremony::Authentication { email, state },
+                    ..
+                }) => (email, state),
+                _ => {
+                    return Err(AuthError::BadRequest(
+                        "the sign-in request expired; start again".into(),
+                    ));
+                }
+            }
+        };
+        let result = match webauthn.finish_passkey_authentication(credential, &state) {
+            Ok(result) => result,
+            Err(err) => {
+                tracing::warn!(error = %err, "passkey sign-in rejected");
+                self.record_failure(ip);
+                return Err(AuthError::Unauthorized("the passkey was rejected".into()));
+            }
+        };
+        let mut guard = self.state.lock().unwrap();
+        let index = guard
+            .users
+            .iter()
+            .position(|user| user.email == email && !user.disabled)
+            .ok_or_else(|| AuthError::Unauthorized("the account is disabled".into()))?;
+        let Some(held) = guard.users[index]
+            .passkeys
+            .iter_mut()
+            .find(|passkey| passkey.key.cred_id() == result.cred_id())
+        else {
+            return Err(AuthError::Unauthorized("the passkey was rejected".into()));
+        };
+        let changed = held.key.update_credential(&result) == Some(true);
+        if changed {
+            self.save(&guard.users)?;
+        }
+        let session = random_token();
+        guard.sessions.insert(
+            session.clone(),
+            Session {
+                email: email.clone(),
+                expires: Instant::now() + Duration::from_secs(SESSION_TTL_SECS),
+            },
+        );
+        guard.attempts.remove(ip);
+        Ok(session)
+    }
+
+    /// Forgets a passkey. The credential id comes from [`Self::passkeys`].
+    pub fn remove_passkey(&self, token: &str, id: &str) -> Result<(), AuthError> {
+        let email = self
+            .session_email(token)
+            .ok_or_else(|| AuthError::Unauthorized("not authenticated".into()))?;
+        let wanted = id.trim().to_lowercase();
+        let mut guard = self.state.lock().unwrap();
+        let index = guard
+            .users
+            .iter()
+            .position(|user| user.email == email)
+            .ok_or_else(|| AuthError::Unauthorized("not authenticated".into()))?;
+        let before = guard.users[index].passkeys.len();
+        guard.users[index]
+            .passkeys
+            .retain(|passkey| hex(passkey.key.cred_id()) != wanted);
+        if guard.users[index].passkeys.len() == before {
+            return Err(AuthError::BadRequest("there is no such passkey".into()));
+        }
+        self.save(&guard.users)
+    }
+
     pub fn valid(&self, token: &str) -> bool {
         if token.is_empty() {
             return false;
@@ -540,6 +858,8 @@ impl Auth {
             role,
             disabled: false,
             created_ms: now_ms(),
+            passkey_id: String::new(),
+            passkeys: Vec::new(),
         });
         self.save(&state.users)
     }
@@ -748,6 +1068,26 @@ impl Auth {
             .map_err(|err| AuthError::Internal(format!("auth.json: {err}")))?;
         Ok(())
     }
+}
+
+/// A passkey name is a label for the panel: trimmed, bounded and never empty.
+fn passkey_name(name: &str) -> String {
+    let name: String = name.trim().chars().take(60).collect();
+    if name.is_empty() {
+        "passkey".to_string()
+    } else {
+        name
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Drops the ceremonies nobody finished.
+fn prune_flows(state: &mut State) {
+    let now = Instant::now();
+    state.passkey_flows.retain(|_, flow| flow.expires > now);
 }
 
 fn has_admin(users: &[UserRecord]) -> bool {
@@ -1066,6 +1406,33 @@ mod tests {
         auth.disable_totp(EMAIL, PASSWORD, Some(&code)).unwrap();
         assert!(!auth.status(Some(&session)).totp_enabled);
         assert!(auth.login("2.2.2.2", EMAIL, PASSWORD, None).is_ok());
+    }
+
+    #[test]
+    fn el_login_con_passkey_exige_una_passkey_registrada() {
+        let (auth, _dir) = temp_auth();
+        auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
+        let service = crate::passkey::Service::new(None);
+        let webauthn = service
+            .for_request("guaita.example.com", Some("https"))
+            .expect("a hostname is a valid relying party");
+        assert!(matches!(
+            auth.begin_passkey_login(&webauthn, "1.1.1.1", EMAIL),
+            Err(AuthError::BadRequest(_))
+        ));
+        assert!(matches!(
+            auth.begin_passkey_login(&webauthn, "1.1.1.1", "otro@ejemplo.com"),
+            Err(AuthError::Unauthorized(_))
+        ));
+    }
+
+    #[test]
+    fn borrar_una_passkey_que_no_existe_falla() {
+        let (auth, _dir) = temp_auth();
+        let (session, _) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
+        assert!(auth.passkeys(&session).is_empty());
+        assert!(auth.remove_passkey(&session, "00").is_err());
+        assert!(auth.remove_passkey("", "00").is_err());
     }
 
     #[test]

@@ -66,6 +66,48 @@ const totpNotice = ref<string | null>(null);
 const totpDisableOpen = ref(false);
 const totpPassword = ref("");
 
+// ─── Account: passkeys ───
+const {
+  keys: passkeys,
+  busy: passkeyBusy,
+  supported: passkeySupported,
+  reload: reloadPasskeys,
+  add: addPasskey,
+  remove: dropPasskey,
+} = usePasskey();
+const passkeyOpen = ref(false);
+const passkeyName = ref("");
+const passkeyError = ref<string | null>(null);
+const passkeyNotice = ref<string | null>(null);
+
+function openPasskey() {
+  passkeyError.value = null;
+  passkeyNotice.value = null;
+  passkeyName.value = deviceName();
+  passkeyOpen.value = true;
+}
+
+async function confirmPasskey() {
+  passkeyError.value = null;
+  const error = await addPasskey(passkeyName.value);
+  if (error) {
+    passkeyError.value = error;
+    return;
+  }
+  passkeyOpen.value = false;
+  passkeyNotice.value = t("settings.passkeyAddedNow");
+}
+
+async function forgetPasskey(id: string) {
+  passkeyNotice.value = null;
+  const error = await dropPasskey(id);
+  if (error) passkeyError.value = error;
+}
+
+function passkeyDate(ms: number) {
+  return new Date(ms).toLocaleDateString();
+}
+
 function resetTotpDialog() {
   totpEnrollment.value = null;
   totpCode.value = "";
@@ -203,6 +245,7 @@ onMounted(() => {
   if (route.query.tab === "storage") tab.value = "storage";
   void load();
   void loadStorage();
+  void reloadPasskeys();
 });
 
 // ─── Storage: which logs nginx writes to disk, and free space on that partition ───
@@ -415,6 +458,31 @@ function setAlertPercent(value: number) {
           <SAlert v-if="totpNotice" variant="success">{{ totpNotice }}</SAlert>
           <p class="muted small">{{ $t("settings.totpHint") }}</p>
           <p class="muted small">{{ $t("settings.passwordNote") }}</p>
+
+          <h3 class="section">{{ $t("settings.passkeysTitle") }}</h3>
+          <div class="row">
+            <span class="muted">{{ $t("settings.passkeys") }}</span>
+            <STag :variant="passkeys.length ? 'success' : 'default'">
+              {{ passkeys.length ? $t("settings.passkeyCount", { n: passkeys.length }) : $t("settings.passkeyNone") }}
+            </STag>
+            <SButton
+              v-if="!state.dev"
+              size="sm"
+              variant="primary"
+              :label="$t('settings.passkeyAdd')"
+              :disabled="!passkeySupported"
+              @click="openPasskey"
+            />
+          </div>
+          <div v-for="key in passkeys" :key="key.id" class="row passkey-row">
+            <span>{{ key.name }}</span>
+            <span class="muted small">{{ passkeyDate(key.created_ms) }}</span>
+            <SButton size="sm" variant="danger" :label="$t('common.delete')" @click="forgetPasskey(key.id)" />
+          </div>
+          <SAlert v-if="passkeyNotice" variant="success">{{ passkeyNotice }}</SAlert>
+          <SAlert v-if="passkeyError" variant="error">{{ passkeyError }}</SAlert>
+          <p class="muted small">{{ $t("settings.passkeyHint") }}</p>
+          <p v-if="!passkeySupported" class="muted small">{{ $t("settings.passkeyUnsupported") }}</p>
         </div>
       </STabPane>
 
@@ -447,6 +515,25 @@ function setAlertPercent(value: number) {
         </div>
       </STabPane>
     </section>
+
+    <SDialog v-model="passkeyOpen" :title="$t('settings.passkeyAddTitle')">
+      <form class="form" @submit.prevent="confirmPasskey">
+        <p class="muted small">{{ $t("settings.passkeyAddText") }}</p>
+        <SFormItem :label="$t('settings.passkeyName')">
+          <SInput v-model="passkeyName" />
+        </SFormItem>
+        <SAlert v-if="passkeyError" variant="error">{{ passkeyError }}</SAlert>
+        <div class="dialog-actions">
+          <SButton :label="$t('common.cancel')" @click="passkeyOpen = false" />
+          <SButton
+            :label="$t('settings.passkeyAdd')"
+            variant="primary"
+            native-type="submit"
+            :loading="passkeyBusy"
+          />
+        </div>
+      </form>
+    </SDialog>
 
     <SDialog v-model="totpOpen" :title="$t('settings.totpEnableTitle')">
       <form class="form" @submit.prevent="confirmTotpSetup">
@@ -532,6 +619,8 @@ function setAlertPercent(value: number) {
 .small { font-size: 12px; }
 .rows { display: grid; gap: 6px; }
 .row { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.section { margin: 8px 0 0; font-size: 14px; }
+.passkey-row { padding: 4px 0; border-top: 1px solid var(--s-border); }
 .row .muted { min-width: 120px; }
 .form { display: grid; gap: 10px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }

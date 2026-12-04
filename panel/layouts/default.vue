@@ -30,6 +30,7 @@ const baseGroups = [
       { to: "/certificates", key: "nav.certificates", icon: "mdi-certificate-outline" },
       { to: "/activity", key: "nav.activity", icon: "mdi-history" },
       { to: "/logs", key: "nav.logs", icon: "mdi-text-box-search-outline" },
+      { to: "/monitoring", key: "nav.monitoring", icon: "mdi-chart-timeline-variant" },
       { to: "/users", key: "nav.users", icon: "mdi-account-multiple-outline", adminOnly: true },
       { to: "/settings", key: "nav.settings", icon: "mdi-cog-outline" },
       { to: "/components", key: "nav.components", icon: "mdi-palette-outline" },
@@ -142,16 +143,20 @@ watch(() => route.path, closeMobile);
       </nav>
 
       <div class="sidebar-foot">
-        <div class="account">
+        <button
+          type="button"
+          class="account"
+          :disabled="state.dev"
+          :title="state.dev ? undefined : $t('app.signOut')"
+          @click="signOut"
+        >
           <span class="avatar">{{ initials }}</span>
           <span class="account-text">
             <strong>{{ state.email ?? "—" }}</strong>
             <small>{{ state.role === "viewer" ? $t("app.viewer") : $t("app.admin") }}</small>
           </span>
-          <button v-if="!state.dev" type="button" class="icon-btn ghost" :title="$t('app.signOut')" @click="signOut">
-            <span class="mdi mdi-logout" />
-          </button>
-        </div>
+          <span v-if="!state.dev" class="account-out mdi mdi-logout" />
+        </button>
       </div>
     </aside>
 
@@ -174,7 +179,6 @@ watch(() => route.path, closeMobile);
           <NuxtLink to="/settings" class="icon-btn" :title="$t('app.openSettings')">
             <span class="mdi mdi-cog-outline" />
           </NuxtLink>
-          <span class="avatar small">{{ initials }}</span>
         </div>
       </header>
 
@@ -192,10 +196,12 @@ watch(() => route.path, closeMobile);
    13px Inter, content capped at 1280px. Existing themes keep working
    through the --s-* tokens. */
 .app {
-  --sidebar-w: 264px;
+  --sidebar-w: 268px;
   --sidebar-w-collapsed: 72px;
   min-height: 100vh;
-  background: var(--s-bg);
+  /* No background here: the ambient layer in app.vue paints the theme colour, its gradient
+     and the grain; an opaque block on top of it would hide all three. */
+  background: transparent;
 }
 
 /* ── Sidebar ───────────────────────────────────────────── */
@@ -304,11 +310,23 @@ watch(() => route.path, closeMobile);
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   padding: 6px;
+  border: 0;
   border-radius: 10px;
   background: var(--s-bg-hover);
+  color: inherit;
+  font: inherit;
+  text-align: left;
   overflow: hidden;
+  cursor: pointer;
+  transition: color 0.15s;
 }
+.account:disabled { cursor: default; }
+.account:not(:disabled):hover { color: var(--s-text); }
+.account:focus-visible { outline: 2px solid var(--s-accent); outline-offset: 1px; }
+.account-out { flex: 0 0 auto; font-size: 15px; color: var(--s-text-muted); transition: color 0.15s; }
+.account:not(:disabled):hover .account-out { color: var(--s-text); }
 .avatar {
   display: grid;
   place-items: center;
@@ -321,7 +339,6 @@ watch(() => route.path, closeMobile);
   font-size: 10px;
   font-weight: 600;
 }
-.avatar.small { width: 30px; height: 30px; font-size: 11px; }
 .account-text { display: grid; gap: 0; min-width: 0; flex: 1 1 auto; }
 .account-text strong { font-size: 11px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-text small { font-size: 9.5px; color: var(--s-text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
@@ -342,8 +359,12 @@ watch(() => route.path, closeMobile);
   align-items: center;
   gap: 8px;
   height: 52px;
-  padding: 0 20px;
-  background: linear-gradient(to bottom, var(--s-bg) 60%, transparent);
+  /* Same inset and radius as the sidebar; the body keeps painting the ambient behind it. */
+  margin: 8px 8px 0 0;
+  padding: 0 14px;
+  border: 1px solid color-mix(in srgb, var(--s-border) 55%, transparent);
+  border-radius: 12px;
+  background: var(--s-bg-topbar);
 }
 .crumb {
   display: flex;
@@ -401,9 +422,7 @@ watch(() => route.path, closeMobile);
 .content { flex: 1 1 auto; }
 .page-content {
   width: 100%;
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 8px 20px 40px;
+  padding: 20px 8px 40px;
 }
 
 /* ── Collapsed (desktop only) ──────────────────────────── */
@@ -435,8 +454,8 @@ watch(() => route.path, closeMobile);
     justify-content: center;
     background: transparent;
   }
-  .is-collapsed .account .avatar { width: 28px; height: 28px; }
-  .is-collapsed .account .icon-btn { display: none; }
+  .is-collapsed .account .avatar { display: none; }
+  .is-collapsed .account .account-out { font-size: 17px; }
 }
 
 /* ── Mobile ────────────────────────────────────────────── */
@@ -457,8 +476,8 @@ watch(() => route.path, closeMobile);
   }
   .is-mobile-open .scrim { opacity: 1; pointer-events: auto; }
   .brand-close { display: grid; place-items: center; }
-  .topbar { padding: 0 14px; }
-  .page-content { padding: 6px 16px 32px; }
+  .topbar { margin: 8px; }
+  .page-content { padding: 16px 8px 32px; }
   .crumb-root, .crumb-sep { display: none; }
   .core-chip { display: none; }
 }

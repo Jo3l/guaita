@@ -46,6 +46,7 @@ tokio-stream = "0.1"
 totp-rs = { version = "6.0.0", features = ["gen_secret", "otpauth"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+webauthn-rs = { version = "0.6", default-features = false }
 
 x509-parser = "0.18.1"
 

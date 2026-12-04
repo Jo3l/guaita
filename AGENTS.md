@@ -203,6 +203,68 @@ nginx en el plano de datos; core propio en Rust; panel Nuxt 3.
   `width` explícito (o porcentaje) por columna; si una celda necesita dos líneas, el hijo debe
   poner `white-space: normal` y su propio truncado.
 
+## Cuentas del panel
+
+- La cuenta del panel es correo + contraseña argon2id; el segundo factor es TOTP y, opcional,
+  una **passkey** (`webauthn-rs` 0.6, MPL-2.0). Una passkey sustituye contraseña y código:
+  posesión del dispositivo más huella, cara o PIN. Contraseña y TOTP siguen siendo el respaldo.
+- Una passkey **está atada al origen**: exige HTTPS y un nombre de dominio, y una IP nunca vale
+  como RP ID. Por `http://<ip>:8090` solo se entra con contraseña; la misma cuenta tiene
+  passkeys en `https://<nombre>` y en ningún otro sitio.
+- El RP ID sale del `Host` de la petición más `X-Forwarded-Proto`, o de `GUAITA_PUBLIC_URL`
+  cuando está puesto (fija el origen canónico). El navegador comprueba que el RP ID sea sufijo
+  del origen de la página y aquí los dos salen del mismo `Host`, así que un `Host` falsificado
+  solo produce una instancia que ningún navegador usa.
+- Las ceremonias (reto, cuenta, caducidad) viven en memoria 5 minutos y sirven una vez, como
+  las sesiones; la credencial (clave pública y contador) va a `auth.json` con la cuenta.
+
+## Monitorización
+
+- El log de tráfico es JSON (`log_format guaita escape=json`, campos `host`, `status`, `bytes`,
+  `rt`, `ut`, `method`, `uri`, `ip`): una ruta con espacios o comillas no puede desplazar los
+  campos. Las líneas del formato viejo (`host status bytes`) siguen contando en los totales.
+- El panel **no** se registra: el `server` de administración lleva `access_log off`. Una página
+  que se refresca sola no puede chartearse a sí misma.
+- `stats.rs` pliega el log en **minutos densos**: un minuto sin tráfico es un `0`, nunca una
+  recta entre la muestra anterior y la siguiente, y la serie termina en el minuto actual. Los
+  "top" (rutas e IPs) viven solo en memoria, 60 minutos y 20 claves por minuto.
+- Latencias con buckets fijos (1 ms … 10 s): `p50`/`p95` son el límite superior del bucket
+  (aproximado) y el máximo es medido. El tiempo de upstream se suma cuando nginx reintenta.
+- Conexiones: nginx publica `stub_status` en `nginx/status.sock` (Unix, sin puerto, solo el core
+  puede abrirlo) y el core lo lee cada 5 s; si falla se conserva la última muestra y la página la
+  marca como vieja. Esa `location` no cuenta como vhost en el recuento de `server{}` del apply.
+- `/api/stats/history` alimenta el dashboard; `/api/stats/monitor?hours=&host=` la página
+  **Monitorización** (series por minuto, refresco cada 5 s, pausa, filtro por host que afecta a
+  todos los paneles). Además del tráfico: códigos exactos, protocolo HTTP, TLS, bytes recibidos,
+  conexiones descartadas (`accepts - handled`) y resultado del upstream (petición atendida, error
+  devuelto por el backend, 502/504 sin respuesta).
+- Todo se guarda **por host y por minuto**; el total de un minuto es la suma de sus hosts. Un
+  `Host:` inventado no crece el snapshot: pasados 64 hosts en el minuto, el resto va al cubo
+  `*` (el panel lo rotula «otros»).
+
+## Fondo
+
+- El fondo del panel no es un color plano: `AmbientBackground.vue` (montado en `app.vue`) pinta
+  **dos manchas** grandes desenfocadas (`filter: blur(26vmin) opacity(0.4)`) —una cálida abajo a
+  la izquierda con el acento, otra fría arriba a la derecha con el info— y **una capa de grano**
+  (ruido SVG fractal en mosaico de 500 px, desaturado, `mix-blend-mode: overlay`) dentro de la
+  misma capa `fixed` a `z-index: 0`.
+- El color de cada mancha es `color-mix(in srgb, var(--s-accent) 55%, var(--s-bg))`: al mezclar
+  con el fondo del tema sale clara sobre los oscuros y profunda sobre los claros, sin un solo tono
+  escrito a mano. Los cinco temas funcionan solos.
+- El grano se queda **detrás del contenido**: los paneles y las tarjetas lo tapan y solo se ve en
+  el fondo. No se sube a `z-index` alto: encima de las tarjetas y el texto ensucia la interfaz.
+  Se regula con `--s-grain-opacity` (0.26 por defecto).
+- **Nada anima**: las manchas son estáticas, así que el `blur` se rasteriza una vez.
+- `.app` (layout) y `.auth` (login) van **transparentes** a propósito: cualquier bloque opaco
+  encima de la capa ambiente la tapa. El color base lo pone `body`.
+- **Sidebar y topbar comparten radio (12 px) y separación (8 px)**: `--sidebar-w` es
+  8 + 252 + 8 = 268 px (colapsado 72 = 8 + 56 + 8) y el topbar lleva `margin: 8px 8px 0 0`, así
+  que el borde derecho del sidebar y el izquierdo del topbar quedan a la misma distancia. Los dos
+  con fondo propio (`--s-bg-sidebar`, `--s-bg-topbar`) y el mismo borde al 55 %.
+- `html, body` usan `overflow-x: clip`, **no** `hidden`: con `hidden` se convierten en
+  contenedores de scroll y el topbar pegajoso deja de pegarse (`position: sticky`).
+
 ## Acciones (reglas)
 
 - El motor vive en `core/src/rules.rs`: reglas por atributos (se evalúan al recibir la petición),

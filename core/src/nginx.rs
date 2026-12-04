@@ -253,6 +253,16 @@ impl NginxConfig {
 
     /// Directory of the `htpasswd` files nginx reads for `auth_basic`.
     /// `logs/` of the data root: the access_log and error_log live there.
+    /// `status.sock`: nginx publishes its own counters (`stub_status`) there for the
+    /// monitoring page. A Unix socket and not a port: nothing to expose, and only the core
+    /// can open it.
+    pub fn status_sock_path(&self) -> PathBuf {
+        self.conf_path
+            .parent()
+            .map(|dir| dir.join("status.sock"))
+            .unwrap_or_else(|| PathBuf::from("/data/nginx/status.sock"))
+    }
+
     pub fn log_dir(&self) -> PathBuf {
         self.data_dir.join("logs")
     }
@@ -340,8 +350,12 @@ impl NginxConfig {
             );
         }
         if logging.traffic {
-            // Second log for the traffic history: one compact line per request, no bodies.
-            line!("    log_format guaita '$host $status $body_bytes_sent';");
+            // Second log for the traffic history: one line per request, no bodies. JSON so a
+            // path with spaces or quotes cannot shift the fields; `escape=json` escapes the
+            // variables, not the line, so the quotes around them are ours.
+            line!(
+                "    log_format guaita escape=json '{{\"host\":\"$host\",\"status\":$status,\"bytes\":$body_bytes_sent,\"in\":$request_length,\"rt\":$request_time,\"ut\":\"$upstream_response_time\",\"method\":\"$request_method\",\"uri\":\"$uri\",\"ip\":\"$remote_addr\",\"proto\":\"$server_protocol\",\"tls\":\"$ssl_protocol\",\"us\":\"$upstream_status\"}}';"
+            );
             line!(
                 "    access_log {} guaita;",
                 self.log_dir().join("nginx-traffic.log").display()
@@ -428,11 +442,26 @@ impl NginxConfig {
             line!("");
         }
 
+        // nginx's own counters (active connections, totals) for the monitoring page.
+        // Not a vhost: the trailing comment keeps it out of the `server {{` count that
+        // guards the render (one block per enabled host plus the panel).
+        line!("    # nginx counters for the monitoring page");
+        line!("    server {{ # stub_status, not a vhost");
+        line!("        listen unix:{};", self.status_sock_path().display());
+        line!("        location = /status {{");
+        line!("            stub_status;");
+        line!("            access_log off;");
+        line!("        }}");
+        line!("    }}");
+        line!("");
         // Panel + API: always present, this is the administration path.
         line!("    # panel + API (always)");
         line!("    server {{");
         line!("        listen {} default_server;", self.admin_port);
         line!("        server_name _;");
+        // The panel is not proxy traffic: its requests must not inflate the monitoring
+        // series or the top talkers (an auto-refreshing page would chart itself).
+        line!("        access_log off;");
         line!("");
         line!("        location /admin/api/ {{");
         line!(
@@ -1391,6 +1420,12 @@ mod tests {
         }
     }
 
+    /// Virtual hosts only: the panel plus one block per enabled host (and a redirect block
+    /// when TLS is forced). The stub_status listener is not one of them.
+    fn vhost_blocks(text: &str) -> usize {
+        text.lines().filter(|line| *line == "    server {").count()
+    }
+
     fn config() -> NginxConfig {
         NginxConfig::new(
             PathBuf::from("/tmp/guaita-test/nginx.conf"),
@@ -1533,12 +1568,23 @@ mod tests {
     }
 
     #[test]
-    fn el_log_de_trafico_va_en_formato_compacto() {
+    fn el_log_de_trafico_lleva_lo_que_la_panel_necesita() {
         let text = config().render_config(&[host("web", "web.local", "")]);
-        assert!(
-            text.contains("log_format guaita '$host $status $body_bytes_sent';"),
-            "{text}"
-        );
+        assert!(text.contains("log_format guaita escape=json "), "{text}");
+        for field in [
+            "\"status\":$status",
+            "\"in\":$request_length",
+            "\"proto\":\"$server_protocol\"",
+            "\"tls\":\"$ssl_protocol\"",
+            "\"us\":\"$upstream_status\"",
+            "\"rt\":$request_time",
+            "\"ut\":\"$upstream_response_time\"",
+            "\"method\":\"$request_method\"",
+            "\"uri\":\"$uri\"",
+            "\"ip\":\"$remote_addr\"",
+        ] {
+            assert!(text.contains(field), "{field} missing from {text}");
+        }
         assert!(text.contains("nginx-traffic.log guaita;"), "{text}");
     }
 
@@ -1723,7 +1769,7 @@ mod tests {
         // One HTTP block that redirects and another HTTPS one with the app: 8091 appears only once.
         assert_eq!(text.matches("listen 8091").count(), 1, "{text}");
         assert_eq!(text.matches("listen 8443 ssl").count(), 1, "{text}");
-        assert_eq!(text.matches("    server {").count(), 3, "{text}");
+        assert_eq!(vhost_blocks(&text), 3, "{text}");
         assert!(
             text.contains("add_header Strict-Transport-Security \"max-age=31536000\" always;"),
             "{text}"
@@ -2052,7 +2098,13 @@ mod tests {
     #[test]
     fn un_bloque_por_host_mas_el_panel() {
         let (text, spans) = config().render(&[host("a", "a.local", ""), host("b", "b.local", "")]);
-        assert_eq!(text.matches("server {").count(), 3);
+        assert_eq!(vhost_blocks(&text), 3);
+        // The counters socket is rendered, and it is not one of the counted blocks.
+        assert!(
+            text.contains("listen unix:/tmp/guaita-test/status.sock;"),
+            "{text}"
+        );
+        assert!(text.contains("stub_status;"), "{text}");
         assert!(spans.is_empty());
         assert!(text.contains("X-Host-Id         a;"));
     }

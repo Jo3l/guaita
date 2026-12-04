@@ -18,6 +18,7 @@ pub mod logging;
 pub mod mail;
 pub mod net;
 pub mod nginx;
+pub mod passkey;
 pub mod proxy;
 pub mod publicip;
 pub mod rules;

@@ -244,8 +244,8 @@ the shortcut for a single destination. **With inspection off** nginx does the ba
 inspection on** the client is the core, so it does the balancing (`balance.rs`): weights,
 in-flight requests, `backup` destinations, it sets the failing destination aside for 10 s and
 retries on another one the requests without a body, which is what `proxy_next_upstream` does in
-nginx. Active health checks are out of scope: they belong to NGINX Plus and the passive
-criterion is used here.
+nginx. Active health checks are out of scope: nginx on its own only offers the passive
+criterion (`max_fails` / `fail_timeout`), and that is what is used here.
 
 ### 7.1.2 Certificates
 
@@ -526,6 +526,12 @@ POST   /api/auth/login                  email + password + TOTP if enabled
 POST   /api/auth/logout                 closes the session
 POST   /api/auth/recover                single-use link by email
 POST   /api/auth/reset                  new password with that link
+GET    /api/auth/passkeys                passkeys of the session account
+POST   /api/auth/passkey/register/start  challenge to add a passkey (session)
+POST   /api/auth/passkey/register/finish verifies it and stores the public key
+POST   /api/auth/passkey/login/start     challenge for the account's passkeys
+POST   /api/auth/passkey/login/finish    verifies the assertion and opens the session
+POST   /api/auth/passkey/remove          forgets a passkey
 GET|POST|PATCH|DELETE /api/hosts[/:id]  + /enable /disable /validate
 GET    /api/hosts/:id/history           host versions (metadata)
 GET    /api/hosts/:id/history/:v        full host at that version
@@ -540,6 +546,8 @@ GET    /api/flows/:id
 GET    /api/events                      SSE
 GET|POST|PATCH|DELETE /api/rules[/:id]  POST /api/rules/:id/simulate
 GET|POST|DELETE /api/bans[/:ip]
+GET    /api/stats/history?hours=        per-minute traffic (dashboard)
+GET    /api/stats/monitor?hours=        traffic + latency + live top talkers
 GET    /api/logs?host=&type=access|error&lines=
 GET    /api/settings PATCH /api/settings
 GET    /api/backup    POST /api/restore
@@ -582,6 +590,45 @@ TransMule share not only the look but the code: a fix in one `S*` works for both
 - API on the same origin (`/admin/api/...` → core over the socket), no CORS.
 - tron and sark themes in v1; the theme selector is a local preference (localStorage), as
   in TransMule.
+
+### 15.4 Monitoring
+
+- nginx writes a JSON traffic log (`host`, `status`, `bytes`, `rt`, `ut`, `method`, `uri`,
+  `ip`; `escape=json` so a path cannot shift the fields) and `stats.rs` folds it into one point
+  per minute. A minute with no traffic is a **zero**, not a straight line from the sample
+  before it, and the series ends at the current minute.
+- Latency is bucketed (1 ms … 10 s): p50/p95 are the upper bound of the bucket the percentile
+  falls in, the maximum is measured, and the upstream time is summed when nginx retried.
+- nginx publishes its own counters over `stub_status` on a Unix socket inside the data root
+  (`nginx/status.sock`): no port, nothing to expose, and only the core can open it.
+- `GET /api/stats/monitor?hours=&host=` returns the series plus the top paths and addresses of
+  the last hour. Those live in memory only and are capped, so a scan cannot grow them.
+- The breakdowns come from the same line: exact status codes, `$server_protocol`,
+  `$ssl_protocol`, `$request_length` (bytes received) and `$upstream_status`. Counting them per
+  host costs a `BTreeMap` per host and minute; the minute total is the sum of its hosts, so the
+  `host` filter narrows the series, the totals and the breakdowns with one code path.
+- `$upstream_status` separates "the backend answered 500" from "nothing answered and nginx
+  returned 502/504", which is the difference between a broken app and a dead one.
+- The panel's own requests are excluded (`access_log off` in the administration server), so a
+  page that refreshes every five seconds does not chart itself.
+- The panel lists the exact codes, the HTTP and TLS mix, bytes in and out, the connections
+  nginx dropped (`accepts - handled`) and the three upstream outcomes, all filterable by host.
+
+### 15.5 Passkeys
+
+- `webauthn-rs` 0.6 (MPL-2.0, compatible with GPL-3.0-only) does the cryptography. A passkey
+  replaces password and code: possession of the device plus its fingerprint, face or PIN.
+  Password and TOTP stay as fallback, so losing the phone is not losing the account.
+- A credential **belongs to an origin**: passkeys need HTTPS and a hostname, and an IP can
+  never be a relying-party ID. Reaching the panel at `http://<ip>:8090` keeps password + TOTP;
+  the same account has passkeys at `https://<name>` and nowhere else.
+- The relying party comes from the request (`Host` + `X-Forwarded-Proto`), or from
+  `GUAITA_PUBLIC_URL` when set, which pins the canonical origin. The browser checks that the
+  RP ID is a suffix of the page origin, and both are derived from the same `Host`, so a forged
+  `Host` only ever produces an instance no browser will use.
+- Ceremony state (challenge, account, expiry) lives in memory for five minutes and works once,
+  like the sessions; the credential — public key and signature counter — is written to
+  `auth.json` with the account.
 
 ---
 

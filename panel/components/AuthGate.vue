@@ -18,6 +18,10 @@ const error = ref<string | null>(null);
 const notice = ref<string | null>(null);
 const busy = ref(false);
 
+// Passkeys: the browser talks to the authenticator, the core checks the answer.
+const { supported: passkeySupported, signIn: passkeySignIn } = usePasskey();
+const passkeyBusy = ref(false);
+
 onMounted(() => {
   const params = new URLSearchParams(window.location.search);
   const token = params.get("reset");
@@ -53,6 +57,27 @@ async function submitLogin() {
     await navigateTo("/");
   } finally {
     busy.value = false;
+  }
+}
+
+async function submitPasskey() {
+  clearMessages();
+  if (!email.value.trim()) {
+    error.value = t("auth.passkeyEmailFirst");
+    return;
+  }
+  passkeyBusy.value = true;
+  try {
+    const message = await passkeySignIn(email.value);
+    if (message) {
+      error.value = message;
+      return;
+    }
+    password.value = "";
+    code.value = "";
+    await navigateTo("/");
+  } finally {
+    passkeyBusy.value = false;
   }
 }
 
@@ -178,6 +203,16 @@ async function copySecret() {
         <SAlert v-if="notice" variant="success">{{ notice }}</SAlert>
         <SButton :label="$t('auth.signIn')" variant="primary" native-type="submit" :loading="busy" />
         <button type="button" class="link" @click="go('recover')">{{ $t("auth.forgot") }}</button>
+        <template v-if="passkeySupported">
+          <div class="divider"><span>{{ $t("auth.or") }}</span></div>
+          <SButton
+            :label="$t('auth.passkeySignIn')"
+            icon="mdi-fingerprint"
+            :loading="passkeyBusy"
+            @click="submitPasskey"
+          />
+          <p class="muted small">{{ $t("auth.passkeyHint") }}</p>
+        </template>
       </form>
 
       <form v-else-if="step === 'setup'" class="form" @submit.prevent="submitSetup">
@@ -245,7 +280,8 @@ async function copySecret() {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: var(--s-bg);
+  /* Transparent on purpose: the ambient layer behind it already paints the background. */
+  background: transparent;
 }
 .card {
   width: min(420px, 100%);
@@ -278,4 +314,18 @@ h1 { margin: 0 0 2px; font-size: 18px; }
   cursor: pointer;
 }
 .link:hover { text-decoration: underline; }
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--s-text-secondary);
+  font-size: 12px;
+}
+.divider::before,
+.divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--s-border);
+}
 </style>

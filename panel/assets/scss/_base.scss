@@ -21,7 +21,9 @@ body {
   transition:
     background 0.3s,
     color 0.3s;
-  overflow-x: hidden;
+  /* `clip`, not `hidden`: hidden turns html/body into scroll containers and the sticky topbar
+     never sticks. Clip still cuts the horizontal overflow the decoys create. */
+  overflow-x: clip;
 }
 
 *,

@@ -37,6 +37,7 @@ use crate::hosts::HostStore;
 use crate::mail::Mailer;
 use crate::nginx::NginxConfig;
 use crate::proxy;
+use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 type Resp = Response<BoxBody<Bytes, Infallible>>;
 
@@ -111,6 +112,8 @@ pub struct App {
     nginx: Arc<NginxConfig>,
     flows: Arc<FlowStore>,
     auth: Arc<Auth>,
+    /// Passkeys: the relying party for a request, resolved from its origin.
+    passkeys: Arc<crate::passkey::Service>,
     history: Arc<History>,
     certs: Arc<CertStore>,
     network: Arc<crate::net::NetworkStore>,
@@ -223,6 +226,7 @@ impl App {
                 config.max_decode,
             )),
             auth: Arc::new(auth),
+            passkeys: Arc::new(crate::passkey::Service::new(config.public_url.as_deref())),
             history: Arc::new(History::new(config.history_dir.clone())),
             certs: Arc::clone(&certs),
             network: Arc::new(network),
@@ -467,6 +471,32 @@ async fn body_json(req: Request<Incoming>) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|e| format!("invalid JSON: {e}"))
 }
 
+/// The relying party for this request, or the response that explains why there is none:
+/// passkeys need a hostname, never an IP.
+fn relying_party(
+    req: &Request<Incoming>,
+    app: &App,
+) -> Result<Arc<webauthn_rs::prelude::Webauthn>, String> {
+    let host = req
+        .headers()
+        .get(hyper::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let proto = req
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok());
+    app.passkeys.for_request(host, proto)
+}
+
+/// Nothing to offer a passkey ceremony: the panel shows this verbatim.
+fn passkey_refused(err: String) -> Resp {
+    json_response(
+        StatusCode::BAD_REQUEST,
+        json!({ "error": err, "passkeys": false }),
+    )
+}
+
 fn cookie_value<'a>(headers: &'a hyper::HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(COOKIE)
@@ -598,6 +628,8 @@ fn is_public(path: &str) -> bool {
             | "/api/auth/logout"
             | "/api/auth/recover"
             | "/api/auth/reset"
+            | "/api/auth/passkey/login/start"
+            | "/api/auth/passkey/login/finish"
     )
 }
 
@@ -645,7 +677,8 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             || method == Method::PATCH
             || method == Method::DELETE;
         // Every account manages its own second factor; the rest of mutations stay admin-only.
-        let self_service = path.starts_with("/api/auth/totp/");
+        let self_service =
+            path.starts_with("/api/auth/totp/") || path.starts_with("/api/auth/passkey/");
         if mutating && role.as_deref() != Some("admin") && !self_service {
             return Ok(json_response(
                 StatusCode::FORBIDDEN,
@@ -805,6 +838,187 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                             )
                         }
                         Err(err) => auth_error(err),
+                    }
+                }
+                Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+            }
+        }
+        (&Method::GET, "/api/auth/passkeys") => {
+            let list = app
+                .auth
+                .passkeys(cookie_value(req.headers(), auth::SESSION_COOKIE).unwrap_or(""));
+            json_response(StatusCode::OK, json!({ "passkeys": list }))
+        }
+        (&Method::POST, "/api/auth/passkey/register/start") => {
+            if app.dev_user.is_some() {
+                return Ok(json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "error": "passkeys need a real account: the development login bypass has none" }),
+                ));
+            }
+            let webauthn = match relying_party(&req, &app) {
+                Ok(webauthn) => webauthn,
+                Err(err) => return Ok(passkey_refused(err)),
+            };
+            let token = cookie_value(req.headers(), auth::SESSION_COOKIE)
+                .unwrap_or_default()
+                .to_string();
+            match app.auth.begin_passkey_registration(&webauthn, &token) {
+                Ok((flow, options)) => {
+                    json_response(StatusCode::OK, json!({ "flow": flow, "options": options }))
+                }
+                Err(err) => auth_error(err),
+            }
+        }
+        (&Method::POST, "/api/auth/passkey/register/finish") => {
+            let webauthn = match relying_party(&req, &app) {
+                Ok(webauthn) => webauthn,
+                Err(err) => return Ok(passkey_refused(err)),
+            };
+            let token = cookie_value(req.headers(), auth::SESSION_COOKIE)
+                .unwrap_or_default()
+                .to_string();
+            let ip = client_ip_from(req.headers());
+            match body_json(req).await {
+                Ok(value) => {
+                    let flow = value["flow"].as_str().unwrap_or_default();
+                    let name = value["name"].as_str().unwrap_or_default();
+                    let credential = match serde_json::from_value::<RegisterPublicKeyCredential>(
+                        value["credential"].clone(),
+                    ) {
+                        Ok(credential) => credential,
+                        Err(err) => {
+                            return Ok(json_response(
+                                StatusCode::BAD_REQUEST,
+                                json!({ "error": format!("invalid credential: {err}") }),
+                            ));
+                        }
+                    };
+                    match app.auth.finish_passkey_registration(
+                        &webauthn,
+                        &token,
+                        flow,
+                        name,
+                        &credential,
+                    ) {
+                        Ok(()) => {
+                            app.audit.record(
+                                author.as_deref(),
+                                "passkey.added",
+                                author.as_deref().unwrap_or("-"),
+                                "registered a passkey",
+                                &ip,
+                            );
+                            json_response(StatusCode::OK, json!({ "ok": true }))
+                        }
+                        Err(err) => auth_error(err),
+                    }
+                }
+                Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+            }
+        }
+        (&Method::POST, "/api/auth/passkey/remove") => {
+            let token = cookie_value(req.headers(), auth::SESSION_COOKIE)
+                .unwrap_or_default()
+                .to_string();
+            let ip = client_ip_from(req.headers());
+            match body_json(req).await {
+                Ok(value) => {
+                    let id = value["id"].as_str().unwrap_or_default();
+                    match app.auth.remove_passkey(&token, id) {
+                        Ok(()) => {
+                            app.audit.record(
+                                author.as_deref(),
+                                "passkey.removed",
+                                author.as_deref().unwrap_or("-"),
+                                "removed a passkey",
+                                &ip,
+                            );
+                            json_response(StatusCode::OK, json!({ "ok": true }))
+                        }
+                        Err(err) => auth_error(err),
+                    }
+                }
+                Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+            }
+        }
+        (&Method::POST, "/api/auth/passkey/login/start") => {
+            let webauthn = match relying_party(&req, &app) {
+                Ok(webauthn) => webauthn,
+                Err(err) => return Ok(passkey_refused(err)),
+            };
+            let ip = client_ip_from(req.headers());
+            match body_json(req).await {
+                Ok(value) => {
+                    let email = value["email"].as_str().unwrap_or_default();
+                    match app.auth.begin_passkey_login(&webauthn, &ip, email) {
+                        Ok((flow, options)) => json_response(
+                            StatusCode::OK,
+                            json!({ "flow": flow, "options": options }),
+                        ),
+                        Err(err) => {
+                            app.audit.record(
+                                Some(email),
+                                "login.failed",
+                                email,
+                                "passkey sign-in did not start",
+                                &ip,
+                            );
+                            auth_error(err)
+                        }
+                    }
+                }
+                Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+            }
+        }
+        (&Method::POST, "/api/auth/passkey/login/finish") => {
+            let webauthn = match relying_party(&req, &app) {
+                Ok(webauthn) => webauthn,
+                Err(err) => return Ok(passkey_refused(err)),
+            };
+            let ip = client_ip_from(req.headers());
+            match body_json(req).await {
+                Ok(value) => {
+                    let flow = value["flow"].as_str().unwrap_or_default();
+                    let credential = match serde_json::from_value::<PublicKeyCredential>(
+                        value["credential"].clone(),
+                    ) {
+                        Ok(credential) => credential,
+                        Err(err) => {
+                            return Ok(json_response(
+                                StatusCode::BAD_REQUEST,
+                                json!({ "error": format!("invalid credential: {err}") }),
+                            ));
+                        }
+                    };
+                    match app
+                        .auth
+                        .finish_passkey_login(&webauthn, &ip, flow, &credential)
+                    {
+                        Ok(session) => {
+                            let email = app.auth.session_email(&session).unwrap_or_default();
+                            app.audit.record(
+                                Some(email.as_str()),
+                                "login.passkey",
+                                &email,
+                                "signed in with a passkey",
+                                &ip,
+                            );
+                            with_cookie(
+                                json_response(StatusCode::OK, json!({ "ok": true })),
+                                session_cookie(&session),
+                            )
+                        }
+                        Err(err) => {
+                            app.audit.record(
+                                None,
+                                "login.failed",
+                                "-",
+                                "passkey sign-in rejected",
+                                &ip,
+                            );
+                            auth_error(err)
+                        }
                     }
                 }
                 Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
@@ -1682,6 +1896,15 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 .and_then(|value| value.parse::<i64>().ok())
                 .unwrap_or(24);
             json_response(StatusCode::OK, json!(app.stats.history(hours)))
+        }
+        // Monitoring: the same series with latency and the live top talkers. `host` narrows
+        // every panel to one vhost; without it the series covers all of them.
+        (&Method::GET, "/api/stats/monitor") => {
+            let hours = query_arg(&query, "hours")
+                .and_then(|value| value.parse::<i64>().ok())
+                .unwrap_or(1);
+            let host = query_arg(&query, "host").filter(|value| !value.is_empty());
+            json_response(StatusCode::OK, json!(app.stats.monitor(hours, host)))
         }
         (&Method::GET, "/api/audit") => {
             let limit = query_arg(&query, "limit")
@@ -2658,6 +2881,8 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     app.tunnel.supervise();
     // Traffic history: nginx appends one line per request to this file.
     Arc::clone(&app.stats).spawn_tailer(config.data_dir.join("logs/nginx-traffic.log"));
+    // nginx's own counters (connections) over its Unix socket; never blocks anything.
+    Arc::clone(&app.stats).spawn_nginx_status(app.nginx.status_sock_path());
 
     let api = TcpListener::bind(&config.api_addr).await?;
     info!(addr = %config.api_addr, "administration API listening");
