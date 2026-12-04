@@ -262,8 +262,15 @@ nginx en el plano de datos; core propio en Rust; panel Nuxt 3.
   8 + 252 + 8 = 268 px (colapsado 72 = 8 + 56 + 8) y el topbar lleva `margin: 8px 8px 0 0`, así
   que el borde derecho del sidebar y el izquierdo del topbar quedan a la misma distancia. Los dos
   con fondo propio (`--s-bg-sidebar`, `--s-bg-topbar`) y el mismo borde al 55 %.
-- `html, body` usan `overflow-x: clip`, **no** `hidden`: con `hidden` se convierten en
-  contenedores de scroll y el topbar pegajoso deja de pegarse (`position: sticky`).
+- **El shell mide una pantalla y solo scrollea `.content`**: `.main` va `height: 100dvh;
+  overflow: hidden` y `.content` (`flex: 1; min-height: 0; overflow-y: auto`) es el único
+  contenedor con scroll. Así el topbar se pinta una vez y **no se mueve nunca**. Con
+  `position: sticky` el bar saltaba sus 8 px de separación al empezar a scrollear, y con
+  `top: 8px` el contenido asomaba por el hueco y había que taparlo. Como el scroll ya no es
+  de la ventana, el layout devuelve `.content` a 0 al cambiar de ruta (`watch` en
+  `route.fullPath`), o la página nueva abriría en el desplazamiento de la anterior.
+- `html, body` usan `overflow-x: clip`, **no** `hidden`: `hidden` los convierte en
+  contenedores de scroll y cualquier `position: sticky` de dentro se mide contra ellos.
 
 ## Acciones (reglas)
 

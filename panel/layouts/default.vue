@@ -7,6 +7,7 @@ const route = useRoute();
 const { state, logout } = useAuth();
 
 const collapsed = ref(false);
+const contentEl = ref<HTMLElement | null>(null);
 const mobileOpen = ref(false);
 const coreUp = ref<boolean | null>(null);
 
@@ -44,6 +45,13 @@ const groups = computed(() =>
     ...group,
     items: group.items.filter((item) => !item.adminOnly || state.value.role === "admin"),
   })),
+);
+
+// The content area is the only scroller, so the router's window scroll restore never fires
+// inside it: without this a new page would open at the previous page's offset.
+watch(
+  () => route.fullPath,
+  () => contentEl.value?.scrollTo({ top: 0 }),
 );
 
 const currentGroup = computed(
@@ -182,7 +190,7 @@ watch(() => route.path, closeMobile);
         </div>
       </header>
 
-      <main class="content">
+      <main ref="contentEl" class="content">
         <div class="page-content">
           <slot />
         </div>
@@ -346,14 +354,18 @@ watch(() => route.path, closeMobile);
 /* ── Main ──────────────────────────────────────────────── */
 .main {
   margin-left: var(--sidebar-w);
-  min-height: 100vh;
+  /* The shell is exactly one viewport tall and the content area is the only scroller: laid
+     out this way the topbar is painted once and never moves. With `min-height` the whole
+     page scrolled and the sticky bar slid 8 px up to reach its offset. */
+  height: 100dvh;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   transition: margin-left 0.2s cubic-bezier(0.23, 1, 0.32, 1);
 }
 .topbar {
-  position: sticky;
-  top: 0;
+  position: relative;
+  flex: 0 0 auto;
   z-index: 30;
   display: flex;
   align-items: center;
@@ -419,7 +431,14 @@ watch(() => route.path, closeMobile);
 .core-chip.down { color: var(--s-danger); border-color: color-mix(in srgb, var(--s-danger) 35%, var(--s-border)); }
 .core-chip.down .dot { background: var(--s-danger); }
 
-.content { flex: 1 1 auto; }
+.content {
+  flex: 1 1 auto;
+  /* Without `min-height: 0` a flex child refuses to shrink below its content and the
+     scrollbar would appear on the window instead. */
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .page-content {
   width: 100%;
   padding: 20px 8px 40px;
@@ -476,7 +495,7 @@ watch(() => route.path, closeMobile);
   }
   .is-mobile-open .scrim { opacity: 1; pointer-events: auto; }
   .brand-close { display: grid; place-items: center; }
-  .topbar { margin: 8px; }
+  .topbar { margin: 8px 8px 0; }
   .page-content { padding: 16px 8px 32px; }
   .crumb-root, .crumb-sep { display: none; }
   .core-chip { display: none; }
