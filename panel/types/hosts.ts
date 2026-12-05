@@ -52,6 +52,12 @@ export type OriginMode = "internal" | "external" | "custom";
 /** `Host` and `Origin` presented to the app; `value` is only used by `custom`. */
 export type HostOrigin = { mode: OriginMode; value: string };
 
+/** Where the `X-Forwarded-Host` the app sees comes from. */
+export type ForwardedHostMode = "client" | "internal" | "custom";
+
+/** `X-Forwarded-Host` announced to the app; `value` is only used by `custom`. */
+export type HostForwardedHost = { mode: ForwardedHostMode; value: string };
+
 /** Path with its own destination, served before `location /` (NPM style). */
 export type HostLocation = {
   path: string;
@@ -77,6 +83,8 @@ export type HostConfig = {
   grpc: boolean;
   /** `Host` and `Origin` the app sees. */
   origin: HostOrigin;
+  /** `X-Forwarded-Host` the app sees. */
+  forwarded_host: HostForwardedHost;
   tls: boolean;
   acme: boolean;
   /** HTTPS only: the hosts port answers 301 to the HTTPS one. */

@@ -141,14 +141,15 @@ pub struct Header {
 
 /// Where the `Host` and `Origin` headers sent to the app come from. Apps compare the two
 /// (code-server rejects the WebSocket handshake with 403 when they differ), so both travel
-/// together.
+/// together. `external` is the default and what nginx proxy manager does: the browser's own
+/// values reach the app untouched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OriginMode {
     /// The app's own address: `Host` and `Origin` carry the upstream's scheme and authority.
-    #[default]
     Internal,
     /// The browser's: both arrive as sent, nothing is rewritten.
+    #[default]
     External,
     /// A literal written by the operator (`https://app.example.com`).
     Custom,
@@ -159,6 +160,31 @@ pub enum OriginMode {
 pub struct Origin {
     #[serde(default)]
     pub mode: OriginMode,
+    /// Literal used by `custom`. Empty removes the header.
+    #[serde(default)]
+    pub value: String,
+}
+
+/// Where the `X-Forwarded-Host` sent to the app comes from. It is the third header a
+/// trusted-proxy app consults — `Forwarded`, then `X-Forwarded-Host`, then `Host` — so a value
+/// that disagrees with the pair above breaks the Origin check while the page still loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForwardedHostMode {
+    /// The browser's, port included (`$http_host`), like nginx proxy manager.
+    #[default]
+    Client,
+    /// The app's own address, so it agrees with `origin: internal`.
+    Internal,
+    /// A literal written by the operator (`app.example.com`).
+    Custom,
+}
+
+/// `X-Forwarded-Host` presented to the app.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ForwardedHost {
+    #[serde(default)]
+    pub mode: ForwardedHostMode,
     /// Literal used by `custom`. Empty removes the header.
     #[serde(default)]
     pub value: String,
@@ -276,9 +302,12 @@ pub struct Host {
     /// Speaks gRPC (HTTP/2 prior knowledge) to the upstream.
     #[serde(default)]
     pub grpc: bool,
-    /// `Host` and `Origin` seen by the app (internal by default: its own address).
+    /// `Host` and `Origin` seen by the app (the browser's by default).
     #[serde(default)]
     pub origin: Origin,
+    /// `X-Forwarded-Host` seen by the app (the browser's by default).
+    #[serde(default)]
+    pub forwarded_host: ForwardedHost,
     /// Also listens on HTTPS (`GUAITA_HTTPS_PORT`) with the certificate from the store.
     #[serde(default)]
     pub tls: bool,
@@ -354,6 +383,7 @@ impl Default for Host {
             inspect: true,
             grpc: false,
             origin: Origin::default(),
+            forwarded_host: ForwardedHost::default(),
             tls: false,
             acme: false,
             force_https: false,
@@ -755,6 +785,7 @@ pub fn normalize_auth(host: &mut Host) {
 
 pub fn normalize_origin(host: &mut Host) {
     host.origin.value = host.origin.value.trim().to_string();
+    host.forwarded_host.value = host.forwarded_host.value.trim().to_string();
 }
 
 pub fn normalize_locations(locations: &mut [Location]) {
@@ -799,6 +830,7 @@ pub fn validate(host: &Host) -> Result<(), String> {
     validate_options(&host.upstream_options, "host")?;
     validate_headers(&host.headers)?;
     validate_origin(&host.origin)?;
+    validate_forwarded_host(&host.forwarded_host)?;
 
     if !host.id.is_empty()
         && (host.id.len() > 64
@@ -1056,6 +1088,32 @@ fn validate_origin(origin: &Origin) -> Result<(), String> {
     }
     if !value.is_empty() && !(value.starts_with("http://") || value.starts_with("https://")) {
         return Err("the origin must start with http:// or https://".into());
+    }
+    Ok(())
+}
+
+/// The custom `X-Forwarded-Host` goes straight into nginx: same rules as a header value, without
+/// the scheme (it names a host, `app.example.com:8443`), so nothing can break out of the directive.
+fn validate_forwarded_host(forwarded: &ForwardedHost) -> Result<(), String> {
+    if forwarded.mode != ForwardedHostMode::Custom {
+        return Ok(());
+    }
+    let value = forwarded.value.trim();
+    if value.len() > 255 {
+        return Err("the forwarded host cannot exceed 255 characters".into());
+    }
+    if value
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '"' | '\\' | ';' | '{' | '}'))
+    {
+        return Err(
+            "the forwarded host cannot contain line breaks, quotes, backslashes, semicolons or \
+             braces"
+                .into(),
+        );
+    }
+    if value.contains("://") {
+        return Err("the forwarded host is a name, not a URL".into());
     }
     Ok(())
 }
@@ -1387,10 +1445,30 @@ mod tests {
     }
 
     #[test]
-    fn a_host_without_origin_is_internal() {
+    fn a_host_without_origin_is_external() {
+        // Same default as nginx proxy manager: the browser's Host and Origin reach the app.
         let json = r#"{"hostname":"a.local","upstream":"http://127.0.0.1:3000"}"#;
         let host: Host = serde_json::from_str(json).expect("host");
-        assert_eq!(host.origin.mode, OriginMode::Internal);
+        assert_eq!(host.origin.mode, OriginMode::External);
         assert_eq!(host.origin.value, "");
+        assert_eq!(host.forwarded_host.mode, ForwardedHostMode::Client);
+        assert_eq!(host.forwarded_host.value, "");
+    }
+
+    #[test]
+    fn a_custom_forwarded_host_does_not_break_the_directive() {
+        let mut web = host("http://127.0.0.1:3000", true, false);
+        web.forwarded_host = ForwardedHost {
+            mode: ForwardedHostMode::Custom,
+            value: "app.example.com:8443".into(),
+        };
+        assert!(validate(&web).is_ok());
+        for bad in ["a;return 200", "a{ }", "a\n. b", "https://app.example.com"] {
+            web.forwarded_host.value = bad.into();
+            assert!(validate(&web).is_err(), "{bad} debía rechazarse");
+        }
+        // Empty is valid: it means the header is not sent.
+        web.forwarded_host.value = String::new();
+        assert!(validate(&web).is_ok());
     }
 }

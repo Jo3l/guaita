@@ -3,7 +3,9 @@
 import type {
   Balance,
   ClientTlsMode,
+  ForwardedHostMode,
   HostConfig,
+  HostForwardedHost,
   HostHeader,
   HostLocation,
   HostOrigin,
@@ -117,12 +119,13 @@ const form = ref({
   redirectCode: 302,
   html: "",
   snippet: "",
-  origin: { mode: "internal" as OriginMode, value: "" } as HostOrigin,
+  origin: { mode: "external" as OriginMode, value: "" } as HostOrigin,
+  forwardedHost: { mode: "client" as ForwardedHostMode, value: "" } as HostForwardedHost,
 });
 
 const originOptions = computed(() => [
-  { label: t("hosts.originInternal"), value: "internal" },
   { label: t("hosts.originExternal"), value: "external" },
+  { label: t("hosts.originInternal"), value: "internal" },
   { label: t("hosts.originCustom"), value: "custom" },
 ]);
 
@@ -133,6 +136,21 @@ const originHelp = computed(() => {
     custom: "originHelpCustom",
   };
   return t(`hosts.${keys[form.value.origin.mode]}`);
+});
+
+const forwardedHostOptions = computed(() => [
+  { label: t("hosts.forwardedHostClient"), value: "client" },
+  { label: t("hosts.forwardedHostInternal"), value: "internal" },
+  { label: t("hosts.forwardedHostCustom"), value: "custom" },
+]);
+
+const forwardedHostHelp = computed(() => {
+  const keys: Record<ForwardedHostMode, string> = {
+    client: "forwardedHostHelpClient",
+    internal: "forwardedHostHelpInternal",
+    custom: "forwardedHostHelpCustom",
+  };
+  return t(`hosts.${keys[form.value.forwardedHost.mode]}`);
 });
 
 // The hostname is a single tag: same component as the aliases, but `max=1` replaces
@@ -244,9 +262,14 @@ function fill(source: HostConfig | null) {
   form.value.accessUsers = [...(source?.access_users ?? [])];
   form.value.enabled = source?.enabled ?? true;
   form.value.origin = {
-    mode: "internal",
+    mode: "external",
     value: "",
     ...(source?.origin ?? {}),
+  };
+  form.value.forwardedHost = {
+    mode: "client",
+    value: "",
+    ...(source?.forwarded_host ?? {}),
   };
   form.value.redirectTo = source?.redirect_to ?? "";
   form.value.redirectCode = source?.redirect_code ?? 302;
@@ -361,10 +384,20 @@ async function save() {
     enabled: isDefault.value ? true : form.value.enabled,
     origin:
       isDefault.value || response !== "proxy"
-        ? { mode: "internal", value: "" }
+        ? { mode: "external", value: "" }
         : {
             mode: form.value.origin.mode,
             value: form.value.origin.mode === "custom" ? form.value.origin.value.trim() : "",
+          },
+    forwarded_host:
+      isDefault.value || response !== "proxy"
+        ? { mode: "client", value: "" }
+        : {
+            mode: form.value.forwardedHost.mode,
+            value:
+              form.value.forwardedHost.mode === "custom"
+                ? form.value.forwardedHost.value.trim()
+                : "",
           },
     snippet: form.value.snippet,
   };
@@ -713,6 +746,32 @@ onMounted(load);
                   />
                 </SFormItem>
                 <p class="muted small">{{ originHelp }}</p>
+              </div>
+            </AppPanel>
+
+            <AppPanel
+              v-if="form.response === 'proxy' && !isDefault"
+              :title="$t('hosts.forwardedHostTitle')"
+              :subtitle="$t('hosts.forwardedHostSubtitle')"
+            >
+              <div class="form">
+                <SFormItem :label="$t('hosts.forwardedHostMode')">
+                  <SSelect
+                    :model-value="form.forwardedHost.mode"
+                    :options="forwardedHostOptions"
+                    @update:model-value="form.forwardedHost.mode = $event as ForwardedHostMode"
+                  />
+                </SFormItem>
+                <SFormItem
+                  v-if="form.forwardedHost.mode === 'custom'"
+                  :label="$t('hosts.forwardedHostValue')"
+                >
+                  <SInput
+                    v-model="form.forwardedHost.value"
+                    :placeholder="$t('hosts.forwardedHostValuePlaceholder')"
+                  />
+                </SFormItem>
+                <p class="muted small">{{ forwardedHostHelp }}</p>
               </div>
             </AppPanel>
           </div>

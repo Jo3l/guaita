@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-use crate::hosts::{Header, Host, OriginMode, ResponseMode, UpstreamOptions};
+use crate::hosts::{ForwardedHostMode, Header, Host, OriginMode, ResponseMode, UpstreamOptions};
 use crate::logging::LogPrefs;
 
 /// System CA bundle inside the runtime image (Debian bookworm). nginx needs an explicit
@@ -170,10 +170,10 @@ fn upstream_origin(target: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}"))
 }
 
-/// `Host` and `Origin` for the app. `internal` (the default) sends the app's own address in
-/// both: apps compare them, and code-server answers 403 to the WebSocket handshake when they
-/// differ. `external` leaves both as the browser sent them; `custom` overrides only `Origin`,
-/// and an empty value removes the header.
+/// `Host` and `Origin` for the app. `external` (the default, what nginx proxy manager does) leaves
+/// both as the browser sent them. `internal` sends the app's own address in both: apps compare
+/// them, and code-server answers 403 to the WebSocket handshake when they differ. `custom`
+/// overrides only `Origin`, and an empty value removes the header.
 fn origin_lines(host: &Host, target: &str, var: Option<&str>, indent: &str) -> Vec<String> {
     let mut out = Vec::new();
     match host.origin.mode {
@@ -190,13 +190,21 @@ fn origin_lines(host: &Host, target: &str, var: Option<&str>, indent: &str) -> V
                 ));
             }
             // Nothing to point at: the app keeps seeing the public host.
-            _ => out.push(format!("{indent}proxy_set_header Host              $host;")),
+            _ => out.push(format!(
+                "{indent}proxy_set_header Host              $http_host;"
+            )),
         },
         OriginMode::External => {
-            out.push(format!("{indent}proxy_set_header Host              $host;"))
+            // `$http_host`, not `$host`: the port travels too, or a site published on a port
+            // other than 443 would disagree with the browser's own Origin.
+            out.push(format!(
+                "{indent}proxy_set_header Host              $http_host;"
+            ))
         }
         OriginMode::Custom => {
-            out.push(format!("{indent}proxy_set_header Host              $host;"));
+            out.push(format!(
+                "{indent}proxy_set_header Host              $http_host;"
+            ));
             let value = host.origin.value.trim();
             if value.is_empty() {
                 out.push(format!("{indent}proxy_set_header Origin            \"\";"));
@@ -208,6 +216,31 @@ fn origin_lines(host: &Host, target: &str, var: Option<&str>, indent: &str) -> V
         }
     }
     out
+}
+
+/// `X-Forwarded-Host` for the app. A trusted-proxy app resolves the host from `Forwarded`, then
+/// `X-Forwarded-Host` and only then `Host`, so this line has to agree with the pair above:
+/// announcing the public name over an internal `Host` and `Origin` is what makes code-server
+/// reject every upgrade with an empty 403 while the page still loads.
+fn forwarded_host_lines(host: &Host, target: &str, indent: &str) -> Vec<String> {
+    let value = match host.forwarded_host.mode {
+        ForwardedHostMode::Client => "$http_host".to_string(),
+        ForwardedHostMode::Internal => match upstream_origin(target) {
+            Some(origin) => upstream_server(&origin),
+            None => "$http_host".to_string(),
+        },
+        ForwardedHostMode::Custom => {
+            let value = host.forwarded_host.value.trim();
+            if value.is_empty() {
+                "\"\"".to_string()
+            } else {
+                value.to_string()
+            }
+        }
+    };
+    vec![format!(
+        "{indent}proxy_set_header X-Forwarded-Host  {value};"
+    )]
 }
 
 impl NginxConfig {
@@ -990,7 +1023,7 @@ impl NginxConfig {
                 };
                 line!("            proxy_pass {pass};");
                 line!("            proxy_http_version 1.1;");
-                line!("            proxy_set_header Host              $host;");
+                line!("            proxy_set_header Host              $http_host;");
                 line!("            proxy_set_header X-Real-IP         $remote_addr;");
                 line!("            proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;");
                 line!("            proxy_set_header X-Forwarded-Proto $scheme;");
@@ -1075,8 +1108,9 @@ impl NginxConfig {
                         line!(
                             "            proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;"
                         );
-                        // The name the browser used, whatever `origin` puts in Host.
-                        line!("            proxy_set_header X-Forwarded-Host  $http_host;");
+                        for extra in forwarded_host_lines(host, &target, "            ") {
+                            line!("{extra}");
+                        }
                         line!("            proxy_set_header X-Forwarded-Proto $scheme;");
                         line!("            proxy_set_header Upgrade           $http_upgrade;");
                         line!(
@@ -1113,8 +1147,9 @@ impl NginxConfig {
                         line!(
                             "            proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;"
                         );
-                        // The name the browser used, whatever `origin` puts in Host.
-                        line!("            proxy_set_header X-Forwarded-Host  $http_host;");
+                        for extra in forwarded_host_lines(host, &target, "            ") {
+                            line!("{extra}");
+                        }
                         line!("            proxy_set_header X-Forwarded-Proto $scheme;");
                         line!("            proxy_set_header Upgrade           $http_upgrade;");
                         line!(
@@ -2501,9 +2536,20 @@ mod tests {
     #[test]
     fn internal_origin_is_the_apps_address() {
         let config = config();
-        let web = host("web", "web.local", "");
+        let mut web = host("web", "web.local", "");
+        web.origin = crate::hosts::Origin {
+            mode: OriginMode::Internal,
+            value: String::new(),
+        };
+        // `internal` has to be asked for: the default is the browser's (`external`).
+        web.forwarded_host = crate::hosts::ForwardedHost {
+            mode: crate::hosts::ForwardedHostMode::Internal,
+            value: String::new(),
+        };
         let (text, _) = config.render(&[web]);
-        // The app sees its own address in Host and Origin: what code-server compares.
+        // The app sees its own address in Host, Origin and X-Forwarded-Host: a trusted-proxy
+        // app resolves the host from the last one, so the three have to agree or every upgrade
+        // answers 403 while the page still loads.
         assert!(
             text.contains("map $http_origin $guaita_origin_0 {"),
             "{text}"
@@ -2517,6 +2563,26 @@ mod tests {
             text.contains("proxy_set_header Origin            $guaita_origin_0;"),
             "{text}"
         );
+        assert!(
+            text.contains("proxy_set_header X-Forwarded-Host  127.0.0.1:3000;"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_default_origin_is_the_browsers_like_nginx_proxy_manager() {
+        let config = config();
+        let (text, _) = config.render(&[host("web", "web.local", "")]);
+        assert!(!text.contains("guaita_origin"), "{text}");
+        assert!(
+            text.contains("proxy_set_header Host              $http_host;"),
+            "{text}"
+        );
+        assert!(
+            text.contains("proxy_set_header X-Forwarded-Host  $http_host;"),
+            "{text}"
+        );
+        assert!(!text.contains("proxy_set_header Origin"), "{text}");
     }
 
     #[test]
@@ -2530,10 +2596,32 @@ mod tests {
         let (text, _) = config.render(&[web]);
         assert!(!text.contains("guaita_origin"), "{text}");
         assert!(
-            text.contains("proxy_set_header Host              $host;"),
+            text.contains("proxy_set_header Host              $http_host;"),
             "{text}"
         );
         assert!(!text.contains("proxy_set_header Origin"), "{text}");
+    }
+
+    #[test]
+    fn a_custom_forwarded_host_wins_and_empty_removes_it() {
+        let config = config();
+        let mut web = host("web", "web.local", "");
+        web.forwarded_host = crate::hosts::ForwardedHost {
+            mode: crate::hosts::ForwardedHostMode::Custom,
+            value: "app.example.com:8443".to_string(),
+        };
+        let (text, _) = config.render(&[web.clone()]);
+        assert!(
+            text.contains("proxy_set_header X-Forwarded-Host  app.example.com:8443;"),
+            "{text}"
+        );
+
+        web.forwarded_host.value = String::new();
+        let (text, _) = config.render(&[web]);
+        assert!(
+            text.contains("proxy_set_header X-Forwarded-Host  \"\";"),
+            "{text}"
+        );
     }
 
     #[test]
