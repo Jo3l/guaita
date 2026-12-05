@@ -81,14 +81,19 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   forces it. It used to be global and enabled h2c on every host's clear port.
 - **gzip is per host** (`gzip`, on by default): fixed types (text, CSS, JS, JSON, SVG), without
   `text/event-stream` so SSE is not broken. Brotli would need a module the image does not carry.
-- **Origin per host** (`origin: internal | external | custom`): apps compare `Origin` with `Host`
-  (code-server answers 403 to the WebSocket handshake when they disagree), so both travel together.
-  `internal` (the default) sends the app's own address in both, through a
+- **Origin and X-Forwarded-Host per host** (`origin: external | internal | custom`,
+  `forwarded_host: client | internal | custom`): apps compare `Origin` with `Host`, and a
+  trusted-proxy app resolves the host from `Forwarded`, then `X-Forwarded-Host` and only then
+  `Host` (code-server answers 403 to the WebSocket handshake, with an empty body, when they
+  disagree), so the three have to agree. `external` + `client` is the default and what nginx proxy
+  manager does: the browser's values arrive untouched, port included (`$http_host`, not `$host`,
+  which drops it). `internal` sends the app's own address in `Host` and `Origin` through a
   `map $http_origin $guaita_origin_N` in `http{}` —numbered, because a host id contains hyphens and
   an nginx variable cannot— with an empty key so a server-to-server call without `Origin` does not
-  get one invented. `external` leaves both as they arrived; `custom` changes only `Origin` (empty =
-  header not sent) and the value is validated against injection. Custom locations are not touched
-  and with several targets the first one is used.
+  get one invented; it needs `forwarded_host: internal` too, or the public name left in
+  X-Forwarded-Host still breaks code-server. `custom` changes only that header (empty = not sent)
+  and the value is validated against injection. Custom locations are not touched and with several
+  targets the first one is used.
 - **Limits per host** (`limits`): zones in `http{}` over `map $remote_addr $guaita_limit_key`,
   which leaves the key empty for loopback and private ranges (with no key nginx does not count:
   the allowlist wins, as in the rules). It emits `limit_req ... burst=max(1, burst) nodelay`
