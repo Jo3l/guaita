@@ -6,7 +6,9 @@ import type {
   HostConfig,
   HostHeader,
   HostLocation,
+  HostOrigin,
   NginxStatus,
+  OriginMode,
   ResponseMode,
   UpstreamOptions,
   UpstreamTarget,
@@ -115,6 +117,22 @@ const form = ref({
   redirectCode: 302,
   html: "",
   snippet: "",
+  origin: { mode: "internal" as OriginMode, value: "" } as HostOrigin,
+});
+
+const originOptions = computed(() => [
+  { label: t("hosts.originInternal"), value: "internal" },
+  { label: t("hosts.originExternal"), value: "external" },
+  { label: t("hosts.originCustom"), value: "custom" },
+]);
+
+const originHelp = computed(() => {
+  const keys: Record<OriginMode, string> = {
+    internal: "originHelpInternal",
+    external: "originHelpExternal",
+    custom: "originHelpCustom",
+  };
+  return t(`hosts.${keys[form.value.origin.mode]}`);
 });
 
 // The hostname is a single tag: same component as the aliases, but `max=1` replaces
@@ -225,6 +243,11 @@ function fill(source: HostConfig | null) {
   form.value.accessLists = [...(source?.access_lists ?? [])];
   form.value.accessUsers = [...(source?.access_users ?? [])];
   form.value.enabled = source?.enabled ?? true;
+  form.value.origin = {
+    mode: "internal",
+    value: "",
+    ...(source?.origin ?? {}),
+  };
   form.value.redirectTo = source?.redirect_to ?? "";
   form.value.redirectCode = source?.redirect_code ?? 302;
   form.value.html = source?.html ?? "";
@@ -336,6 +359,13 @@ async function save() {
     access_lists: isDefault.value ? [] : form.value.accessLists,
     access_users: isDefault.value ? [] : form.value.accessUsers,
     enabled: isDefault.value ? true : form.value.enabled,
+    origin:
+      isDefault.value || response !== "proxy"
+        ? { mode: "internal", value: "" }
+        : {
+            mode: form.value.origin.mode,
+            value: form.value.origin.mode === "custom" ? form.value.origin.value.trim() : "",
+          },
     snippet: form.value.snippet,
   };
 
@@ -662,6 +692,29 @@ onMounted(load);
               />
             </AppPanel>
             <HostHeaders v-model="form.headers" />
+
+            <AppPanel
+              v-if="form.response === 'proxy' && !isDefault"
+              :title="$t('hosts.originTitle')"
+              :subtitle="$t('hosts.originSubtitle')"
+            >
+              <div class="form">
+                <SFormItem :label="$t('hosts.originMode')">
+                  <SSelect
+                    :model-value="form.origin.mode"
+                    :options="originOptions"
+                    @update:model-value="form.origin.mode = $event as OriginMode"
+                  />
+                </SFormItem>
+                <SFormItem v-if="form.origin.mode === 'custom'" :label="$t('hosts.originValue')">
+                  <SInput
+                    v-model="form.origin.value"
+                    :placeholder="$t('hosts.originValuePlaceholder')"
+                  />
+                </SFormItem>
+                <p class="muted small">{{ originHelp }}</p>
+              </div>
+            </AppPanel>
           </div>
         </div>
       </STabPane>

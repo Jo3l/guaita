@@ -8,17 +8,18 @@ ARG CLOUDFLARED_VERSION=2026.11.2
 ENV DEBIAN_FRONTEND=noninteractive \
     CARGO_TERM_COLOR=always
 
-# nginx from the official repo, pinned to the 1.29 branch per the plan: Debian's (1.22) lacks
-# `http2 on;` and opening HTTP/2 on it leaves the listener without HTTP/1.1.
+# nginx from the official stable repo, pinned to the 1.30 branch: Debian's (1.22) lacks
+# `http2 on;`, and 1.30.7+ is where the open advisories of the 1.29 branch are fixed, so
+# development runs the same version the production image compiles.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates gnupg \
     && curl -fsSL https://nginx.org/keys/nginx_signing.key \
         | gpg --dearmor -o /usr/share/keyrings/nginx-archive-keyring.gpg \
-    && printf 'deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] http://nginx.org/packages/mainline/debian bookworm nginx\n' \
+    && printf 'deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] http://nginx.org/packages/debian bookworm nginx\n' \
         > /etc/apt/sources.list.d/nginx.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-        nginx=1.29.8-1~bookworm procps less vim-tiny iproute2 gettext-base \
+        nginx=1.30.8-1~bookworm procps less vim-tiny iproute2 gettext-base \
     && rm -rf /var/lib/apt/lists/*
 
 # Same optional tunnel binary as production, so the panel can start it in development.

@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-use crate::hosts::{Header, Host, ResponseMode, UpstreamOptions};
+use crate::hosts::{Header, Host, OriginMode, ResponseMode, UpstreamOptions};
 use crate::logging::LogPrefs;
 
 /// System CA bundle inside the runtime image (Debian bookworm). nginx needs an explicit
@@ -154,6 +154,60 @@ fn upstream_server(url: &str) -> String {
     }
     let rest = url.split("://").nth(1).unwrap_or(url);
     rest.split('/').next().unwrap_or(rest).to_string()
+}
+
+/// The app's own address: the scheme and authority of its target (`http://127.0.0.1:3000`).
+/// `None` for a `unix:` socket, which has no authority to show the app.
+fn upstream_origin(target: &str) -> Option<String> {
+    let (scheme, rest) = target.trim().split_once("://")?;
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split('/').next().unwrap_or(rest).trim();
+    if authority.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}"))
+}
+
+/// `Host` and `Origin` for the app. `internal` (the default) sends the app's own address in
+/// both: apps compare them, and code-server answers 403 to the WebSocket handshake when they
+/// differ. `external` leaves both as the browser sent them; `custom` overrides only `Origin`,
+/// and an empty value removes the header.
+fn origin_lines(host: &Host, target: &str, var: Option<&str>, indent: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    match host.origin.mode {
+        OriginMode::Internal => match (upstream_origin(target), var) {
+            (Some(origin), Some(var)) => {
+                out.push(format!(
+                    "{indent}proxy_set_header Host              {};",
+                    upstream_server(&origin)
+                ));
+                // A request without Origin does not get one: a server-to-server call is not
+                // a browser and the app would treat it as cross-site.
+                out.push(format!(
+                    "{indent}proxy_set_header Origin            ${var};"
+                ));
+            }
+            // Nothing to point at: the app keeps seeing the public host.
+            _ => out.push(format!("{indent}proxy_set_header Host              $host;")),
+        },
+        OriginMode::External => {
+            out.push(format!("{indent}proxy_set_header Host              $host;"))
+        }
+        OriginMode::Custom => {
+            out.push(format!("{indent}proxy_set_header Host              $host;"));
+            let value = host.origin.value.trim();
+            if value.is_empty() {
+                out.push(format!("{indent}proxy_set_header Origin            \"\";"));
+            } else {
+                out.push(format!(
+                    "{indent}proxy_set_header Origin            {value};"
+                ));
+            }
+        }
+    }
+    out
 }
 
 impl NginxConfig {
@@ -442,6 +496,40 @@ impl NginxConfig {
             line!("");
         }
 
+        // Origin seen by the app, per host (`internal` mode). The empty key leaves a request
+        // that arrived without Origin without one: that is not a browser, and the app would
+        // read it as cross-site. The variable is numbered: a host id carries hyphens and an
+        // nginx variable name cannot.
+        let origin_hosts: Vec<(&Host, String)> = hosts
+            .iter()
+            .filter(|host| {
+                host.enabled
+                    && host.response == ResponseMode::Proxy
+                    && host.origin.mode == OriginMode::Internal
+            })
+            .filter_map(|host| {
+                let target = host
+                    .targets()
+                    .first()
+                    .map(|target| target.url.clone())
+                    .unwrap_or_else(|| host.upstream.clone());
+                upstream_origin(&target).map(|origin| (host, origin))
+            })
+            .collect();
+        let mut origin_vars: HashMap<&str, String> = HashMap::new();
+        if !origin_hosts.is_empty() {
+            line!("    # Origin presented to the app — each host's own address");
+            for (index, (host, origin)) in origin_hosts.iter().enumerate() {
+                let var = format!("guaita_origin_{index}");
+                line!("    map $http_origin ${var} {{");
+                line!("        \"\"      \"\";");
+                line!("        default {origin};");
+                line!("    }}");
+                origin_vars.insert(host.id.as_str(), var);
+            }
+            line!("");
+        }
+
         // nginx's own counters (active connections, totals) for the monitoring page.
         // Not a vhost: the trailing comment keeps it out of the `server {{` count that
         // guards the render (one block per enabled host plus the panel).
@@ -588,6 +676,26 @@ impl NginxConfig {
                     });
                 }
             }
+            // With the feature off these headers are not set, so a client could send them and
+            // pass itself off as authenticated: they are stripped instead of forwarded.
+            for name in [
+                "X-Auth-Request-User",
+                "X-Auth-Request-Email",
+                "X-Auth-Request-Groups",
+                "X-Client-Verify",
+                "X-Client-DN",
+            ] {
+                let already_set = headers
+                    .iter()
+                    .any(|header| header.name.eq_ignore_ascii_case(name));
+                if !already_set {
+                    headers.push(crate::hosts::Header {
+                        name: name.to_string(),
+                        value: String::new(),
+                        response: false,
+                    });
+                }
+            }
             let hosts_port = self.hosts_port.load(Ordering::Relaxed);
             let https_port = self.https_port.load(Ordering::Relaxed);
 
@@ -669,6 +777,11 @@ impl NginxConfig {
                 let key = self.certs_dir.join(&host.id).join("privkey.pem");
                 line!("        ssl_certificate     {};", cert.display());
                 line!("        ssl_certificate_key {};", key.display());
+                // No session tickets: with them, a forged or replayed ticket resumes the
+                // session without re-validating the client certificate (nginx advisories
+                // CVE-2025-23419 and CVE-2026-97629). The shared id cache still resumes
+                // without them.
+                line!("        ssl_session_tickets off;");
                 if host.client_tls.enabled() {
                     line!(
                         "        ssl_client_certificate {};",
@@ -912,7 +1025,19 @@ impl NginxConfig {
                     } else if host.inspect {
                         line!("            proxy_pass http://unix:{socket}:/;");
                         line!("            proxy_http_version 1.1;");
-                        line!("            proxy_set_header Host              $host;");
+                        let target = host
+                            .targets()
+                            .first()
+                            .map(|target| target.url.clone())
+                            .unwrap_or_else(|| host.upstream.clone());
+                        for extra in origin_lines(
+                            host,
+                            &target,
+                            origin_vars.get(host.id.as_str()).map(String::as_str),
+                            "            ",
+                        ) {
+                            line!("{extra}");
+                        }
                         line!(
                             "            proxy_set_header X-Host-Id         {};",
                             host.id
@@ -940,7 +1065,19 @@ impl NginxConfig {
                         };
                         line!("            proxy_pass {pass};");
                         line!("            proxy_http_version 1.1;");
-                        line!("            proxy_set_header Host              $host;");
+                        let target = host
+                            .targets()
+                            .first()
+                            .map(|target| target.url.clone())
+                            .unwrap_or_else(|| host.upstream.clone());
+                        for extra in origin_lines(
+                            host,
+                            &target,
+                            origin_vars.get(host.id.as_str()).map(String::as_str),
+                            "            ",
+                        ) {
+                            line!("{extra}");
+                        }
                         line!("            proxy_set_header X-Real-IP         $remote_addr;");
                         line!(
                             "            proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;"
@@ -950,11 +1087,6 @@ impl NginxConfig {
                         line!(
                             "            proxy_set_header Connection        $connection_upgrade;"
                         );
-                        let target = host
-                            .targets()
-                            .first()
-                            .map(|target| target.url.clone())
-                            .unwrap_or_else(|| host.upstream.clone());
                         for extra in
                             upstream_option_lines(&host.upstream_options, &target, "            ")
                         {
@@ -1493,7 +1625,7 @@ mod tests {
     }
 
     #[test]
-    fn entrega_limites_y_auth_se_renderizan_por_host() {
+    fn limits_and_auth_are_rendered_per_host() {
         let config = config();
         let mut web = host("web", "web.local", "http://127.0.0.1:3000");
         web.tls = true;
@@ -1541,7 +1673,7 @@ mod tests {
     }
 
     #[test]
-    fn sin_rafaga_la_tasa_sigue_rechazando() {
+    fn without_burst_the_rate_still_rejects() {
         let config = config();
         let mut web = host("web", "web.local", "http://127.0.0.1:3000");
         web.limits.rps = 3;
@@ -1554,7 +1686,7 @@ mod tests {
     }
 
     #[test]
-    fn http2_se_puede_apagar_salvo_para_grpc() {
+    fn http2_can_be_turned_off_except_for_grpc() {
         let config = config();
         let mut web = host("web", "web.local", "http://127.0.0.1:3000");
         web.tls = true;
@@ -1568,7 +1700,7 @@ mod tests {
     }
 
     #[test]
-    fn el_log_de_trafico_lleva_lo_que_la_panel_necesita() {
+    fn the_traffic_log_carries_what_the_panel_needs() {
         let text = config().render_config(&[host("web", "web.local", "")]);
         assert!(text.contains("log_format guaita escape=json "), "{text}");
         for field in [
@@ -1589,7 +1721,7 @@ mod tests {
     }
 
     #[test]
-    fn los_logs_de_acceso_se_pueden_apagar() {
+    fn access_logs_can_be_turned_off() {
         let streams = vec![crate::streams::StreamProxy {
             id: "pg".into(),
             name: "Postgres".into(),
@@ -1627,7 +1759,7 @@ mod tests {
     }
 
     #[test]
-    fn el_historico_de_trafico_sigue_solo_si_el_log_de_acceso_esta_apagado() {
+    fn traffic_history_only_continues_while_the_access_log_is_off() {
         let prefs = LogPrefs {
             access: false,
             ..LogPrefs::default()
@@ -1647,7 +1779,7 @@ mod tests {
     }
 
     #[test]
-    fn las_opciones_de_upstream_y_las_cabeceras_se_renderizan() {
+    fn upstream_options_and_headers_are_rendered() {
         let mut web = host("web", "web.local", "");
         web.inspect = false;
         web.upstream = "https://10.0.0.5:8443".to_string();
@@ -1691,7 +1823,7 @@ mod tests {
     }
 
     #[test]
-    fn verificar_el_upstream_usa_el_bundle_del_sistema() {
+    fn verifying_the_upstream_uses_the_system_bundle() {
         let mut web = host("web", "web.local", "");
         web.inspect = false;
         web.upstream = "https://app.local:8443".to_string();
@@ -1704,7 +1836,7 @@ mod tests {
     }
 
     #[test]
-    fn quitar_el_prefijo_anade_la_barra_al_proxy_pass() {
+    fn stripping_the_prefix_adds_the_slash_to_proxy_pass() {
         let mut web = host("web", "web.local", "");
         web.locations = vec![crate::hosts::Location {
             path: "/api".into(),
@@ -1717,7 +1849,7 @@ mod tests {
     }
 
     #[test]
-    fn con_inspeccion_las_cabeceras_siguen_pero_los_timeouts_no() {
+    fn with_inspection_headers_still_apply_but_timeouts_do_not() {
         let mut web = host("web", "web.local", "");
         web.inspect = true;
         web.upstream_options.connect_timeout_ms = 1_000;
@@ -1736,7 +1868,7 @@ mod tests {
     }
 
     #[test]
-    fn el_render_bloquea_las_ips_baneadas_antes_del_upstream() {
+    fn the_render_blocks_banned_ips_before_the_upstream() {
         let text = config().render_config(&[host("web", "web.local", "")]);
         // The map lives in `http{}` and is included with an absolute path.
         assert!(text.contains("geo $guaita_blocked {"), "{text}");
@@ -1756,7 +1888,7 @@ mod tests {
     }
 
     #[test]
-    fn forzar_https_redirige_y_deja_un_solo_listener_en_claro() {
+    fn force_https_redirects_and_leaves_a_single_plain_listener() {
         let mut web = host("web", "web.local", "");
         web.tls = true;
         web.force_https = true;
@@ -1781,7 +1913,7 @@ mod tests {
     }
 
     #[test]
-    fn ocsp_anade_stapling_y_resolver() {
+    fn ocsp_adds_stapling_and_resolver() {
         let mut web = host("web", "web.local", "");
         web.tls = true;
         web.ocsp = true;
@@ -1807,7 +1939,7 @@ mod tests {
     }
 
     #[test]
-    fn la_lista_de_acceso_pone_auth_basic_y_reglas_de_ip() {
+    fn the_access_list_sets_auth_basic_and_ip_rules() {
         let dir = tempfile::tempdir().unwrap();
         let store = crate::access::AccessStore::load(&dir.path().join("access.json"));
         let user = store
@@ -1858,7 +1990,7 @@ mod tests {
     }
 
     #[test]
-    fn las_ubicaciones_propias_van_antes_del_location_raiz() {
+    fn custom_locations_come_before_the_root_location() {
         let mut web = host("web", "web.local", "");
         web.locations = vec![
             crate::hosts::Location {
@@ -1888,7 +2020,7 @@ mod tests {
     }
 
     #[test]
-    fn los_proxies_de_capa_4_van_en_su_bloque_stream() {
+    fn layer_4_proxies_go_in_their_stream_block() {
         let streams = vec![
             crate::streams::StreamProxy {
                 id: "pg".into(),
@@ -1954,7 +2086,7 @@ mod tests {
     }
 
     #[test]
-    fn con_panel_estatico_nginx_lo_sirve_del_disco() {
+    fn with_a_static_panel_nginx_serves_it_from_disk() {
         let nginx = NginxConfig::new(
             PathBuf::from("/tmp/guaita-test/nginx.conf"),
             PathBuf::from("/tmp/guaita-test/app.sock"),
@@ -1985,7 +2117,7 @@ mod tests {
     }
 
     #[test]
-    fn el_mapa_de_bans_valida_y_deduplica() {
+    fn the_bans_map_validates_and_deduplicates() {
         let text = bans_map_text(&[
             "1.2.3.4".to_string(),
             " 1.2.3.4 ".to_string(),
@@ -2001,7 +2133,7 @@ mod tests {
     }
 
     #[test]
-    fn sin_cambios_en_el_mapa_no_se_recarga() {
+    fn no_changes_in_the_map_means_no_reload() {
         let dir = tempfile::tempdir().expect("temp");
         let nginx = NginxConfig::new(
             dir.path().join("nginx.conf"),
@@ -2031,7 +2163,7 @@ mod tests {
     }
 
     #[test]
-    fn varios_destinos_sin_inspeccion_van_a_un_bloque_upstream() {
+    fn several_targets_without_inspection_go_into_an_upstream_block() {
         let mut host = host("multi", "multi.local", "");
         host.inspect = false;
         host.balance = crate::hosts::Balance::LeastConn;
@@ -2062,7 +2194,7 @@ mod tests {
     }
 
     #[test]
-    fn con_inspeccion_el_reparto_es_del_core_y_nginx_no_declara_upstream() {
+    fn with_inspection_the_core_balances_and_nginx_declares_no_upstream() {
         let mut host = host("multi", "multi.local", "");
         host.upstreams = vec![
             crate::hosts::UpstreamTarget {
@@ -2082,7 +2214,7 @@ mod tests {
     }
 
     #[test]
-    fn un_host_con_tls_escucha_en_https_y_usa_su_certificado() {
+    fn a_tls_host_listens_on_https_and_uses_its_certificate() {
         let mut secure = host("a", "a.local", "");
         secure.tls = true;
         let (text, _) = config().render(&[secure]);
@@ -2096,7 +2228,7 @@ mod tests {
     }
 
     #[test]
-    fn un_bloque_por_host_mas_el_panel() {
+    fn one_block_per_host_plus_the_panel() {
         let (text, spans) = config().render(&[host("a", "a.local", ""), host("b", "b.local", "")]);
         assert_eq!(vhost_blocks(&text), 3);
         // The counters socket is rendered, and it is not one of the counted blocks.
@@ -2110,7 +2242,7 @@ mod tests {
     }
 
     #[test]
-    fn el_snippet_queda_dentro_del_bloque_y_se_mapea() {
+    fn the_snippet_stays_inside_the_block_and_is_mapped() {
         let snippet = "client_max_body_size 10m;\nadd_header X-Guaita dev always;";
         let (text, spans) = config().render(&[host("a", "a.local", snippet)]);
         assert_eq!(spans.len(), 1);
@@ -2129,7 +2261,7 @@ mod tests {
     }
 
     #[test]
-    fn un_host_grpc_abre_http2_y_usa_grpc_pass() {
+    fn a_grpc_host_opens_http2_and_uses_grpc_pass() {
         let mut grpc = host("a", "grpc.local", "");
         grpc.grpc = true;
         grpc.upstream = "http://127.0.0.1:50051".to_string();
@@ -2148,7 +2280,7 @@ mod tests {
     }
 
     #[test]
-    fn un_host_grpc_sin_inspeccion_va_directo_al_upstream() {
+    fn a_grpc_host_without_inspection_goes_straight_to_the_upstream() {
         let mut grpc = host("a", "grpc.local", "");
         grpc.grpc = true;
         grpc.inspect = false;
@@ -2159,14 +2291,14 @@ mod tests {
     }
 
     #[test]
-    fn sin_grpc_no_se_activa_http2() {
+    fn without_grpc_http2_stays_off() {
         let (text, _) = config().render(&[host("a", "a.local", "")]);
         assert!(text.contains("listen 8091 default_server;"));
         assert!(!text.contains("http2"));
     }
 
     #[test]
-    fn sin_snippet_el_error_se_deja_tal_cual() {
+    fn without_a_snippet_the_error_is_left_as_is() {
         let (_text, spans) = config().render(&[host("a", "a.local", "")]);
         let stderr = "nginx: [emerg] unknown directive \"foo\" in /tmp/x.conf:10";
         let (message, culprit) = map_error(stderr, &spans);
@@ -2175,7 +2307,7 @@ mod tests {
     }
 
     #[test]
-    fn el_host_default_es_el_unico_default_server() {
+    fn the_default_host_is_the_only_default_server() {
         let mut def = host("default", "_", "");
         def.is_default = true;
         def.response = ResponseMode::NotFound;
@@ -2189,7 +2321,7 @@ mod tests {
     }
 
     #[test]
-    fn los_modos_sin_proxy_responden_sin_upstream() {
+    fn non_proxy_modes_answer_without_an_upstream() {
         let mut not_found = host("nf", "nf.local", "");
         not_found.response = ResponseMode::NotFound;
         not_found.upstream.clear();
@@ -2228,7 +2360,7 @@ mod tests {
     }
 
     #[test]
-    fn los_puertos_publicos_se_cambian_en_caliente() {
+    fn public_ports_change_at_runtime() {
         let config = config();
         assert_eq!(config.public_ports(), (8091, 8443));
         config.set_public_ports(80, 443);
@@ -2241,5 +2373,84 @@ mod tests {
             "{rendered}"
         );
         assert!(!rendered.contains("listen 8091"), "{rendered}");
+    }
+
+    #[test]
+    fn identity_headers_are_not_inherited_from_the_client() {
+        let config = config();
+        let web = host("web", "web.local", "");
+        let (text, _) = config.render(&[web]);
+        // Without forward-auth or mTLS, an identity header sent by the client is removed
+        // instead of reaching the app.
+        for name in [
+            "X-Auth-Request-User",
+            "X-Auth-Request-Email",
+            "X-Auth-Request-Groups",
+            "X-Client-Verify",
+            "X-Client-DN",
+        ] {
+            let line = format!("proxy_set_header {name} \"\";");
+            assert!(text.contains(&line), "{name} missing: {text}");
+        }
+    }
+
+    #[test]
+    fn internal_origin_is_the_apps_address() {
+        let config = config();
+        let web = host("web", "web.local", "");
+        let (text, _) = config.render(&[web]);
+        // The app sees its own address in Host and Origin: what code-server compares.
+        assert!(
+            text.contains("map $http_origin $guaita_origin_0 {"),
+            "{text}"
+        );
+        assert!(text.contains("default http://127.0.0.1:3000;"), "{text}");
+        assert!(
+            text.contains("proxy_set_header Host              127.0.0.1:3000;"),
+            "{text}"
+        );
+        assert!(
+            text.contains("proxy_set_header Origin            $guaita_origin_0;"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn external_origin_leaves_the_browsers_untouched() {
+        let config = config();
+        let mut web = host("web", "web.local", "");
+        web.origin = crate::hosts::Origin {
+            mode: OriginMode::External,
+            value: String::new(),
+        };
+        let (text, _) = config.render(&[web]);
+        assert!(!text.contains("guaita_origin"), "{text}");
+        assert!(
+            text.contains("proxy_set_header Host              $host;"),
+            "{text}"
+        );
+        assert!(!text.contains("proxy_set_header Origin"), "{text}");
+    }
+
+    #[test]
+    fn custom_origin_wins_and_empty_removes_it() {
+        let config = config();
+        let mut web = host("web", "web.local", "");
+        web.origin = crate::hosts::Origin {
+            mode: OriginMode::Custom,
+            value: "https://app.example.com".to_string(),
+        };
+        let (text, _) = config.render(&[web.clone()]);
+        assert!(
+            text.contains("proxy_set_header Origin            https://app.example.com;"),
+            "{text}"
+        );
+
+        web.origin.value = String::new();
+        let (text, _) = config.render(&[web]);
+        assert!(
+            text.contains("proxy_set_header Origin            \"\";"),
+            "{text}"
+        );
     }
 }

@@ -384,8 +384,10 @@ fn spawn(binary: &str, token: &str, log: &Arc<Mutex<VecDeque<String>>>) -> Resul
         .arg("tunnel")
         .arg("--no-autoupdate")
         .arg("run")
-        .arg("--token")
-        .arg(token)
+        // Through the environment, not `--token`: an argument is world-readable in
+        // `/proc/<pid>/cmdline`, so any process in the container (nginx workers run as
+        // another user) could read it.
+        .env("TUNNEL_TOKEN", token)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

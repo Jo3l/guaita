@@ -316,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn guarda_y_recarga_los_proxies() {
+    fn stores_and_reloads_the_proxies() {
         let dir = tempfile::tempdir().unwrap();
         let store = StreamStore::load(&dir.path().join("streams.json"));
         let saved = store
@@ -331,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn el_puerto_no_puede_ser_privilegiado_ni_chocar_con_el_panel() {
+    fn the_port_cannot_be_privileged_or_clash_with_the_panel() {
         let dir = tempfile::tempdir().unwrap();
         let store = StreamStore::load(&dir.path().join("streams.json"));
         assert!(store.upsert(proxy(80, &["10.0.0.5:80"]), &[]).is_err());
@@ -349,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn los_destinos_se_validan() {
+    fn targets_are_validated() {
         assert!(valid_target("10.0.0.5:5432"));
         assert!(valid_target("[::1]:5432"));
         assert!(valid_target("db.local:5432"));
@@ -362,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn borrar_quita_el_proxy() {
+    fn deleting_removes_the_proxy() {
         let dir = tempfile::tempdir().unwrap();
         let store = StreamStore::load(&dir.path().join("streams.json"));
         let saved = store.upsert(proxy(2222, &["10.0.0.5:22"]), &[]).unwrap();

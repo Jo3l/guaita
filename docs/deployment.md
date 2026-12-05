@@ -26,6 +26,11 @@ so the core binary is ordinary glibc: no musl and no cross toolchain. The core's
 dependencies are all Rust (`rustls`, `ring`, `brotli`, `flate2` with miniz), so there are no
 cross-compilation surprises.
 
+nginx itself is compiled from source in the build stage (`--build-arg NGINX_VERSION=1.30.8`, the
+patched stable release) on top of that base: the Docker Hub library image lags behind and the 1.29
+branch still carries open advisories. The module set is fixed in `docker/Dockerfile`; `arm/v7` is
+built natively under QEMU like the rest.
+
 ### Checking the architecture in RouterOS
 
 ```

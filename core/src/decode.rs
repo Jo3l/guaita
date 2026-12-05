@@ -253,7 +253,7 @@ mod tests {
     const MAX: usize = 1024 * 1024;
 
     #[test]
-    fn sin_compresion_devuelve_texto() {
+    fn without_compression_it_returns_text() {
         let out = decode(PAYLOAD.as_bytes(), None, false, MAX);
         assert_eq!(out.text, PAYLOAD);
         assert!(!out.binary && !out.truncated);
@@ -261,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn los_cuatro_formatos_se_decodifican() {
+    fn all_four_formats_are_decoded() {
         let cases = [
             ("gzip", gzip(PAYLOAD.as_bytes())),
             ("deflate", zlib(PAYLOAD.as_bytes())),
@@ -277,13 +277,13 @@ mod tests {
     }
 
     #[test]
-    fn identity_se_ignora() {
+    fn identity_is_ignored() {
         let out = decode(PAYLOAD.as_bytes(), Some("identity"), false, MAX);
         assert_eq!(out.text, PAYLOAD);
     }
 
     #[test]
-    fn comprimido_cortado_conserva_lo_leido_y_no_es_error() {
+    fn truncated_compressed_keeps_what_was_read_and_is_not_an_error() {
         let mut body = gzip(PAYLOAD.as_bytes());
         body.truncate(body.len() / 2);
         let out = decode(&body, Some("gzip"), true, MAX);
@@ -293,14 +293,14 @@ mod tests {
     }
 
     #[test]
-    fn cuerpo_corrupto_se_reporta_sin_romper() {
+    fn corrupt_body_is_reported_without_breaking() {
         let out = decode(&[0x1f, 0x8b, 0x08, 0x00, 0xff], Some("gzip"), false, MAX);
         assert!(out.text.is_empty());
         assert!(out.error.is_some());
     }
 
     #[test]
-    fn bomba_de_descompresion_se_corta() {
+    fn decompression_bomb_is_cut() {
         let payload = vec![b'a'; 4 * 1024 * 1024];
         let body = gzip(&payload);
         let out = decode(&body, Some("gzip"), false, 64 * 1024);
@@ -309,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn binario_no_se_muestra_como_texto() {
+    fn binary_is_not_shown_as_text() {
         let raw = [0u8, 159, 146, 150, 1, 2];
         let out = decode(&raw, None, false, MAX);
         assert!(out.binary);
@@ -318,14 +318,14 @@ mod tests {
     }
 
     #[test]
-    fn codificacion_desconocida_no_produce_texto() {
+    fn unknown_encoding_produces_no_text() {
         let out = decode(PAYLOAD.as_bytes(), Some("compress"), false, MAX);
         assert!(out.text.is_empty());
         assert!(out.error.unwrap().contains("unsupported"));
     }
 
     #[test]
-    fn cadenas_se_decodifican_en_orden_inverso() {
+    fn strings_decode_in_reverse_order() {
         // Server: gzip and then brotli over the result.
         let body = brotli(&gzip(PAYLOAD.as_bytes()));
         let out = decode(&body, Some("gzip, br"), false, MAX);

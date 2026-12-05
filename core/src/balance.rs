@@ -192,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn round_robin_reparte_en_circulo() {
+    fn round_robin_spreads_in_a_circle() {
         let balancer = Balancer::new();
         let h = host(
             Balance::RoundRobin,
@@ -210,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn los_pesos_se_respetan() {
+    fn weights_are_respected() {
         let balancer = Balancer::new();
         let h = host(
             Balance::RoundRobin,
@@ -225,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn least_conn_elige_el_que_esta_libre() {
+    fn least_conn_picks_the_idle_one() {
         let balancer = Balancer::new();
         let h = host(
             Balance::LeastConn,
@@ -241,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn ip_hash_es_estable_por_ip() {
+    fn ip_hash_is_stable_per_ip() {
         let balancer = Balancer::new();
         let h = host(
             Balance::IpHash,
@@ -255,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn un_destino_apartado_no_recibe_y_el_respaldo_entra_al_final() {
+    fn a_backed_off_target_gets_nothing_and_the_backup_comes_last() {
         let balancer = Balancer::new();
         let h = host(
             Balance::RoundRobin,
@@ -274,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn el_respaldo_no_entra_si_los_principales_estan_sanos() {
+    fn the_backup_stays_out_while_primaries_are_healthy() {
         let balancer = Balancer::new();
         let h = host(
             Balance::RoundRobin,

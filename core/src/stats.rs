@@ -998,7 +998,7 @@ mod tests {
     }
 
     #[test]
-    fn parsea_la_linea_vieja() {
+    fn parses_the_old_line() {
         let parsed = parse_line("app.local 200 1234").expect("legacy");
         assert_eq!(
             (parsed.host, parsed.status, parsed.bytes),
@@ -1011,7 +1011,7 @@ mod tests {
     }
 
     #[test]
-    fn parsea_la_linea_json() {
+    fn parses_the_json_line() {
         let raw = r#"{"host":"web.local","status":502,"bytes":0,"rt":0.812,"ut":"0.500, 0.312","method":"GET","uri":"/a b","ip":"192.0.2.7"}"#;
         let parsed = parse_line(raw).expect("json");
         assert_eq!(parsed.host, "web.local");
@@ -1028,7 +1028,7 @@ mod tests {
     }
 
     #[test]
-    fn los_percentiles_salen_de_los_buckets() {
+    fn percentiles_come_from_the_buckets() {
         let mut counts = vec![0u64; BUCKETS];
         for _ in 0..90 {
             counts[bucket(8.0)] += 1;
@@ -1043,7 +1043,7 @@ mod tests {
     }
 
     #[test]
-    fn agrega_por_minuto_y_hace_historial() {
+    fn aggregates_per_minute_and_builds_history() {
         let stats = TrafficStats::load(&temp("hist"));
         // Align to a minute boundary so the three samples fall in known minutes.
         let second = now_second() - (now_second() % 60);
@@ -1062,7 +1062,7 @@ mod tests {
     }
 
     #[test]
-    fn los_minutos_sin_trafico_son_cero() {
+    fn minutes_without_traffic_are_zero() {
         let stats = TrafficStats::load(&temp("gaps"));
         let second = now_second() - (now_second() % 60);
         stats.record(&line("app.local", 200, 10), second);
@@ -1078,7 +1078,7 @@ mod tests {
     }
 
     #[test]
-    fn el_monitor_da_latencias_y_los_mas_pedidos() {
+    fn the_monitor_reports_latencies_and_top_requests() {
         let stats = TrafficStats::load(&temp("monitor"));
         let second = now_second() - (now_second() % 60);
         for _ in 0..4 {
@@ -1127,7 +1127,7 @@ mod tests {
     }
 
     #[test]
-    fn los_tops_no_crecen_sin_limite() {
+    fn tops_do_not_grow_without_a_limit() {
         let stats = TrafficStats::load(&temp("tops"));
         let second = now_second() - (now_second() % 60);
         for index in 0..(TOP_KEYS + 30) {
@@ -1153,7 +1153,7 @@ mod tests {
     }
 
     #[test]
-    fn descarta_lo_mas_viejo_que_un_dia() {
+    fn discards_anything_older_than_a_day() {
         let stats = TrafficStats::load(&temp("prune"));
         let now = now_second();
         stats.record(&line("app.local", 200, 1), now - 25 * 3600);
@@ -1163,7 +1163,7 @@ mod tests {
     }
 
     #[test]
-    fn lee_el_stub_status() {
+    fn reads_the_stub_status() {
         let text = "Active connections: 291 \nserver accepts handled requests\n 16630948 16630948 31070465 \nReading: 6 Writing: 179 Waiting: 106 \n";
         let connections = parse_status(text).expect("status");
         assert_eq!(connections.active, 291);
@@ -1205,7 +1205,7 @@ mod tests {
     }
 
     #[test]
-    fn el_reparto_exacto_de_codigos_protocolo_y_tls() {
+    fn the_exact_split_of_codes_protocol_and_tls() {
         let stats = TrafficStats::load(&temp("breakdown"));
         let second = now_second() - (now_second() % 60);
         stats.record(
@@ -1268,7 +1268,7 @@ mod tests {
     }
 
     #[test]
-    fn un_502_sin_respuesta_no_es_un_500_del_backend() {
+    fn a_502_without_a_response_is_not_a_backend_500() {
         let stats = TrafficStats::load(&temp("upstream"));
         let second = now_second() - (now_second() % 60);
         stats.record(
@@ -1318,7 +1318,7 @@ mod tests {
     }
 
     #[test]
-    fn el_filtro_por_host_aisla_la_serie_y_los_tops() {
+    fn the_host_filter_isolates_the_series_and_tops() {
         let stats = TrafficStats::load(&temp("filter"));
         let second = now_second() - (now_second() % 60);
         stats.record(
@@ -1377,7 +1377,7 @@ mod tests {
     }
 
     #[test]
-    fn un_escaneo_de_hosts_no_hincha_el_snapshot() {
+    fn a_host_scan_does_not_inflate_the_snapshot() {
         let stats = TrafficStats::load(&temp("hosts-cap"));
         let second = now_second() - (now_second() % 60);
         for index in 0..(MAX_HOSTS + 5) {

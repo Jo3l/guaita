@@ -1217,7 +1217,7 @@ mod tests {
     }
 
     #[test]
-    fn sin_usuario_pide_configuracion() {
+    fn without_a_user_it_asks_for_setup() {
         let (auth, _dir) = temp_auth();
         let status = auth.status(None);
         assert!(status.setup_required && !status.authenticated);
@@ -1226,7 +1226,7 @@ mod tests {
     }
 
     #[test]
-    fn el_primer_acceso_crea_el_administrador() {
+    fn first_access_creates_the_administrator() {
         let (auth, _dir) = temp_auth();
         let (session, totp) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         assert!(totp.is_none());
@@ -1243,7 +1243,7 @@ mod tests {
     }
 
     #[test]
-    fn el_correo_se_valida_y_se_normaliza() {
+    fn the_email_is_validated_and_normalized() {
         let (auth, _dir) = temp_auth();
         assert!(
             auth.setup("1.1.1.1", "sin-arroba", PASSWORD, false)
@@ -1257,7 +1257,7 @@ mod tests {
     }
 
     #[test]
-    fn la_contrasena_no_se_guarda_en_claro() {
+    fn the_password_is_never_stored_in_clear() {
         let (auth, dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         let raw = std::fs::read_to_string(dir.path().join("auth.json")).unwrap();
@@ -1268,7 +1268,7 @@ mod tests {
     }
 
     #[test]
-    fn login_y_logout() {
+    fn login_and_logout() {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         assert!(auth.login("1.1.1.1", EMAIL, "otra-cosa", None).is_err());
@@ -1279,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn el_correo_forma_parte_del_login() {
+    fn the_email_is_part_of_the_login() {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         assert!(
@@ -1294,7 +1294,7 @@ mod tests {
     }
 
     #[test]
-    fn cinco_fallos_bloquean_cinco_minutos() {
+    fn five_failures_ban_for_five_minutes() {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         for _ in 0..MAX_ATTEMPTS {
@@ -1311,7 +1311,7 @@ mod tests {
     }
 
     #[test]
-    fn un_visor_entra_pero_no_administra() {
+    fn a_viewer_can_enter_but_not_manage() {
         let (auth, _dir) = temp_auth();
         let (admin, _) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         auth.add_user("visor@ejemplo.com", "visor-largo-123", "viewer")
@@ -1325,7 +1325,7 @@ mod tests {
     }
 
     #[test]
-    fn el_ultimo_administrador_no_se_puede_quitar() {
+    fn the_last_administrator_cannot_be_removed() {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         assert!(auth.update_user(EMAIL, Some("viewer"), None, None).is_err());
@@ -1333,7 +1333,7 @@ mod tests {
     }
 
     #[test]
-    fn desactivar_cierra_las_sesiones_del_usuario() {
+    fn disabling_closes_the_users_sessions() {
         let (auth, _dir) = temp_auth();
         let (admin, _) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         auth.add_user("dos@ejemplo.com", "segunda-larga-123", "viewer")
@@ -1352,7 +1352,7 @@ mod tests {
     }
 
     #[test]
-    fn totp_se_exige_si_esta_activado() {
+    fn totp_is_required_when_enabled() {
         let (auth, _dir) = temp_auth();
         let (session, enrollment) = auth.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
         let enrollment = enrollment.expect("enrollment");
@@ -1382,7 +1382,7 @@ mod tests {
     }
 
     #[test]
-    fn totp_se_puede_activar_despues_del_alta() {
+    fn totp_can_be_enabled_after_setup() {
         let (auth, _dir) = temp_auth();
         let (session, _) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         let enrollment = auth.begin_totp(EMAIL).unwrap();
@@ -1409,7 +1409,7 @@ mod tests {
     }
 
     #[test]
-    fn el_login_con_passkey_exige_una_passkey_registrada() {
+    fn passkey_login_requires_a_registered_passkey() {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         let service = crate::passkey::Service::new(None);
@@ -1427,7 +1427,7 @@ mod tests {
     }
 
     #[test]
-    fn borrar_una_passkey_que_no_existe_falla() {
+    fn deleting_a_missing_passkey_fails() {
         let (auth, _dir) = temp_auth();
         let (session, _) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         assert!(auth.passkeys(&session).is_empty());
@@ -1436,20 +1436,20 @@ mod tests {
     }
 
     #[test]
-    fn totp_no_se_activa_dos_veces() {
+    fn totp_is_not_enabled_twice() {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
         assert!(auth.begin_totp(EMAIL).is_err());
     }
 
     #[test]
-    fn la_contrasena_corta_se_rechaza() {
+    fn a_short_password_is_rejected() {
         let (auth, _dir) = temp_auth();
         assert!(auth.setup("1.1.1.1", EMAIL, "corta", false).is_err());
     }
 
     #[test]
-    fn recuperar_con_correo_ajeno_no_da_enlace() {
+    fn recovering_with_someone_elses_email_gives_no_link() {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         assert!(
@@ -1461,7 +1461,7 @@ mod tests {
     }
 
     #[test]
-    fn el_enlace_cambia_la_contrasena_y_cierra_sesiones() {
+    fn the_link_changes_the_password_and_closes_sessions() {
         let (auth, _dir) = temp_auth();
         let (session, _) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         let token = auth
@@ -1483,7 +1483,7 @@ mod tests {
     }
 
     #[test]
-    fn el_enlace_caduca() {
+    fn the_link_expires() {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         let token = auth
@@ -1500,7 +1500,7 @@ mod tests {
     }
 
     #[test]
-    fn las_sesiones_caducan() {
+    fn sessions_expire() {
         let (auth, _dir) = temp_auth();
         let (session, _) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         {
@@ -1517,7 +1517,7 @@ mod tests {
     }
 
     #[test]
-    fn migra_el_auth_json_de_un_solo_usuario() {
+    fn migrates_the_single_user_auth_json() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
         let hash = hash_password(PASSWORD).unwrap();

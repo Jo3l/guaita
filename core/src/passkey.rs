@@ -119,7 +119,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn el_host_da_el_nombre_sin_puerto() {
+    fn the_host_gives_the_name_without_a_port() {
         assert_eq!(hostname("guaita.example.com"), Some("guaita.example.com"));
         assert_eq!(
             hostname("guaita.example.com:8443"),
@@ -129,7 +129,7 @@ mod tests {
     }
 
     #[test]
-    fn una_ip_no_es_relying_party() {
+    fn an_ip_is_not_a_relying_party() {
         assert_eq!(hostname("192.168.1.10"), None);
         assert_eq!(hostname("192.168.1.10:8090"), None);
         assert_eq!(hostname("[::1]:8090"), None);
@@ -137,7 +137,7 @@ mod tests {
     }
 
     #[test]
-    fn el_origen_sale_de_la_peticion() {
+    fn the_origin_comes_from_the_request() {
         let service = Service::new(None);
         let webauthn = service
             .for_request("guaita.example.com", Some("https"))
@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn public_url_fija_el_origen() {
+    fn public_url_fixes_the_origin() {
         let service = Service::new(Some("https://panel.example.com"));
         let webauthn = service
             .for_request("localhost:8090", Some("http"))
@@ -162,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn un_public_url_con_ip_se_ignora() {
+    fn a_public_url_with_an_ip_is_ignored() {
         let service = Service::new(Some("https://192.168.1.10:8443"));
         assert!(service.pinned.is_none());
         assert!(

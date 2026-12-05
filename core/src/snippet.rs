@@ -120,7 +120,7 @@ mod tests {
     use super::validate;
 
     #[test]
-    fn acepta_directivas_normales() {
+    fn accepts_normal_directives() {
         assert!(validate("client_max_body_size 10m;").is_ok());
         assert!(validate("location /api { proxy_pass http://127.0.0.1:3080; }").is_ok());
         assert!(validate("").is_ok());
@@ -129,19 +129,19 @@ mod tests {
     }
 
     #[test]
-    fn rechaza_llave_de_mas() {
+    fn rejects_an_extra_brace() {
         let err = validate("client_max_body_size 1m;\n}\nserver { }").unwrap_err();
         assert!(err.contains("line 2"), "{err}");
     }
 
     #[test]
-    fn rechaza_llave_sin_cerrar() {
+    fn rejects_an_unclosed_brace() {
         let err = validate("location /x {").unwrap_err();
         assert!(err.contains("missing 1"), "{err}");
     }
 
     #[test]
-    fn rechaza_contextos_de_nivel_superior() {
+    fn rejects_top_level_contexts() {
         for snippet in [
             "server { listen 80; }",
             "http { }",
@@ -156,7 +156,7 @@ mod tests {
     }
 
     #[test]
-    fn rechaza_include_relativo() {
+    fn rejects_a_relative_include() {
         let err = validate("include mime.types;").unwrap_err();
         assert!(err.contains("absolute path"), "{err}");
         assert!(validate("include /etc/nginx/mime.types;").is_ok());

@@ -220,7 +220,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn las_preferencias_que_faltan_se_activan() {
+    fn missing_preferences_default_to_on() {
         let prefs: LogPrefs = serde_json::from_str(r#"{"access": false}"#).expect("json");
         assert!(!prefs.access);
         assert!(prefs.traffic && prefs.stream && prefs.error);
@@ -228,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn el_umbral_se_acota_y_se_persiste() {
+    fn the_threshold_is_clamped_and_persisted() {
         let dir = tempfile::tempdir().expect("temp");
         let store = LogStore::load(&dir.path().join("logging.json"));
         let saved = store
@@ -245,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn cada_clave_apunta_a_su_log() {
+    fn each_key_points_to_its_log() {
         let prefs = LogPrefs {
             access: true,
             traffic: false,
@@ -260,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn informa_del_espacio_disponible() {
+    fn reports_the_available_space() {
         let dir = tempfile::tempdir().expect("temp");
         fs::write(dir.path().join("nginx-access.log"), b"12345").expect("log");
         let storage = disk_usage(dir.path(), &LogPrefs::default()).expect("storage");
@@ -277,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn el_nivel_depende_del_umbral() {
+    fn the_level_depends_on_the_threshold() {
         assert_eq!(Storage::level(10, 90), "ok");
         assert_eq!(Storage::level(90, 90), "warning");
         // The critical mark never falls below 95 %, even with a high threshold.

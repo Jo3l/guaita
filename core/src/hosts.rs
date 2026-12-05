@@ -139,6 +139,31 @@ pub struct Header {
     pub response: bool,
 }
 
+/// Where the `Host` and `Origin` headers sent to the app come from. Apps compare the two
+/// (code-server rejects the WebSocket handshake with 403 when they differ), so both travel
+/// together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginMode {
+    /// The app's own address: `Host` and `Origin` carry the upstream's scheme and authority.
+    #[default]
+    Internal,
+    /// The browser's: both arrive as sent, nothing is rewritten.
+    External,
+    /// A literal written by the operator (`https://app.example.com`).
+    Custom,
+}
+
+/// `Origin` presented to the app.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Origin {
+    #[serde(default)]
+    pub mode: OriginMode,
+    /// Literal used by `custom`. Empty removes the header.
+    #[serde(default)]
+    pub value: String,
+}
+
 /// Maximum locations per host.
 pub const MAX_LOCATIONS: usize = 20;
 
@@ -251,6 +276,9 @@ pub struct Host {
     /// Speaks gRPC (HTTP/2 prior knowledge) to the upstream.
     #[serde(default)]
     pub grpc: bool,
+    /// `Host` and `Origin` seen by the app (internal by default: its own address).
+    #[serde(default)]
+    pub origin: Origin,
     /// Also listens on HTTPS (`GUAITA_HTTPS_PORT`) with the certificate from the store.
     #[serde(default)]
     pub tls: bool,
@@ -325,6 +353,7 @@ impl Default for Host {
             html: String::new(),
             inspect: true,
             grpc: false,
+            origin: Origin::default(),
             tls: false,
             acme: false,
             force_https: false,
@@ -424,6 +453,8 @@ pub struct HostPatch {
     pub inspect: Option<bool>,
     #[serde(default)]
     pub grpc: Option<bool>,
+    #[serde(default)]
+    pub origin: Option<Origin>,
     #[serde(default)]
     pub tls: Option<bool>,
     #[serde(default)]
@@ -722,6 +753,10 @@ pub fn normalize_auth(host: &mut Host) {
     host.client_tls.ca_pem = host.client_tls.ca_pem.trim().to_string();
 }
 
+pub fn normalize_origin(host: &mut Host) {
+    host.origin.value = host.origin.value.trim().to_string();
+}
+
 pub fn normalize_locations(locations: &mut [Location]) {
     for location in locations.iter_mut() {
         location.path = location.path.trim().to_string();
@@ -763,6 +798,7 @@ pub fn validate(host: &Host) -> Result<(), String> {
     }
     validate_options(&host.upstream_options, "host")?;
     validate_headers(&host.headers)?;
+    validate_origin(&host.origin)?;
 
     if !host.id.is_empty()
         && (host.id.len() > 64
@@ -999,6 +1035,31 @@ fn validate_headers(headers: &[Header]) -> Result<(), String> {
     Ok(())
 }
 
+/// The custom `Origin` goes straight into nginx: same rules as a header value, plus the URL
+/// shape, so nothing can break out of the directive.
+fn validate_origin(origin: &Origin) -> Result<(), String> {
+    if origin.mode != OriginMode::Custom {
+        return Ok(());
+    }
+    let value = origin.value.trim();
+    if value.len() > 512 {
+        return Err("the origin cannot exceed 512 characters".into());
+    }
+    if value
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '"' | '\\' | ';' | '{' | '}'))
+    {
+        return Err(
+            "the origin cannot contain line breaks, quotes, backslashes, semicolons or braces"
+                .into(),
+        );
+    }
+    if !value.is_empty() && !(value.starts_with("http://") || value.starts_with("https://")) {
+        return Err("the origin must start with http:// or https://".into());
+    }
+    Ok(())
+}
+
 /// A single target: known scheme, reasonable weight and the https/gRPC rules.
 fn validate_target(host: &Host, target: &UpstreamTarget) -> Result<(), String> {
     let upstream = target.url.trim();
@@ -1063,14 +1124,14 @@ mod tests {
     }
 
     #[test]
-    fn https_vale_con_y_sin_inspeccion() {
+    fn https_works_with_and_without_inspection() {
         // The core has a TLS client with the system roots.
         assert!(validate(&host("https://app:8443", false, false)).is_ok());
         assert!(validate(&host("https://app:8443", true, false)).is_ok());
     }
 
     #[test]
-    fn grpc_no_admite_https() {
+    fn grpc_does_not_allow_an_https_upstream() {
         let err = validate(&host("https://app:8443", false, true)).unwrap_err();
         assert!(err.contains("gRPC"), "{err}");
         assert!(validate(&host("http://app:50051", true, true)).is_ok());
@@ -1078,7 +1139,7 @@ mod tests {
     }
 
     #[test]
-    fn los_modos_sin_proxy_no_exigen_upstream() {
+    fn non_proxy_modes_do_not_require_an_upstream() {
         let mut sin = host("", false, false);
         sin.response = ResponseMode::NotFound;
         assert!(validate(&sin).is_ok());
@@ -1106,7 +1167,7 @@ mod tests {
     }
 
     #[test]
-    fn proxy_sin_destino_es_invalido() {
+    fn a_proxy_without_a_target_is_invalid() {
         let mut vacio = host("", false, false);
         vacio.upstreams.clear();
         let err = validate(&vacio).unwrap_err();
@@ -1114,7 +1175,7 @@ mod tests {
     }
 
     #[test]
-    fn los_alias_se_validan_como_dominios() {
+    fn aliases_are_validated_as_domains() {
         // nginx writes aliases into `server_name`, so they cannot carry separators.
         let mut web = host("http://127.0.0.1:3000", true, false);
         web.aliases = vec!["www.a.local".into(), "*.a.local".into()];
@@ -1134,7 +1195,7 @@ mod tests {
     }
 
     #[test]
-    fn los_alias_se_normalizan() {
+    fn aliases_are_normalized() {
         let mut aliases = vec![
             " WWW.A.Local ".into(),
             "www.a.local".into(),
@@ -1149,7 +1210,7 @@ mod tests {
     }
 
     #[test]
-    fn el_host_default_siempre_existe_y_no_se_borra() {
+    fn the_default_host_always_exists_and_cannot_be_deleted() {
         let path = temp_path("default");
         let _ = std::fs::remove_file(&path);
         let store = HostStore::load(&path);
@@ -1173,7 +1234,7 @@ mod tests {
     }
 
     #[test]
-    fn el_default_no_se_puede_desactivar_ni_renombrar() {
+    fn the_default_host_cannot_be_disabled_or_renamed() {
         let path = temp_path("default-force");
         let _ = std::fs::remove_file(&path);
         let store = HostStore::load(&path);
@@ -1189,7 +1250,7 @@ mod tests {
     }
 
     #[test]
-    fn las_ubicaciones_mal_formadas_se_rechazan() {
+    fn malformed_locations_are_rejected() {
         let mut web = host("http://127.0.0.1:3000", true, false);
         web.locations = vec![Location {
             path: "api".into(),
@@ -1241,7 +1302,7 @@ mod tests {
     }
 
     #[test]
-    fn forzar_https_y_hsts_exigen_tls() {
+    fn force_https_and_hsts_require_tls() {
         let mut web = host("http://127.0.0.1:3000", true, false);
         web.force_https = true;
         assert!(
@@ -1259,7 +1320,7 @@ mod tests {
     }
 
     #[test]
-    fn los_limites_tienen_sentido_por_si_solos() {
+    fn limits_make_sense_on_their_own() {
         let mut web = host("http://127.0.0.1:3000", true, false);
         web.limits.burst = 20;
         assert!(validate(&web).is_err(), "a burst without a rate");
@@ -1273,7 +1334,7 @@ mod tests {
     }
 
     #[test]
-    fn forward_auth_valida_urls_y_timeout() {
+    fn forward_auth_validates_urls_and_timeout() {
         let mut web = host("http://127.0.0.1:3000", true, false);
         web.forward_auth.url = "auth.local/verify".into();
         assert!(validate(&web).is_err(), "no scheme");
@@ -1289,7 +1350,7 @@ mod tests {
     }
 
     #[test]
-    fn mtls_exige_tls_y_una_ca_en_pem() {
+    fn mtls_requires_tls_and_a_pem_ca() {
         let mut web = host("http://127.0.0.1:3000", true, false);
         web.client_tls.mode = ClientTlsMode::Required;
         assert!(validate(&web).is_err(), "no TLS yet");
@@ -1300,5 +1361,36 @@ mod tests {
         web.client_tls.ca_pem =
             "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----".into();
         assert!(validate(&web).is_ok());
+    }
+
+    #[test]
+    fn a_custom_origin_does_not_break_the_directive() {
+        let mut web = host("http://127.0.0.1:3000", true, false);
+        web.origin = Origin {
+            mode: OriginMode::Custom,
+            value: "https://app.example.com".into(),
+        };
+        assert!(validate(&web).is_ok());
+        // Config injection: no semicolon, braces or line breaks.
+        for bad in [
+            "https://a;return 200",
+            "https://a{ }",
+            "https://a\n. b",
+            "javascript:alert(1)",
+        ] {
+            web.origin.value = bad.into();
+            assert!(validate(&web).is_err(), "{bad} debía rechazarse");
+        }
+        // Empty is valid: it means the header is not sent.
+        web.origin.value = String::new();
+        assert!(validate(&web).is_ok());
+    }
+
+    #[test]
+    fn a_host_without_origin_is_internal() {
+        let json = r#"{"hostname":"a.local","upstream":"http://127.0.0.1:3000"}"#;
+        let host: Host = serde_json::from_str(json).expect("host");
+        assert_eq!(host.origin.mode, OriginMode::Internal);
+        assert_eq!(host.origin.value, "");
     }
 }

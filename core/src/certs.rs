@@ -218,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn genera_y_reutiliza_el_autofirmado() {
+    fn generates_and_reuses_the_self_signed_cert() {
         let dir = tempfile::tempdir().unwrap();
         let store = CertStore::new(dir.path().to_path_buf());
         let host = host("app", "app.ejemplo.com");
@@ -235,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn la_info_del_autofirmado_da_cn_san_y_caducidad() {
+    fn the_self_signed_info_gives_cn_san_and_expiry() {
         let dir = tempfile::tempdir().unwrap();
         let store = CertStore::new(dir.path().to_path_buf());
         store
@@ -252,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn acepta_un_par_pegado_y_rechaza_basura() {
+    fn accepts_a_glued_pair_and_rejects_junk() {
         let dir = tempfile::tempdir().unwrap();
         let store = CertStore::new(dir.path().to_path_buf());
         let host = host("app", "app.ejemplo.com");
@@ -269,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn borrar_el_host_borra_su_certificado() {
+    fn deleting_the_host_deletes_its_certificate() {
         let dir = tempfile::tempdir().unwrap();
         let store = CertStore::new(dir.path().to_path_buf());
         store
@@ -282,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn ids_peligrosos_no_escriben_fuera() {
+    fn dangerous_ids_do_not_write_outside() {
         let dir = tempfile::tempdir().unwrap();
         let store = CertStore::new(dir.path().to_path_buf());
         assert!(

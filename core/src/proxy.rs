@@ -105,6 +105,13 @@ fn boxed(body: Full<Bytes>) -> ProxyBody {
     BoxBody::new(body.map_err(|never| -> BoxError { match never {} }))
 }
 
+/// 502 for the client without telling it where the app lives: the address and the transport
+/// error go to the log and the flow store (and from there to the panel), not to the response.
+fn upstream_unavailable(uri: &str, err: &str) -> Response<ProxyBody> {
+    tracing::warn!(%uri, error = err, "upstream unavailable");
+    json_error(StatusCode::BAD_GATEWAY, "upstream unavailable")
+}
+
 pub fn json_error(status: StatusCode, message: &str) -> Response<ProxyBody> {
     let body = serde_json::to_vec(&json!({ "error": message })).unwrap_or_default();
     Response::builder()
@@ -139,6 +146,14 @@ fn host_header(upstream: &str) -> Option<HeaderValue> {
         .split('/')
         .next()?;
     HeaderValue::from_str(authority).ok()
+}
+
+/// Host sent upstream: the client's own, exactly like nginx's `proxy_set_header Host $host`
+/// on the non-inspected path. Apps derive absolute URLs, cookie domains and the `Origin`
+/// check that guards a WebSocket handshake from it, so the internal address must not leak.
+/// Only a request without Host (HTTP/1.0) falls back to the target's authority.
+fn forwarded_host(client: Option<&HeaderValue>, upstream: &str) -> Option<HeaderValue> {
+    client.cloned().or_else(|| host_header(upstream))
 }
 
 /// An upgrade needs `Connection` and `Upgrade` intact; gRPC needs `TE: trailers`, which in
@@ -344,9 +359,9 @@ pub async fn forward(
                 store.fail(id, err.to_string());
             }
             if !retryable {
-                return json_error(StatusCode::BAD_GATEWAY, &format!("upstream {uri}: {err}"));
+                return upstream_unavailable(&uri, &err.to_string());
             }
-            tracing::debug!(error = %err, destino = %uri, "retrying on another target");
+            tracing::debug!(error = %err, target = %uri, "retrying on another target");
         }
     }
 
@@ -389,7 +404,7 @@ pub async fn forward(
             if let Some(id) = flow_id {
                 store.fail(id, err.to_string());
             }
-            json_error(StatusCode::BAD_GATEWAY, &format!("upstream {uri}: {err}"))
+            upstream_unavailable(&uri, &err.to_string())
         }
     }
 }
@@ -411,12 +426,20 @@ fn outgoing(
     let uri = format!("{}{}", upstream_url.trim_end_matches('/'), path);
     let mut out = Request::builder().method(parts.method.clone()).uri(uri);
     for (name, value) in &parts.headers {
-        if name == HOST || !should_forward(name.as_str(), upgrade, vhost.grpc) {
+        // `x-forwarded-for` is rebuilt from the peer nginx appended: copying the client's
+        // chain would hand the app a prefix the client chose (spoofed IP for logs, allowlists
+        // or rate limits on the app side). `forwarded` (RFC 7239) is the same claim in another
+        // spelling, and Guaita does not generate it: it is dropped rather than passed on.
+        if name == HOST
+            || name.as_str().eq_ignore_ascii_case("x-forwarded-for")
+            || name.as_str().eq_ignore_ascii_case("forwarded")
+            || !should_forward(name.as_str(), upgrade, vhost.grpc)
+        {
             continue;
         }
         out = out.header(name, value);
     }
-    if let Some(host) = host_header(upstream_url) {
+    if let Some(host) = forwarded_host(parts.headers.get(HOST), upstream_url) {
         out = out.header(HOST, host);
     }
     if !client_ip.is_empty() {
@@ -642,7 +665,7 @@ async fn forward_upgrade(
             if let Some(id) = flow_id {
                 store.fail(id, err.clone());
             }
-            return json_error(StatusCode::BAD_GATEWAY, &err);
+            return json_error(StatusCode::BAD_GATEWAY, "upstream unavailable");
         }
     };
     let io = match connect(&target).await {
@@ -651,7 +674,7 @@ async fn forward_upgrade(
             if let Some(id) = flow_id {
                 store.fail(id, err.clone());
             }
-            return json_error(StatusCode::BAD_GATEWAY, &err);
+            return json_error(StatusCode::BAD_GATEWAY, "upstream unavailable");
         }
     };
 
@@ -661,7 +684,7 @@ async fn forward_upgrade(
             if let Some(id) = flow_id {
                 store.fail(id, err.to_string());
             }
-            return json_error(StatusCode::BAD_GATEWAY, &err.to_string());
+            return json_error(StatusCode::BAD_GATEWAY, "upstream unavailable");
         }
     };
     tokio::spawn(async move {
@@ -700,7 +723,7 @@ async fn forward_upgrade(
             if let Some(id) = flow_id {
                 store.fail(id, err.to_string());
             }
-            return json_error(StatusCode::BAD_GATEWAY, &format!("upstream {uri}: {err}"));
+            return upstream_unavailable(uri, &err.to_string());
         }
     };
 
@@ -741,7 +764,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn el_upgrade_conserva_connection_y_upgrade() {
+    fn upgrade_keeps_connection_and_upgrade() {
         assert!(should_forward("connection", true, false));
         assert!(should_forward("upgrade", true, false));
         assert!(!should_forward("connection", false, false));
@@ -750,14 +773,14 @@ mod tests {
     }
 
     #[test]
-    fn grpc_conserva_te_pero_no_connection() {
+    fn grpc_keeps_te_but_not_connection() {
         assert!(should_forward("te", false, true));
         assert!(!should_forward("te", false, false));
         assert!(!should_forward("connection", false, true));
     }
 
     #[test]
-    fn los_destinos_se_parsean() {
+    fn targets_are_parsed() {
         match parse_target("http://127.0.0.1:8092").unwrap() {
             Target::Tcp(host, port) => {
                 assert_eq!(host, "127.0.0.1");
@@ -779,7 +802,54 @@ mod tests {
     }
 
     #[test]
-    fn https_no_se_puede_tunelizar() {
+    fn https_cannot_be_tunnelled() {
         assert!(parse_target("https://app:8443").is_err());
+    }
+
+    #[test]
+    fn the_client_ip_does_not_carry_what_the_client_sends() {
+        // Attacker's chain on the left, the peer nginx saw on the right: the app must get
+        // exactly one value, the real one, and never the spoofable prefix.
+        let req = Request::builder()
+            .uri("/x")
+            .header("x-forwarded-for", "1.2.3.4, 9.9.9.9")
+            .body(())
+            .unwrap();
+        let (parts, _) = req.into_parts();
+        let body: RequestBody = Empty::<Bytes>::new()
+            .map_err(|never| -> BoxError { match never {} })
+            .boxed();
+        let out = outgoing(
+            &crate::hosts::Host::default(),
+            "http://127.0.0.1:3000",
+            &parts,
+            "9.9.9.9",
+            false,
+            body,
+        )
+        .expect("outgoing");
+        let values: Vec<&str> = out
+            .headers()
+            .get_all("x-forwarded-for")
+            .iter()
+            .map(|value| value.to_str().expect("ascii"))
+            .collect();
+        assert_eq!(values, vec!["9.9.9.9"], "{values:?}");
+    }
+
+    #[test]
+    fn the_clients_host_reaches_the_upstream() {
+        // code-server (and any app that validates the WebSocket Origin) compares Host with
+        // Origin: given the upstream's internal address, the handshake is rejected with 403.
+        let client = HeaderValue::from_static("vs.jo3l.com");
+        assert_eq!(
+            forwarded_host(Some(&client), "http://192.168.31.108:8080").unwrap(),
+            "vs.jo3l.com"
+        );
+        // Without Host (HTTP/1.0) the target's authority is used, so the request stays valid.
+        assert_eq!(
+            forwarded_host(None, "http://192.168.31.108:8080").unwrap(),
+            "192.168.31.108:8080"
+        );
     }
 }

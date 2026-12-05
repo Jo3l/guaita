@@ -279,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn los_nombres_incluyen_alias_sin_repetir_ni_mayusculas() {
+    fn names_include_aliases_without_repeats_or_case() {
         let names = host_names(&host(
             "Web.Ejemplo.com",
             &["www.ejemplo.com", "web.ejemplo.com"],
@@ -288,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn el_directorio_de_retos_cuelga_del_dato() {
+    fn the_challenge_directory_hangs_from_the_data_dir() {
         let certs = Arc::new(CertStore::new(PathBuf::from("/tmp/certs")));
         let acme = Acme::new(
             std::path::Path::new("/data/acme"),

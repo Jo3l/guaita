@@ -1840,7 +1840,7 @@ mod tests {
     }
 
     #[test]
-    fn siembra_las_reglas_de_serie() {
+    fn seeds_the_builtin_rules() {
         let (store, _dir) = temp_store();
         let rules = store.list();
         let ids: Vec<&str> = rules.iter().map(|rule| rule.id.as_str()).collect();
@@ -1850,7 +1850,7 @@ mod tests {
     }
 
     #[test]
-    fn bloquea_git_y_env_sin_tocar_el_upstream() {
+    fn blocks_git_and_env_without_touching_upstream() {
         let (store, _dir) = temp_store();
         let decision = store.check_request(&info("/.git/config", "", "203.0.113.7"));
         assert_eq!(decision.status(), Some(404));
@@ -1861,7 +1861,7 @@ mod tests {
     }
 
     #[test]
-    fn bloquea_inyeccion_sql_en_la_query() {
+    fn blocks_sql_injection_in_query() {
         let (store, _dir) = temp_store();
         let decision = store.check_request(&info(
             "/productos",
@@ -1872,7 +1872,7 @@ mod tests {
     }
 
     #[test]
-    fn tres_fallos_de_login_en_media_hora_producen_ban() {
+    fn three_login_failures_in_half_an_hour_ban() {
         let (store, _dir) = temp_store();
         let req = RequestInfo {
             host_id: "web",
@@ -1895,7 +1895,7 @@ mod tests {
     }
 
     #[test]
-    fn el_ban_escala_con_la_reincidencia() {
+    fn the_ban_escalates_with_recurrence() {
         let (store, _dir) = temp_store();
         let req = RequestInfo {
             host_id: "web",
@@ -1918,7 +1918,7 @@ mod tests {
     }
 
     #[test]
-    fn allowlist_privada_nunca_se_banea() {
+    fn private_allowlist_is_never_banned() {
         let (store, _dir) = temp_store();
         for _ in 0..10 {
             assert!(
@@ -1935,7 +1935,7 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_registra_sin_bloquear() {
+    fn dry_run_records_without_blocking() {
         let (store, _dir) = temp_store();
         // The scanner ships in simulation.
         let scanner = RequestInfo {
@@ -1958,7 +1958,7 @@ mod tests {
     }
 
     #[test]
-    fn reglas_de_serie_no_se_borran() {
+    fn builtin_rules_cannot_be_deleted() {
         let (store, _dir) = temp_store();
         let err = store
             .delete("login-bruteforce")
@@ -1967,7 +1967,7 @@ mod tests {
     }
 
     #[test]
-    fn valida_regex_y_status() {
+    fn validates_regex_and_status() {
         let mut rule = builtin_rules().remove(0);
         rule.id.clear();
         rule.when.path = "(".to_string();
@@ -1980,7 +1980,7 @@ mod tests {
     }
 
     #[test]
-    fn simulacion_cuenta_por_ip() {
+    fn simulation_counts_per_ip() {
         let (store, _dir) = temp_store();
         let flows: Vec<FlowSummary> = [
             "203.0.113.20",
@@ -2018,7 +2018,7 @@ mod tests {
     }
 
     #[test]
-    fn el_tope_diario_frena_la_escalada() {
+    fn the_daily_cap_stops_the_escalation() {
         let (store, _dir) = temp_store();
         let req = RequestInfo {
             host_id: "web",
@@ -2043,7 +2043,7 @@ mod tests {
     }
 
     #[test]
-    fn la_biblioteca_no_actua_sin_vinculo() {
+    fn the_library_does_nothing_without_a_binding() {
         let (store, _dir) = temp_store();
         let otro = RequestInfo {
             host_id: "otro",
@@ -2063,7 +2063,7 @@ mod tests {
     }
 
     #[test]
-    fn el_host_puede_sobrescribir_los_parametros() {
+    fn the_host_can_override_the_parameters() {
         let (store, _dir) = temp_store();
         let rule = store.get("exploits-paths").expect("rule");
         let mut action = rule.action.clone();
@@ -2095,7 +2095,7 @@ mod tests {
     }
 
     #[test]
-    fn la_regla_dom_reescribe_solo_su_host() {
+    fn a_dom_rule_rewrites_only_its_host() {
         let (store, _dir) = temp_store();
         let rule = store
             .create(Rule {
@@ -2149,7 +2149,7 @@ mod tests {
     }
 
     #[test]
-    fn una_regla_dom_necesita_condicion_y_regex() {
+    fn a_dom_rule_needs_a_condition_and_a_regex() {
         let mut rule = builtin_rules().remove(0);
         rule.id.clear();
         rule.action.kind = ActionKind::Dom;

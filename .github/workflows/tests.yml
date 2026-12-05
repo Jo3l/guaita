@@ -18,15 +18,16 @@ jobs:
         run: ./scripts/release.sh check
 
       # The tests apply the render with a real `nginx -t` and use `http2 on;` (>= 1.25.1),
-      # so Ubuntu's nginx will not do: the one from the official repo is installed.
-      - name: nginx 1.29
+      # so Ubuntu's nginx will not do: the one from the official repo is installed. Stable
+      # (1.30.x), because that is the branch the image builds from source.
+      - name: nginx (stable)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends curl gnupg ca-certificates
           curl -fsSL https://nginx.org/keys/nginx_signing.key \
             | sudo gpg --dearmor -o /usr/share/keyrings/nginx-archive-keyring.gpg
           . /etc/os-release
-          echo "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] http://nginx.org/packages/mainline/ubuntu ${VERSION_CODENAME} nginx" \
+          echo "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] http://nginx.org/packages/ubuntu ${VERSION_CODENAME} nginx" \
             | sudo tee /etc/apt/sources.list.d/nginx.list
           sudo apt-get update
           sudo apt-get install -y nginx

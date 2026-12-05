@@ -508,18 +508,24 @@ fn cookie_value<'a>(headers: &'a hyper::HeaderMap, name: &str) -> Option<&'a str
         .map(|(_, value)| value)
 }
 
-fn session_cookie(token: &str) -> String {
+fn session_cookie(token: &str, secure: bool) -> String {
+    // `Secure` only when the request came over TLS: the admin port is plain HTTP on purpose
+    // and a Secure cookie would never come back there, so the login would look broken.
     format!(
-        "{}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
+        "{}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
         auth::SESSION_COOKIE,
-        auth::SESSION_TTL_SECS
+        auth::SESSION_TTL_SECS,
+        if secure { "; Secure" } else { "" }
     )
 }
 
-fn clear_cookie() -> String {
+fn clear_cookie(secure: bool) -> String {
+    // Same attributes as the cookie it deletes: a `Secure` cookie can only be removed over
+    // TLS, so the delete must carry the flag too.
     format!(
-        "{}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
-        auth::SESSION_COOKIE
+        "{}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{}",
+        auth::SESSION_COOKIE,
+        if secure { "; Secure" } else { "" }
     )
 }
 
@@ -645,6 +651,12 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
         .or_else(|| session_token.and_then(|token| app.auth.session_email(token)));
     // nginx appends the real peer to X-Forwarded-For; also used by the audit trail.
     let client_ip = client_ip_from(req.headers());
+    // The session cookie gets `Secure` only when the panel was reached over TLS.
+    let secure_cookie = req
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("https"));
 
     if path.starts_with("/api/")
         && !is_public(&path)
@@ -728,7 +740,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                             }
                             with_cookie(
                                 json_response(StatusCode::OK, payload),
-                                session_cookie(&session),
+                                session_cookie(&session, secure_cookie),
                             )
                         }
                         Err(err) => auth_error(err),
@@ -750,7 +762,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                                 .record(Some(email), "login", email, "signed in", &ip);
                             with_cookie(
                                 json_response(StatusCode::OK, json!({ "ok": true })),
-                                session_cookie(&session),
+                                session_cookie(&session, secure_cookie),
                             )
                         }
                         Err(err) => {
@@ -1006,7 +1018,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                             );
                             with_cookie(
                                 json_response(StatusCode::OK, json!({ "ok": true })),
-                                session_cookie(&session),
+                                session_cookie(&session, secure_cookie),
                             )
                         }
                         Err(err) => {
@@ -1037,7 +1049,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             );
             with_cookie(
                 json_response(StatusCode::OK, json!({ "ok": true })),
-                clear_cookie(),
+                clear_cookie(secure_cookie),
             )
         }
         (&Method::POST, "/api/auth/recover") => {
@@ -2046,6 +2058,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     crate::hosts::normalize_headers(&mut host.headers);
                     crate::hosts::normalize_options(&mut host.upstream_options);
                     crate::hosts::normalize_auth(&mut host);
+                    crate::hosts::normalize_origin(&mut host);
                     crate::hosts::normalize_locations(&mut host.locations);
                     // The self-signed certificate writes /certs/<host_id>, so the id must exist
                     // before ensure_certificate (upsert would assign it too late).
@@ -2150,6 +2163,9 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     if let Some(grpc) = patch.grpc {
                         host.grpc = grpc;
                     }
+                    if let Some(origin) = patch.origin {
+                        host.origin = origin;
+                    }
                     if let Some(tls) = patch.tls {
                         host.tls = tls;
                     }
@@ -2216,6 +2232,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                         host.snippet = snippet;
                     }
                     crate::hosts::normalize_auth(&mut host);
+                    crate::hosts::normalize_origin(&mut host);
                     if let Err(err) = crate::snippet::validate(&host.snippet) {
                         return Ok(json_response(
                             StatusCode::BAD_REQUEST,
@@ -2752,8 +2769,8 @@ async fn data_plane(
     {
         warn!(
             ip = %ban.ip,
-            regla = %ban.rule_name,
-            hasta_ms = ban.until_ms,
+            rule = %ban.rule_name,
+            until_ms = ban.until_ms,
             "IP banned by the rules"
         );
     }
@@ -2952,26 +2969,26 @@ mod tests {
     }
 
     #[test]
-    fn toma_la_ultima_entrada_de_xff() {
+    fn takes_the_last_xff_entry() {
         // A client can send whatever it likes up front: nginx appends the real IP at the end.
         let map = headers(&[("x-forwarded-for", "9.9.9.9, 8.8.8.8, 10.0.0.5")]);
         assert_eq!(client_ip_from(&map), "10.0.0.5");
     }
 
     #[test]
-    fn ignora_entradas_vacias_de_xff() {
+    fn ignores_empty_xff_entries() {
         let map = headers(&[("x-forwarded-for", " , 192.0.2.7 , ")]);
         assert_eq!(client_ip_from(&map), "192.0.2.7");
     }
 
     #[test]
-    fn usa_x_real_ip_si_no_hay_xff() {
+    fn uses_x_real_ip_when_there_is_no_xff() {
         let map = headers(&[("x-real-ip", "192.0.2.9")]);
         assert_eq!(client_ip_from(&map), "192.0.2.9");
     }
 
     #[test]
-    fn sin_cabeceras_devuelve_vacio() {
+    fn without_headers_it_returns_empty() {
         assert_eq!(client_ip_from(&hyper::HeaderMap::new()), "");
         assert_eq!(client_ip_from(&headers(&[("x-forwarded-for", "")])), "");
     }
@@ -3082,24 +3099,24 @@ mod acme_renew_tests {
     use super::{RENEW_BEFORE, needs_renewal, should_renew};
 
     #[test]
-    fn sin_certificado_toca_renovar() {
+    fn without_a_certificate_it_renews() {
         assert!(needs_renewal(None, 1_000));
     }
 
     #[test]
-    fn caduca_pronto_toca_renovar() {
+    fn expiring_soon_needs_renewal() {
         let ahora = 1_000_000;
         assert!(needs_renewal(Some(ahora + RENEW_BEFORE - 60), ahora));
     }
 
     #[test]
-    fn lejos_de_la_caducidad_no_toca() {
+    fn far_from_expiry_it_does_nothing() {
         let ahora = 1_000_000;
         assert!(!needs_renewal(Some(ahora + RENEW_BEFORE + 86_400), ahora));
     }
 
     #[test]
-    fn ya_caducado_toca_renovar() {
+    fn already_expired_needs_renewal() {
         assert!(needs_renewal(Some(500), 1_000_000));
     }
 
@@ -3127,19 +3144,19 @@ mod acme_renew_tests {
     }
 
     #[test]
-    fn el_host_desactivado_no_pide_acme() {
+    fn a_disabled_host_does_not_request_acme() {
         // Without a vhost there is no challenge `location`: validation would fail on every pass.
         assert!(!should_renew(&host(true, false), None, 1_000_000));
         assert!(should_renew(&host(true, true), None, 1_000_000));
     }
 
     #[test]
-    fn sin_acme_no_se_pide_nada() {
+    fn without_acme_nothing_is_requested() {
         assert!(!should_renew(&host(false, true), None, 1_000_000));
     }
 
     #[test]
-    fn el_certificado_vigente_no_se_renueva() {
+    fn a_valid_certificate_is_not_renewed() {
         let ahora = 1_000_000;
         assert!(!should_renew(
             &host(true, true),

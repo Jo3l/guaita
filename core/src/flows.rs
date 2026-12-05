@@ -426,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn el_detalle_decodifica_el_cuerpo() {
+    fn the_detail_decodes_the_body() {
         let store = store(4096);
         let id = store.begin("a", "GET", "/", "http://127.0.0.1:9", vec![]);
         let body = gzip(b"respuesta comprimida");
@@ -444,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn el_cuerpo_de_peticion_se_captura_y_se_corta() {
+    fn the_request_body_is_captured_and_truncated() {
         let store = store(8);
         let id = store.begin("a", "POST", "/", "http://127.0.0.1:9", vec![]);
         store.append_request(id, b"0123456789abcdef");
@@ -457,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn el_cuerpo_de_peticion_comprimido_se_decodifica() {
+    fn a_compressed_request_body_is_decoded() {
         let store = store(4096);
         let id = store.begin(
             "a",
@@ -473,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn la_captura_se_corta_pero_el_flujo_sigue_siendo_legible() {
+    fn the_capture_is_truncated_but_the_flow_stays_readable() {
         let store = store(8);
         let id = store.begin("a", "GET", "/", "http://127.0.0.1:9", vec![]);
         store.append_body(id, b"0123456789abcdef");
@@ -484,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn el_listado_no_lleva_cabeceras_ni_cuerpo() {
+    fn the_listing_carries_no_headers_or_body() {
         let store = store(4096);
         let id = store.begin("a", "GET", "/x", "http://127.0.0.1:9", vec![]);
         store.append_body(id, b"cuerpo");
@@ -497,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn after_pagina_hacia_atras() {
+    fn after_cursor_pages_backwards() {
         let store = store(4096);
         for _ in 0..5 {
             let id = store.begin("a", "GET", "/", "http://127.0.0.1:9", vec![]);
@@ -515,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn expulsar_por_numero_libera_los_bytes_capturados() {
+    fn evicting_by_count_frees_the_captured_bytes() {
         let store = FlowStore::new(2, 1024 * 1024, 4096, 64 * 1024);
         for _ in 0..3 {
             let id = store.begin("a", "GET", "/", "http://127.0.0.1:9", vec![]);

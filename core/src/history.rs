@@ -187,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn guarda_versiones_correlativas() {
+    fn stores_correlative_versions() {
         let dir = tempfile::tempdir().unwrap();
         let history = History::new(dir.path().to_path_buf());
         assert_eq!(
@@ -216,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn cada_host_tiene_su_historial() {
+    fn each_host_has_its_history() {
         let dir = tempfile::tempdir().unwrap();
         let history = History::new(dir.path().to_path_buf());
         history.record(&host("a", ""), None, "create");
@@ -227,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn borrar_el_host_borra_su_historial() {
+    fn deleting_the_host_deletes_its_history() {
         let dir = tempfile::tempdir().unwrap();
         let history = History::new(dir.path().to_path_buf());
         history.record(&host("a", ""), None, "create");
@@ -242,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn rechaza_ids_peligrosos() {
+    fn rejects_dangerous_ids() {
         let dir = tempfile::tempdir().unwrap();
         let history = History::new(dir.path().to_path_buf());
         assert!(
@@ -254,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn conserva_solo_las_ultimas() {
+    fn keeps_only_the_latest() {
         let dir = tempfile::tempdir().unwrap();
         let history = History::new(dir.path().to_path_buf());
         for i in 0..(KEEP + 5) {

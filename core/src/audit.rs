@@ -114,7 +114,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn guarda_y_devuelve_las_ultimas_entradas() {
+    fn stores_and_returns_the_latest_entries() {
         let path = std::env::temp_dir().join(format!("guaita-audit-{}.jsonl", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let log = AuditLog::load(&path);

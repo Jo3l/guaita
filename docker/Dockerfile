@@ -7,6 +7,10 @@
 ARG RUST_IMAGE=rust:1.100-slim-bookworm
 ARG NODE_IMAGE=node:24-slim
 ARG NGINX_IMAGE=nginx:1.29-bookworm
+# nginx is compiled here, not taken from the Docker Hub tag: the library image lags behind and
+# the 1.29 branch carries open advisories (HTTP/2 memory corruption, alias+try_files overflow,
+# TLS 1.3 body loop). 1.30.8 is the patched stable release (>= 1.30.7).
+ARG NGINX_VERSION=1.30.8
 # Outbound tunnel for installations behind CGNAT. Apache-2.0, official builds.
 ARG CLOUDFLARED_VERSION=2026.11.2
 
@@ -38,10 +42,63 @@ RUN find src -name '*.rs' -exec touch {} + \
     && strip target/release/guaita \
     && test "$(stat -c%s target/release/guaita)" -gt 2000000
 
+# ── nginx: compiled from source, pinned to a patched release ──────────────────────────────
+# The module set is the one the render uses (ssl, http/2, realip, auth_request, stub_status,
+# stream, gzip) plus --with-compat so the base image's dynamic modules stay ABI-loadable. mp4,
+# dav and flv are left out on purpose: nothing renders them and they have a history of CVEs.
+# HTTP/3 is left out because Debian's OpenSSL 3.0 cannot compile it and Guaita does not listen
+# on QUIC. Built for the target platform, so arm/v7 keeps working.
+FROM ${NGINX_IMAGE} AS nginx-build
+ARG NGINX_VERSION
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl libpcre2-dev zlib1g-dev libssl-dev; \
+    curl -fsSL -o /tmp/nginx.tar.gz "https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz"; \
+    tar -xzf /tmp/nginx.tar.gz -C /tmp; \
+    cd "/tmp/nginx-${NGINX_VERSION}"; \
+    ./configure \
+        --prefix=/etc/nginx \
+        --sbin-path=/usr/sbin/nginx \
+        --modules-path=/usr/lib/nginx/modules \
+        --conf-path=/etc/nginx/nginx.conf \
+        --error-log-path=/var/log/nginx/error.log \
+        --http-log-path=/var/log/nginx/access.log \
+        --pid-path=/run/nginx.pid \
+        --lock-path=/run/nginx.lock \
+        --http-client-body-temp-path=/var/cache/nginx/client_temp \
+        --http-proxy-temp-path=/var/cache/nginx/proxy_temp \
+        --user=nginx \
+        --group=nginx \
+        --with-compat \
+        --with-file-aio \
+        --with-threads \
+        --with-http_addition_module \
+        --with-http_auth_request_module \
+        --with-http_gunzip_module \
+        --with-http_gzip_static_module \
+        --with-http_realip_module \
+        --with-http_ssl_module \
+        --with-http_stub_status_module \
+        --with-http_sub_module \
+        --with-http_v2_module \
+        --with-stream \
+        --with-stream_realip_module \
+        --with-stream_ssl_module \
+        --with-stream_ssl_preread_module \
+        --with-cc-opt='-O2 -g -fstack-protector-strong -Wformat -Werror=format-security -Wp,-D_FORTIFY_SOURCE=2 -fPIC' \
+        --with-ld-opt='-Wl,-z,relro -Wl,-z,now -Wl,--as-needed -pie'; \
+    make -j"$(nproc)"; \
+    test "$(objs/nginx -v 2>&1)" = "nginx version: nginx/${NGINX_VERSION}"; \
+    mkdir -p /out; \
+    cp objs/nginx /out/nginx; \
+    rm -rf /tmp/nginx.tar.gz "/tmp/nginx-${NGINX_VERSION}" /var/lib/apt/lists/*
+
 # ── runtime: nginx from the official repository (1.29 ships `http2 on;`, stream and auth_basic) ──────
 FROM ${NGINX_IMAGE} AS runtime
 ARG TARGETARCH
 ARG CLOUDFLARED_VERSION
+ARG NGINX_VERSION
 
 # cloudflared is the only third-party binary besides nginx (AGENTS.md): the core supervises it
 # only when the user saves a tunnel token. It is downloaded for the target architecture so the
@@ -73,11 +130,13 @@ ENV GUAITA_DATA_DIR=/data \
     RUST_LOG=guaita=info,info
 
 COPY --from=core /src/target/release/guaita /usr/local/bin/guaita
+COPY --from=nginx-build /out/nginx /usr/sbin/nginx
 COPY --from=panel /panel/.output/public/ /usr/share/guaita/panel/
 COPY docker/entrypoint.sh /usr/local/bin/guaita-entrypoint
 COPY docker/nginx.emergency.conf /etc/nginx/guaita-emergency.conf
 RUN chmod 0755 /usr/local/bin/guaita-entrypoint \
-    && mkdir -p /data/nginx/tmp/client_body /data/logs
+    && mkdir -p /data/nginx/tmp/client_body /data/logs \
+    && nginx -v 2>&1 | grep -qx "nginx version: nginx/${NGINX_VERSION}"
 
 VOLUME ["/data"]
 EXPOSE 80 443 8090

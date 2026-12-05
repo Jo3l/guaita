@@ -674,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn apr1_coincide_con_openssl() {
+    fn apr1_matches_openssl() {
         // Vectors taken from `openssl passwd -apr1 -salt <salt> <password>`.
         assert_eq!(
             apr1("password", "salttest"),
@@ -686,7 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn el_hash_se_verifica_y_rechaza_otra_clave() {
+    fn the_hash_verifies_and_rejects_another_key() {
         let hash = hash_password("contraseña-larga").expect("hash");
         assert!(hash.starts_with("$apr1$"));
         assert!(verify_password("contraseña-larga", &hash));
@@ -695,13 +695,13 @@ mod tests {
     }
 
     #[test]
-    fn la_clave_corta_se_rechaza() {
+    fn a_short_key_is_rejected() {
         assert!(hash_password("abc").is_err());
         assert!(hash_password("").is_err());
     }
 
     #[test]
-    fn usuarios_y_listas_se_guardan_con_ids_estables() {
+    fn users_and_lists_are_stored_with_stable_ids() {
         let dir = tempfile::tempdir().unwrap();
         let store = AccessStore::load(&dir.path().join("access.json"));
         let user = store
@@ -746,7 +746,7 @@ mod tests {
     }
 
     #[test]
-    fn las_redes_mal_escritas_se_rechazan() {
+    fn malformed_networks_are_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let store = AccessStore::load(&dir.path().join("access.json"));
         let bad = store.upsert_list(AccessList {
@@ -764,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn el_host_hereda_listas_y_usuarios_sueltos() {
+    fn the_host_inherits_lists_and_standalone_users() {
         let dir = tempfile::tempdir().unwrap();
         let store = AccessStore::load(&dir.path().join("access.json"));
         let ana = store
@@ -811,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn el_htpasswd_se_escribe_y_se_limpia() {
+    fn the_htpasswd_is_written_and_cleaned() {
         let dir = tempfile::tempdir().unwrap();
         let store = AccessStore::load(&dir.path().join("access.json"));
         let ana = store
@@ -839,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    fn un_id_peligroso_no_escribe_fuera() {
+    fn a_dangerous_id_does_not_write_outside() {
         let dir = tempfile::tempdir().unwrap();
         let store = AccessStore::load(&dir.path().join("access.json"));
         let mut bad = host("../x");

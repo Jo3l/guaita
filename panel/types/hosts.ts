@@ -46,6 +46,12 @@ export type ClientTls = {
 /** Header added to the request sent to the app or to the response given to the visitor. */
 export type HostHeader = { name: string; value: string; response: boolean };
 
+/** Where the `Host` and `Origin` the app sees come from. */
+export type OriginMode = "internal" | "external" | "custom";
+
+/** `Host` and `Origin` presented to the app; `value` is only used by `custom`. */
+export type HostOrigin = { mode: OriginMode; value: string };
+
 /** Path with its own destination, served before `location /` (NPM style). */
 export type HostLocation = {
   path: string;
@@ -69,6 +75,8 @@ export type HostConfig = {
   html: string;
   inspect: boolean;
   grpc: boolean;
+  /** `Host` and `Origin` the app sees. */
+  origin: HostOrigin;
   tls: boolean;
   acme: boolean;
   /** HTTPS only: the hosts port answers 301 to the HTTPS one. */
