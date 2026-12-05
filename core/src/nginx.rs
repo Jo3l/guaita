@@ -429,8 +429,16 @@ impl NginxConfig {
         line!("        default $http_x_forwarded_proto;");
         line!("        \"\"      $scheme;");
         line!("    }}");
-        line!("    map $http_host $guaita_host {{");
-        line!("        default $http_host;");
+        // The panel may be reached through a host that proxies to this admin port. That host
+        // rewrites `Host` according to its `origin` setting (`internal` sends the app's own
+        // address), so the name the browser used travels in `X-Forwarded-Host`. Reading it here
+        // keeps the redirect and the passkey origin on the public name, not on the upstream's.
+        line!("    map $http_x_forwarded_host $guaita_public_host {{");
+        line!("        default $http_x_forwarded_host;");
+        line!("        \"\"      $http_host;");
+        line!("    }}");
+        line!("    map $guaita_public_host $guaita_host {{");
+        line!("        default $guaita_public_host;");
         line!("        \"\"      $host:$server_port;");
         line!("    }}");
         if tunnel.active() {
@@ -570,7 +578,7 @@ impl NginxConfig {
             self.api_port
         );
         line!("            proxy_http_version 1.1;");
-        line!("            proxy_set_header Host              $host;");
+        line!("            proxy_set_header Host              $guaita_host;");
         line!("            proxy_set_header X-Real-IP         $remote_addr;");
         line!("            proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;");
         // The outer host's value survives the hop: the core sets `Secure` on the session cookie
@@ -1063,6 +1071,8 @@ impl NginxConfig {
                         line!(
                             "            proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;"
                         );
+                        // The name the browser used, whatever `origin` puts in Host.
+                        line!("            proxy_set_header X-Forwarded-Host  $http_host;");
                         line!("            proxy_set_header X-Forwarded-Proto $scheme;");
                         line!("            proxy_set_header Upgrade           $http_upgrade;");
                         line!(
@@ -1099,6 +1109,8 @@ impl NginxConfig {
                         line!(
                             "            proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;"
                         );
+                        // The name the browser used, whatever `origin` puts in Host.
+                        line!("            proxy_set_header X-Forwarded-Host  $http_host;");
                         line!("            proxy_set_header X-Forwarded-Proto $scheme;");
                         line!("            proxy_set_header Upgrade           $http_upgrade;");
                         line!(
@@ -2150,6 +2162,34 @@ mod tests {
         );
         assert!(
             text.contains("location = /admin { return 301 $guaita_proto://$guaita_host/admin/; }"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_admin_reads_the_public_name_from_the_fronting_host() {
+        // A host that fronts the panel rewrites `Host` according to its `origin` setting
+        // (`internal` sends the app's own address), so the name the browser used has to travel
+        // in `X-Forwarded-Host`; the admin block builds the redirect and hands it to the core.
+        let text = config().render_config(&[host("web", "web.local", "")]);
+        assert!(
+            text.contains("map $http_x_forwarded_host $guaita_public_host {"),
+            "{text}"
+        );
+        assert!(
+            text.contains("proxy_set_header X-Forwarded-Host  $http_host;"),
+            "{text}"
+        );
+        assert!(
+            text.contains("proxy_set_header Host              $guaita_host;"),
+            "{text}"
+        );
+
+        let mut plain = host("plain", "plain.local", "");
+        plain.inspect = false;
+        let text = config().render_config(&[plain]);
+        assert!(
+            text.contains("proxy_set_header X-Forwarded-Host  $http_host;"),
             "{text}"
         );
     }
