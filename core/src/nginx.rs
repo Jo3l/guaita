@@ -1358,7 +1358,18 @@ impl NginxConfig {
 
     fn reload_running(&self) -> Result<(), String> {
         let pid = std::fs::read_to_string(self.pid_path()).unwrap_or_default();
-        if pid.trim().is_empty() {
+        let pid = pid.trim().to_string();
+        if pid.is_empty() {
+            return Ok(());
+        }
+        // A hard kill (SIGKILL from a container manager) leaves the pid file behind, and inside a
+        // fresh container that number already belongs to somebody else: the entrypoint is PID 1
+        // and the core is right behind it. `nginx -s reload` would HUP that process, which is how
+        // restarting the container ended up killing the core itself. Signal nothing we cannot
+        // identify as nginx.
+        if !is_nginx(&pid) {
+            tracing::warn!(pid = %pid, "stale nginx pid file, nothing to reload");
+            let _ = std::fs::remove_file(self.pid_path());
             return Ok(());
         }
         run_nginx(&["-s", "reload", "-c"], &self.conf_path)
@@ -1371,6 +1382,16 @@ impl NginxConfig {
             state.host_errors.insert(id, detail.trim().to_string());
         }
     }
+}
+
+/// True only when `pid` is a live nginx: the name is read from the kernel, not from the file.
+fn is_nginx(pid: &str) -> bool {
+    if pid.is_empty() || !pid.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .map(|comm| comm.trim() == "nginx")
+        .unwrap_or(false)
 }
 
 /// Safe literal inside a single-quoted nginx string. nginx does not allow
@@ -2130,6 +2151,15 @@ mod tests {
         assert!(!text.contains("no-es-una-ip"), "{text}");
         // An entry with nginx syntax cannot slip into the map.
         assert!(!text.contains("return 200"), "{text}");
+    }
+
+    #[test]
+    fn a_stale_pid_file_is_never_signalled() {
+        assert!(!is_nginx(""));
+        assert!(!is_nginx("abc"));
+        assert!(!is_nginx("999999999"));
+        // Alive but not nginx: the pid file left by a killed container would point here.
+        assert!(!is_nginx(&std::process::id().to_string()));
     }
 
     #[test]

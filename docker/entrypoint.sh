@@ -14,6 +14,12 @@ CORE="${GUAITA_CORE:-/usr/local/bin/guaita}"
 mkdir -p "$DATA/nginx/tmp/client_body" "$DATA/nginx/tmp/proxy" "$DATA/nginx/tmp/fastcgi" \
          "$DATA/nginx/tmp/uwsgi" "$DATA/nginx/tmp/scgi" "$DATA/logs"
 
+# A hard kill (SIGKILL: what a container manager sends after its grace period) leaves nginx's
+# pid file and the stub_status socket behind. nginx then dies with "Address already in use", and
+# `nginx -s reload` would HUP whatever recycled that pid — the core, on a fresh container. Both
+# are runtime state, not configuration: they are discarded before the first start.
+rm -f "$DATA/nginx/status.sock" "$DATA/nginx/nginx.pid"
+
 cleanup() {
     [ -n "${CORE_PID:-}" ] && kill -TERM "$CORE_PID" 2>/dev/null || true
     [ -n "${NGINX_PID:-}" ] && kill -TERM "$NGINX_PID" 2>/dev/null || true
