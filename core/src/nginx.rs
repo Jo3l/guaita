@@ -420,6 +420,19 @@ impl NginxConfig {
             line!("    access_log off;");
         }
         line!("    server_tokens off;");
+        // The panel may be reached directly on its port, or through a host that proxies to it
+        // (`proxy_pass http://127.0.0.1:<admin port>`). Inside that second hop `$scheme` is always
+        // http, so the original protocol comes in the header the outer host sets; and a relative
+        // Location would be rewritten by the outer `proxy_redirect` with the upstream address,
+        // sending the browser to http://<lan-ip>:<port>/. Both redirects are absolute for that.
+        line!("    map $http_x_forwarded_proto $guaita_proto {{");
+        line!("        default $http_x_forwarded_proto;");
+        line!("        \"\"      $scheme;");
+        line!("    }}");
+        line!("    map $http_host $guaita_host {{");
+        line!("        default $http_host;");
+        line!("        \"\"      $host:$server_port;");
+        line!("    }}");
         if tunnel.active() {
             // Cloudflare Tunnel: cloudflared is the only client on this address, so the visitor
             // IP travels in its header and nginx must trust it from there and nowhere else.
@@ -560,7 +573,9 @@ impl NginxConfig {
         line!("            proxy_set_header Host              $host;");
         line!("            proxy_set_header X-Real-IP         $remote_addr;");
         line!("            proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;");
-        line!("            proxy_set_header X-Forwarded-Proto $scheme;");
+        // The outer host's value survives the hop: the core sets `Secure` on the session cookie
+        // and derives the passkey RP ID from what it sees here.
+        line!("            proxy_set_header X-Forwarded-Proto $guaita_proto;");
         // SSE (live flows): no buffering and no cutting the connection at 60 s.
         line!("            proxy_buffering off;");
         line!("            proxy_read_timeout 1h;");
@@ -569,7 +584,9 @@ impl NginxConfig {
         match &self.panel_dir {
             // Production: the panel is static and served from disk, with no Node behind it.
             Some(dir) => {
-                line!("        location = /admin {{ return 301 /admin/; }}");
+                line!(
+                    "        location = /admin {{ return 301 $guaita_proto://$guaita_host/admin/; }}"
+                );
                 line!("        location /admin/ {{");
                 line!("            alias {}/;", dir.display());
                 line!("            index index.html;");
@@ -593,7 +610,7 @@ impl NginxConfig {
             }
         }
         line!("");
-        line!("        location = / {{ return 302 /admin/; }}");
+        line!("        location = / {{ return 302 $guaita_proto://$guaita_host/admin/; }}");
         line!("    }}");
         line!("");
 
@@ -2132,7 +2149,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("location = /admin { return 301 /admin/; }"),
+            text.contains("location = /admin { return 301 $guaita_proto://$guaita_host/admin/; }"),
             "{text}"
         );
     }
