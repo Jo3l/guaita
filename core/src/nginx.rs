@@ -431,8 +431,8 @@ impl NginxConfig {
         line!("    }}");
         // The panel may be reached through a host that proxies to this admin port. That host
         // rewrites `Host` according to its `origin` setting (`internal` sends the app's own
-        // address), so the name the browser used travels in `X-Forwarded-Host`. Reading it here
-        // keeps the redirect and the passkey origin on the public name, not on the upstream's.
+        // address), so the name the browser used travels in `X-Forwarded-Host`. The core needs
+        // it: a passkey belongs to an origin, and an IP is never one.
         line!("    map $http_x_forwarded_host $guaita_public_host {{");
         line!("        default $http_x_forwarded_host;");
         line!("        \"\"      $http_host;");
@@ -568,6 +568,12 @@ impl NginxConfig {
         line!("    server {{");
         line!("        listen {} default_server;", self.admin_port);
         line!("        server_name _;");
+        // nginx turns its own relative redirects into absolute ones (using `Host` and
+        // `$server_port`) unless told otherwise, and behind another proxy `Host` is the
+        // upstream's address: `/` would send the browser to http://192.168.x.x:<port>/admin/.
+        // A relative `Location` resolves against the address the browser used, whoever
+        // rewrote `Host` on the way in.
+        line!("        absolute_redirect off;");
         // The panel is not proxy traffic: its requests must not inflate the monitoring
         // series or the top talkers (an auto-refreshing page would chart itself).
         line!("        access_log off;");
@@ -592,9 +598,7 @@ impl NginxConfig {
         match &self.panel_dir {
             // Production: the panel is static and served from disk, with no Node behind it.
             Some(dir) => {
-                line!(
-                    "        location = /admin {{ return 301 $guaita_proto://$guaita_host/admin/; }}"
-                );
+                line!("        location = /admin {{ return 301 /admin/; }}");
                 line!("        location /admin/ {{");
                 line!("            alias {}/;", dir.display());
                 line!("            index index.html;");
@@ -618,7 +622,7 @@ impl NginxConfig {
             }
         }
         line!("");
-        line!("        location = / {{ return 302 $guaita_proto://$guaita_host/admin/; }}");
+        line!("        location = / {{ return 302 /admin/; }}");
         line!("    }}");
         line!("");
 
@@ -2161,9 +2165,22 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("location = /admin { return 301 $guaita_proto://$guaita_host/admin/; }"),
+            text.contains("location = /admin { return 301 /admin/; }"),
             "{text}"
         );
+        assert!(text.contains("absolute_redirect off;"), "{text}");
+    }
+
+    #[test]
+    fn the_panel_redirect_is_relative_so_any_proxy_keeps_the_public_name() {
+        // nginx would otherwise make the Location absolute from the `Host` it receives, which
+        // behind a host that rewrites `Host` is the upstream's address.
+        let text = config().render_config(&[host("web", "web.local", "")]);
+        assert!(
+            text.contains("location = / { return 302 /admin/; }"),
+            "{text}"
+        );
+        assert!(!text.contains("return 302 $guaita_proto://"), "{text}");
     }
 
     #[test]
