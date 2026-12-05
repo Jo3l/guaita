@@ -5,7 +5,9 @@
 // request. Nothing here is invented: a minute with no traffic is a zero, and a metric we
 // cannot measure stays out of the page.
 import type { ChartSeries } from "~/utils/chart";
+import type { Origin } from "~/types/origins";
 import { formatBytes } from "~/utils/bytes";
+import { useGeo } from "~/composables/useGeo";
 
 type Point = {
   t: number;
@@ -63,7 +65,8 @@ type Monitor = {
   host: string | null;
 };
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const { resolve, info } = useGeo();
 
 const range = ref(1);
 const host = ref("");
@@ -216,6 +219,79 @@ const tlsUses = computed(() =>
 const upstream = computed(() => data.value?.upstream ?? { requests: 0, errors: 0, gateways: 0 });
 const topPaths = computed(() => data.value?.top_paths ?? []);
 const topIps = computed(() => data.value?.top_ips ?? []);
+
+// ── Origins: the top IPs are located in the browser (ipwho.is, cached per IP) and folded
+//    into one marker per country. Only the last 60 minutes exist: the tops live in memory.
+void watch(
+  topIps,
+  (list) => {
+    for (const item of list) void resolve(item.name);
+  },
+  { immediate: true },
+);
+
+const lanRequests = computed(() =>
+  topIps.value.reduce((sum, item) => (info(item.name)?.lan ? sum + item.count : sum), 0),
+);
+
+const displayNames = computed(() => {
+  try {
+    return new Intl.DisplayNames([locale.value], { type: "region" });
+  } catch {
+    return null;
+  }
+});
+
+function countryName(code: string, fallback: string): string {
+  if (!code) return fallback;
+  try {
+    return displayNames.value?.of(code) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const origins = computed<Origin[]>(() => {
+  const rad = Math.PI / 180;
+  type Group = { name: string; flag: string; x: number; y: number; z: number; requests: number; ips: number };
+  const groups = new Map<string, Group>();
+  for (const item of topIps.value) {
+    const geo = info(item.name);
+    if (!geo?.located || geo.lat === null || geo.lon === null) continue;
+    const code = geo.code || geo.country || "??";
+    const lat = geo.lat * rad;
+    const lon = geo.lon * rad;
+    const group: Group = groups.get(code) ?? {
+      name: countryName(code, geo.country || code),
+      flag: geo.flag,
+      x: 0,
+      y: 0,
+      z: 0,
+      requests: 0,
+      ips: 0,
+    };
+    // Weighted mean on the unit sphere: a country that crosses the antimeridian would
+    // otherwise average out to 0°.
+    group.x += item.count * Math.cos(lat) * Math.cos(lon);
+    group.y += item.count * Math.cos(lat) * Math.sin(lon);
+    group.z += item.count * Math.sin(lat);
+    group.requests += item.count;
+    group.ips += 1;
+    groups.set(code, group);
+  }
+  return [...groups.entries()]
+    .map(([code, group]) => ({
+      code,
+      name: group.name,
+      flag: group.flag,
+      lat: Math.atan2(group.z, Math.hypot(group.x, group.y)) / rad,
+      lon: Math.atan2(group.y, group.x) / rad,
+      requests: group.requests,
+      ips: group.ips,
+    }))
+    .sort((left, right) => right.requests - left.requests);
+});
+
 const hosts = computed(() => data.value?.hosts ?? []);
 
 const codeTotal = computed(() => codes.value.reduce((sum, item) => sum + item.count, 0));
@@ -322,6 +398,23 @@ function updated(): string {
           <div class="conn"><span>{{ $t("monitor.connDropped") }}</span><strong>{{ dropped }}</strong></div>
         </div>
         <p class="muted small">{{ $t("monitor.connTotal", { n: (connections?.requests ?? 0).toLocaleString() }) }}</p>
+      </AppPanel>
+
+      <AppPanel
+        class="origins"
+        :title="$t('monitor.panelOrigins')"
+        :subtitle="$t('monitor.panelOriginsSub', { minutes: data?.top_minutes ?? 60 })"
+      >
+        <div class="origins-grid">
+          <OriginsMap :origins="origins" :lan="lanRequests" />
+          <ul v-if="origins.length" class="rank plain">
+            <li v-for="item in origins" :key="item.code">
+              <span class="rank-name"><span class="flag">{{ item.flag }}</span> {{ item.name }}</span>
+              <span class="rank-bar"><span :style="{ width: `${Math.round((item.requests / Math.max(1, origins[0]?.requests ?? 1)) * 100)}%` }" /></span>
+              <span class="rank-count">{{ item.requests.toLocaleString() }}</span>
+            </li>
+          </ul>
+        </div>
       </AppPanel>
     </section>
 
@@ -432,6 +525,18 @@ function updated(): string {
 .stats { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); }
 .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); }
 .grid.two { grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); }
+/* The origins card spans the grid: the map needs width and the ranking fits beside it. */
+.origins { grid-column: 1 / -1; }
+.origins-grid {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  align-items: start;
+}
+@media (max-width: 760px) {
+  .origins-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.flag { margin-right: 2px; }
 .muted { color: var(--s-text-secondary); }
 .small { font-size: 12px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
