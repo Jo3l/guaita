@@ -4,4 +4,4 @@
 export type STagVariant = "default" | "primary" | "success" | "warning" | "danger" | "info";
 
 /** Product version. It is bumped together with panel/package.json and core/Cargo.toml. */
-export const APP_VERSION = "0.1.1";
+export const APP_VERSION = "0.1.2";
