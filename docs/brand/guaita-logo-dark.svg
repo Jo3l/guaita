@@ -15,31 +15,17 @@
           <!-- Estilos embebidos en el SVG para autonomía 100% al descargar o incrustar -->
           <style>
             /* Guaita logo — light ink for dark backgrounds. Static palette: the README picks the file
-               that matches the background, the eye keeps its own colours. */
-            .guaita-stroke { stroke: #f4f4f5; }
-            .guaita-fill { fill: #f4f4f5; }
-            .guaita-sclera { fill: #f8fafc; }
+               that matches the background, the eye keeps its own colours. The ink is GitHub's dark
+               text colour, so the mark sits on the page instead of glaring over it. */
+            .guaita-stroke { stroke: #e6edf3; }
+            .guaita-fill { fill: #e6edf3; }
+            .guaita-sclera { fill: #272b31; }
             .guaita-iris-outer { fill: #312e81; }
             .guaita-iris-inner { fill: #4f46e5; }
             .guaita-pupil { fill: #09090b; }
             .guaita-glint { fill: #ffffff; }
             .guaita-eyelid-fill { fill: #3f3f46; }
-            .guaita-eyelid-lash { stroke: #f4f4f5; }
-
-            /* Degradado de marca: ocho pasos de 1px que arrancan en gris oscuro y se funden con la
-               tinta del wordmark, para que la sombra no se corte. Va dentro del SVG porque
-               GitHub borra el atributo style de las imágenes del README. */
-            #guaita-logo-dark {
-              filter:
-                drop-shadow(1px 1px 0 #27272a)
-                drop-shadow(1px 1px 0 #444447)
-                drop-shadow(1px 1px 0 #626264)
-                drop-shadow(1px 1px 0 #7f7f81)
-                drop-shadow(1px 1px 0 #9c9c9e)
-                drop-shadow(1px 1px 0 #b9b9bb)
-                drop-shadow(1px 1px 0 #d7d7d8)
-                drop-shadow(1px 1px 0 #f4f4f5);
-            }
+            .guaita-eyelid-lash { stroke: #e6edf3; }
 
             @keyframes guaitaLookAround {
               0%, 27% {

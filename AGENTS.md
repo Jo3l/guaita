@@ -219,6 +219,10 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   RustGrid's light palette; from then on `guaita-theme` in `localStorage` rules. `nuxt.config.ts`
   carries an inline script that sets `data-theme` before the first paint: without it the SPA starts
   with no `--s-*` variables and renders unstyled until it hydrates.
+- **The logo is not white by itself**: `GuaitaLogo` paints its ink with `currentColor` (the theme's
+  `--s-text`, checked in all five) and the eye's sclera is a 12 % mix of that ink with `--s-bg`. A
+  fixed white sclera merges with the light ink and the `g` reads as a solid disc on the dark
+  themes; the mix keeps it a socket in every palette.
 - No SSR: `nuxt generate`. API on the same origin, no CORS.
 - Forms with "add" in a modal, tables with actions, context menus.
 - `SButton` renders `type="button"` by default (`nativeType`): inside a `<form>` pass
@@ -365,7 +369,10 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 
 ## Documents
 
-- `docs/INFORME.md` — analysis, architecture and decisions.
+- `docs/REPORT.md` — analysis, architecture and decisions.
 - `docs/adr/` — decisions with the discarded alternatives.
 - `docs/plans/` — implementation plans.
+- `docs/brand/` — the wordmark: `guaita-logo-light.svg` and `guaita-logo-dark.svg` are flat (no drop
+  shadow) with the ink in GitHub's text colour (`#1f2328` / `#e6edf3`), and the README picks one
+  with `<picture>` + `prefers-color-scheme`; `guaita-logo.html` is the same artwork as a preview.
 - `research/` — reference clones (gitignored, never touched).

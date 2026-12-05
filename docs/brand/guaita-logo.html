@@ -109,15 +109,15 @@
           <style>
             /* Paleta base (Modo Claro por defecto) */
             .guaita-stroke {
-              stroke: #18181b;
+              stroke: #1f2328;
               transition: stroke 0.3s ease;
             }
             .guaita-fill {
-              fill: #18181b;
+              fill: #1f2328;
               transition: fill 0.3s ease;
             }
             .guaita-sclera {
-              fill: #fafafa;
+              fill: #e4e5e5;
               transition: fill 0.3s ease;
             }
             .guaita-iris-outer {
@@ -140,65 +140,38 @@
               transition: fill 0.3s ease;
             }
             .guaita-eyelid-lash {
-              stroke: #18181b;
+              stroke: #1f2328;
               transition: stroke 0.3s ease;
             }
 
-            /* Degradado de marca: ocho pasos de 1px que arrancan en gris oscuro y se funden con la
-               tinta del wordmark, para que la sombra no se corte. Va dentro del SVG porque
-               GitHub borra el atributo style de las imágenes del README. */
-            #guaitaLogoSvg {
-              filter:
-                drop-shadow(1px 1px 0 #27272a)
-                drop-shadow(1px 1px 0 #252528)
-                drop-shadow(1px 1px 0 #232326)
-                drop-shadow(1px 1px 0 #212124)
-                drop-shadow(1px 1px 0 #1e1e21)
-                drop-shadow(1px 1px 0 #1c1c1f)
-                drop-shadow(1px 1px 0 #1a1a1d)
-                drop-shadow(1px 1px 0 #18181b);
-            }
-
-            /* La variante oscura repite el degradado con su tinta clara. */
-            #guaitaLogoSvg.theme-dark {
-              filter:
-                drop-shadow(1px 1px 0 #27272a)
-                drop-shadow(1px 1px 0 #444447)
-                drop-shadow(1px 1px 0 #626264)
-                drop-shadow(1px 1px 0 #7f7f81)
-                drop-shadow(1px 1px 0 #9c9c9e)
-                drop-shadow(1px 1px 0 #b9b9bb)
-                drop-shadow(1px 1px 0 #d7d7d8)
-                drop-shadow(1px 1px 0 #f4f4f5);
-            }
 
             /* Adaptación automática del sistema si se abre el SVG suelto */
             @media (prefers-color-scheme: dark) {
-              .guaita-stroke { stroke: #f4f4f5; }
-              .guaita-fill { fill: #f4f4f5; }
-              .guaita-sclera { fill: #f8fafc; }
+              .guaita-stroke { stroke: #e6edf3; }
+              .guaita-fill { fill: #e6edf3; }
+              .guaita-sclera { fill: #272b31; }
               .guaita-iris-outer { fill: #312e81; }
               .guaita-iris-inner { fill: #4f46e5; }
               .guaita-eyelid-fill { fill: #3f3f46; }
-              .guaita-eyelid-lash { stroke: #f4f4f5; }
+              .guaita-eyelid-lash { stroke: #e6edf3; }
             }
 
             /* Clases explícitas sincronizadas con la interfaz de presentación */
-            .theme-light .guaita-stroke { stroke: #18181b; }
-            .theme-light .guaita-fill { fill: #18181b; }
-            .theme-light .guaita-sclera { fill: #fafafa; }
+            .theme-light .guaita-stroke { stroke: #1f2328; }
+            .theme-light .guaita-fill { fill: #1f2328; }
+            .theme-light .guaita-sclera { fill: #e4e5e5; }
             .theme-light .guaita-iris-outer { fill: #1e3a8a; }
             .theme-light .guaita-iris-inner { fill: #3730a3; }
             .theme-light .guaita-eyelid-fill { fill: #27272a; }
-            .theme-light .guaita-eyelid-lash { stroke: #18181b; }
+            .theme-light .guaita-eyelid-lash { stroke: #1f2328; }
 
-            .theme-dark .guaita-stroke { stroke: #f4f4f5; }
-            .theme-dark .guaita-fill { fill: #f4f4f5; }
-            .theme-dark .guaita-sclera { fill: #f8fafc; }
+            .theme-dark .guaita-stroke { stroke: #e6edf3; }
+            .theme-dark .guaita-fill { fill: #e6edf3; }
+            .theme-dark .guaita-sclera { fill: #272b31; }
             .theme-dark .guaita-iris-outer { fill: #312e81; }
             .theme-dark .guaita-iris-inner { fill: #4f46e5; }
             .theme-dark .guaita-eyelid-fill { fill: #3f3f46; }
-            .theme-dark .guaita-eyelid-lash { stroke: #f4f4f5; }
+            .theme-dark .guaita-eyelid-lash { stroke: #e6edf3; }
 
             /* =====================================================================
                ANIMACIÓN 1: Mirada de búsqueda (11s)
