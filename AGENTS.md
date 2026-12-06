@@ -219,10 +219,11 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   RustGrid's light palette; from then on `guaita-theme` in `localStorage` rules. `nuxt.config.ts`
   carries an inline script that sets `data-theme` before the first paint: without it the SPA starts
   with no `--s-*` variables and renders unstyled until it hydrates.
-- **The logo is not white by itself**: `GuaitaLogo` paints its ink with `currentColor` (the theme's
-  `--s-text`, checked in all five) and the eye's sclera is a 12 % mix of that ink with `--s-bg`. A
-  fixed white sclera merges with the light ink and the `g` reads as a solid disc on the dark
-  themes; the mix keeps it a socket in every palette.
+- **The logo follows the theme through its ink, not its eye**: `GuaitaLogo` paints the wordmark with
+  `currentColor` (the theme's `--s-text`, checked in all five) and the sclera stays white
+  (`#fafafa`) in every theme, because it is an eye. On the light-ink themes the ring can blend into
+  it and the `g` reads as a disc; tinting the sclera to fix that is worse — the eye goes dark on
+  the light themes, which the user rejected.
 - No SSR: `nuxt generate`. API on the same origin, no CORS.
 - Forms with "add" in a modal, tables with actions, context menus.
 - `SButton` renders `type="button"` by default (`nativeType`): inside a `<form>` pass

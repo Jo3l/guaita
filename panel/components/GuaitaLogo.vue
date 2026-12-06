@@ -246,9 +246,8 @@ const titleId = `guaita-logo-title-${uid}`;
 }
 .gl-ink { stroke: currentColor; transition: stroke 0.3s ease; }
 .gl-ink-fill { fill: currentColor; transition: fill 0.3s ease; }
-/* A white sclera disappears into the ink on the light-ink themes (the eye reads as a solid
-   disc). Mixed with the theme background it stays a socket in every palette. */
-.gl-sclera { fill: color-mix(in srgb, currentColor 12%, var(--s-bg)); }
+/* The sclera stays white in every theme: it is an eye, and the ink is what follows the theme. */
+.gl-sclera { fill: #fafafa; }
 .gl-iris-outer { fill: #1e3a8a; }
 .gl-iris-inner { fill: #4f46e5; }
 .gl-pupil { fill: #09090b; }

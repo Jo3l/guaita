@@ -19,7 +19,7 @@
                light text colour, so the mark sits on the page instead of glaring over it. */
             .guaita-stroke { stroke: #1f2328; }
             .guaita-fill { fill: #1f2328; }
-            .guaita-sclera { fill: #e4e5e5; }
+            .guaita-sclera { fill: #fafafa; }
             .guaita-iris-outer { fill: #1e3a8a; }
             .guaita-iris-inner { fill: #3730a3; }
             .guaita-pupil { fill: #09090b; }
