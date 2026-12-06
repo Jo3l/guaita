@@ -320,8 +320,13 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 - Everything is stored **per host and per minute**; a minute's total is the sum of its hosts. An
   invented `Host:` does not grow the snapshot: past 64 hosts in the minute, the rest goes to the
   `*` bucket (the panel labels it "others").
-- The **origins map** folds the live `top_ips` (last 60 min, 20 keys) into one marker per country
-  at the weighted mean of its IPs, sized by its share. The lookup runs **in the browser** with
+- The **origins map** folds the live `top_ips` (last 60 min, 20 keys) into one **pin per country**
+  at the weighted mean of its IPs, with the count inside and a **fixed size on screen** (36 px
+  tall): a marker that grew with its share ended up covering the map it was drawn on. Hundreds
+  show as they are, thousands as `1.2k` (the tooltip and the ranking carry the exact number). The
+  tip is the anchor, so the frame is fitted to `x ± width/2` and `y − height`: the head is never
+  cropped at the top edge. Where two pins collide the busiest is painted last, on top. The lookup
+  runs **in the browser** with
   ipwho.is — the same service as the flags in Flows — cached in `guaita-geo-v2`, so each IP is
   asked once. Private addresses never leave the panel and are counted as LAN; a failed lookup
   drops the marker, never the page. The map is the body of its card and behaves like
