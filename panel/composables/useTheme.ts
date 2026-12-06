@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// v1 themes: tron, sark, florida and the two RustGrid themes (light/dark, separate entries).
-const THEMES = ["tron", "sark", "florida", "rustgrid-light", "rustgrid-dark"] as const;
+// v1 themes: tron, sark, florida, the two RustGrid themes and the two Vervet ones
+// (light/dark are separate entries).
+const THEMES = [
+  "tron",
+  "sark",
+  "florida",
+  "rustgrid-light",
+  "rustgrid-dark",
+  "vervet-light",
+  "vervet-dark",
+] as const;
 export type ThemeId = (typeof THEMES)[number];
 
 export const THEME_META: Record<
@@ -26,6 +35,18 @@ export const THEME_META: Record<
     description: "Gris neutro y óxido sobre oscuro",
     bg: "#1c1c1e",
     accent: "#f07c42",
+  },
+  "vervet-light": {
+    name: "Vervet Light",
+    description: "Turquesa y coral sobre blanco nieve",
+    bg: "#f8fafc",
+    accent: "#0f766e",
+  },
+  "vervet-dark": {
+    name: "Vervet Dark",
+    description: "Turquesa y coral sobre azul noche",
+    bg: "#0f172a",
+    accent: "#2dd4bf",
   },
 };
 

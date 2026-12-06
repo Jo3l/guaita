@@ -618,8 +618,10 @@ GET    /metrics  /healthz  /readyz
 - 17 `S*` components (~954 LOC): `SButton`, `SInput`, `SInputNumber`, `SSelect`, `SSwitch`,
   `SCheckbox`, `SFormItem`, `SDialog`, `STable`, `STabs`/`STabPane`, `STag`, `SAlert`,
   `SLoading`, `SProgress`, `SContextMenu`, `SDivider`, `SPagination`.
-- Themes through CSS variables `--s-*` with `[data-theme="..."]`: 9 themes (tron, sark, light,
-  matrix, xp, spectrum, lumon, steam, starcraft).
+- Themes through CSS variables `--s-*` with `[data-theme="..."]`: the nine TransMule themes and
+  the two pairs guaita ships (`rustgrid-light`/`-dark`, flat neutral + rust, and
+  `vervet-light`/`-dark`, the brand palette with turquoise, coral and slate). The flat two share
+  the shadcn-like shell in `_flat.scss`; each mode is its own entry in the picker.
 - The components **have no app dependencies**: only Vue. They are portable as-is.
 
 ### 15.2 Licence: it is ported, not rewritten
@@ -642,7 +644,8 @@ TransMule share not only the look but the code: a fix in one `S*` works for both
 - `nuxt generate` → statics in `/data/ui/`, served by nginx at `/admin/`.
 - No Node running: a requirement for RouterOS and for not dragging 200 MB along.
 - API on the same origin (`/admin/api/...` → core over the socket), no CORS.
-- tron and sark themes in v1; the theme selector is a local preference (localStorage), as
+- tron and sark in v1; later `rustgrid-light` (the default) and `vervet`. The theme selector is a
+  local preference (localStorage), as
   in TransMule.
 
 ### 15.4 Monitoring

@@ -1,11 +1,12 @@
 /* ═══════════════════════════════════════════════════════════════════════════
-   RUSTGRID THEMES — component overrides
-   The shell is already RustGrid-shaped (see layouts/default.vue); these rules
-   make the S* components read as the same product: flat, compact, 13px.
-   Scoped to the two RustGrid themes so Tron/Sark/Florida keep their look.
+   FLAT THEMES (RustGrid, Vervet) — component overrides
+   The shell is already flat (see layouts/default.vue); these rules make the S*
+   components read as the same product: flat, compact, 13px. Scoped to the flat
+   themes so Tron/Sark/Florida keep their neon look.
    ═══════════════════════════════════════════════════════════════════════════ */
 
-[data-theme^="rustgrid"] {
+[data-theme^="rustgrid"],
+[data-theme^="vervet"] {
   body {
     font-size: 13px;
     letter-spacing: -0.006em;
@@ -98,38 +99,38 @@
   .s-btn--primary .button-inside {
     background: var(--s-accent);
     border-color: transparent;
-    color: #fff;
+    color: var(--s-text-inverse);
   }
   .s-btn--primary:hover:not(:disabled) .button-inside,
   .s-btn--primary:focus-visible .button-inside {
     background: var(--s-accent-hover);
-    color: #fff;
+    color: var(--s-text-inverse);
   }
 
   .s-btn--success .button-inside {
     background: var(--s-success);
     border-color: transparent;
-    color: #fff;
+    color: var(--s-text-inverse);
   }
   .s-btn--warning .button-inside {
     background: var(--s-warning);
     border-color: transparent;
-    color: #fff;
+    color: var(--s-text-inverse);
   }
   .s-btn--danger .button-inside {
     background: var(--s-danger);
     border-color: transparent;
-    color: #fff;
+    color: var(--s-text-inverse);
   }
   .s-btn--danger:hover:not(:disabled) .button-inside,
   .s-btn--danger:focus-visible .button-inside {
     background: color-mix(in srgb, var(--s-danger) 82%, black);
-    color: #fff;
+    color: var(--s-text-inverse);
   }
   .s-btn--info .button-inside {
     background: var(--s-info);
     border-color: transparent;
-    color: #fff;
+    color: var(--s-text-inverse);
   }
   .s-btn--text .button-inside {
     background: transparent;

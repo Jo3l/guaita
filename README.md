@@ -1,7 +1,6 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/guaita-logo-dark.svg">
-    <img src="docs/brand/guaita-logo-light.svg" width="360" alt="Guaita logo: a lowercase wordmark whose letter g holds an eye that watches">
+    <img src="docs/brand/guaita-logo-vervet.svg" width="360" alt="Guaita logo: a lowercase wordmark whose letter g holds an eye that watches">
   </picture>
 </p>
 

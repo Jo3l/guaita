@@ -672,3 +672,134 @@
   --s-btn-shadow: transparent;
   --s-btn-outline: transparent;
 }
+
+/* ── THEME: Vervet ─────────────────────────────────────────────────────────
+   Turquoise brand, coral accent and slate neutrals on snow (light) or on a very
+   dark blue (dark). Two entries in the picker, like the RustGrid pair.
+   `--s-text-inverse` is the ink that goes ON the accent fill: white while the
+   fills are deep, slate while they are bright.
+   ───────────────────────────────────────────────────────────────────────── */
+[data-theme="vervet-light"] {
+  --s-bg: #f8fafc;
+  --s-bg-surface: #ffffff;
+  --s-bg-surface-alt: #f1f5f9;
+  --s-bg-overlay: rgb(15 23 42 / 0.32);
+  --s-bg-input: #ffffff;
+  --s-bg-sidebar: #ffffff;
+  --s-glass-reflex-light: 1;
+  --s-glass-reflex-dark: 1;
+  --s-bg-topbar: #f8fafc;
+  --s-bg-hover: rgb(15 23 42 / 0.05);
+  --s-border: #e2e8f0;
+  --s-border-light: #e2e8f0;
+  --s-border-focus: #0f766e;
+  --s-text: #1e293b;
+  --s-text-secondary: #475569;
+  --s-text-muted: #64748b;
+  --s-text-inverse: #ffffff;
+  --s-accent: #0f766e;
+  --s-accent-hover: #115e59;
+  --s-accent-subtle: rgb(133 206 209 / 0.22);
+  /* Second brand colour: the charts, the bars and the small controls paint this one. */
+  --s-coral: #e11d48;
+  --s-success: #15803d;
+  --s-success-subtle: rgb(21 128 61 / 0.10);
+  --s-warning: #b45309;
+  --s-warning-subtle: rgb(180 83 9 / 0.10);
+  --s-danger: #e11d48;
+  --s-danger-subtle: rgb(225 29 72 / 0.10);
+  --s-info: #0369a1;
+  --s-info-subtle: rgb(3 105 161 / 0.10);
+  --s-shadow: 0 1px 2px rgb(15 23 42 / 0.06), 0 2px 8px rgb(15 23 42 / 0.04);
+  --s-shadow-lg: 0 1px 2px rgb(15 23 42 / 0.06), 0 16px 40px -8px rgb(15 23 42 / 0.18);
+  --s-radius: 6px;
+  --s-radius-lg: 12px;
+  --s-sidebar-text: #475569;
+  --s-sidebar-text-hover: #0f172a;
+  --s-sidebar-active-bg: rgb(133 206 209 / 0.28);
+  --s-sidebar-active-text: #0f766e;
+  --s-sidebar-section-text: #64748b;
+  --s-sidebar-border: #e2e8f0;
+  --s-topbar-border: transparent;
+  --s-table-header-bg: transparent;
+  --s-table-stripe-bg: transparent;
+  --s-table-hover-bg: rgb(15 23 42 / 0.03);
+  --s-table-border: #e2e8f0;
+  --s-scrollbar-thumb: #cbd5e1;
+  --s-scrollbar-track: transparent;
+  --s-glow: 0 0 0 3px rgb(133 206 209 / 0.42);
+  --s-btn-shadow: transparent;
+  --s-btn-outline: transparent;
+  /* Vervet ink: the wordmark in the brand teal and the eye in coral. */
+  --s-heading: #0f766e;
+  --s-logo-ink: #0f766e;
+  --s-logo-dot: #f43f5e;
+  --s-logo-sclera: #f8fafc;
+  --s-logo-iris: #f43f5e;
+  --s-logo-iris-inner: #fb7185;
+  --s-logo-pupil: #1e293b;
+  --s-logo-lid: #1e293b;
+  --s-logo-lash: #94a3b8;
+}
+
+[data-theme="vervet-dark"] {
+  --s-bg: #0f172a;
+  --s-bg-surface: #1e293b;
+  --s-bg-surface-alt: #172033;
+  --s-bg-overlay: rgb(2 6 23 / 0.6);
+  --s-bg-input: #1e293b;
+  --s-bg-sidebar: #1e293b;
+  --s-glass-reflex-light: 0.3;
+  --s-glass-reflex-dark: 2;
+  --s-bg-topbar: #0f172a;
+  --s-bg-hover: rgb(226 232 240 / 0.07);
+  --s-border: #334155;
+  --s-border-light: #334155;
+  --s-border-focus: #85ced1;
+  --s-text: #e2e8f0;
+  --s-text-secondary: #cbd5e1;
+  --s-text-muted: #94a3b8;
+  /* Bright fills: the label on them is the deep slate, not white. */
+  --s-text-inverse: #0f172a;
+  --s-accent: #85ced1;
+  --s-accent-hover: #a6dfe1;
+  --s-accent-subtle: rgb(133 206 209 / 0.18);
+  --s-coral: #f43f5e;
+  --s-success: #34d399;
+  --s-success-subtle: rgb(52 211 153 / 0.14);
+  --s-warning: #fbbf24;
+  --s-warning-subtle: rgb(251 191 36 / 0.14);
+  --s-danger: #f43f5e;
+  --s-danger-subtle: rgb(244 63 94 / 0.16);
+  --s-info: #38bdf8;
+  --s-info-subtle: rgb(56 189 248 / 0.14);
+  --s-shadow: 0 1px 2px rgb(2 6 23 / 0.35), 0 2px 8px rgb(2 6 23 / 0.25);
+  --s-shadow-lg: 0 16px 40px -8px rgb(2 6 23 / 0.6), 0 2px 8px rgb(2 6 23 / 0.4);
+  --s-radius: 6px;
+  --s-radius-lg: 12px;
+  --s-sidebar-text: #94a3b8;
+  --s-sidebar-text-hover: #f8fafc;
+  --s-sidebar-active-bg: rgb(133 206 209 / 0.20);
+  --s-sidebar-active-text: #85ced1;
+  --s-sidebar-section-text: #64748b;
+  --s-sidebar-border: transparent;
+  --s-topbar-border: transparent;
+  --s-table-header-bg: transparent;
+  --s-table-stripe-bg: transparent;
+  --s-table-hover-bg: rgb(226 232 240 / 0.04);
+  --s-table-border: #334155;
+  --s-scrollbar-thumb: #475569;
+  --s-scrollbar-track: transparent;
+  --s-glow: 0 0 0 3px rgb(133 206 209 / 0.34);
+  --s-btn-shadow: transparent;
+  --s-btn-outline: transparent;
+  --s-heading: #85ced1;
+  --s-logo-ink: #85ced1;
+  --s-logo-dot: #f43f5e;
+  --s-logo-sclera: #f8fafc;
+  --s-logo-iris: #f43f5e;
+  --s-logo-iris-inner: #fb7185;
+  --s-logo-pupil: #1e293b;
+  --s-logo-lid: #1e293b;
+  --s-logo-lash: #94a3b8;
+}

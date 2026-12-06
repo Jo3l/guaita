@@ -579,6 +579,8 @@
     "themeFloridaDesc": "Miami sunset: violet, pink and orange over night blue",
     "themeRustgridLightDesc": "Neutral grey and rust on a light shell",
     "themeRustgridDarkDesc": "Neutral grey and rust on a dark shell",
+    "themeVervetLightDesc": "Turquoise and coral on snow white, with deep-teal headings",
+    "themeVervetDarkDesc": "Turquoise and coral on a night-blue shell, with bright-filled buttons",
     "languageLabel": "Language",
     "languageHint": "The language is saved in this browser; it does not travel to the server.",
     "storageAlertAt": "Warn at",

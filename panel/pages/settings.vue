@@ -206,6 +206,8 @@ const themeDescription = computed(() => {
     florida: "settings.themeFloridaDesc",
     "rustgrid-light": "settings.themeRustgridLightDesc",
     "rustgrid-dark": "settings.themeRustgridDarkDesc",
+    "vervet-light": "settings.themeVervetLightDesc",
+    "vervet-dark": "settings.themeVervetDarkDesc",
   };
   return t(keys[currentTheme.value] ?? "settings.themeTronDesc");
 });

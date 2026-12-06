@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/* ═══════════════════════════════════════════════════════════════════════════
+   VERVET — brand touches on top of the flat shell
+   The palette is the point: snow background, deep teal ink, turquoise brand and
+   coral accent. Everything here is scoped to the theme, so the other palettes keep
+   exactly the components they had: `_themes.scss` carries the tokens and this file
+   only paints what a token cannot express.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+[data-theme^="vervet"] {
+  /* ── Title ─────────────────────────────────────────────────────────────── */
+  /* The page title is the one heading that carries the brand colour. */
+  .page-head h1 {
+    color: var(--s-heading);
+  }
+
+  /* ── The second brand colour ─────────────────────────────────────────────
+     Turquoise alone left the theme looking like a single colour. The small controls
+     and the lines that paint `--s-accent` in every other palette paint `--s-coral`
+     here; nothing outside this block knows about it. */
+
+  /* Switch and checkbox, on state. */
+  .s-switch.is-active .s-switch__track {
+    background: var(--s-coral);
+  }
+  .s-checkbox.is-checked .s-checkbox__box {
+    background: var(--s-coral);
+    border-color: var(--s-coral);
+  }
+
+  /* An accent stat card: the bar at the foot and the icon, which read the same variable. */
+  .stat.tone-accent {
+    --sc: var(--s-coral);
+  }
+
+  /* The ranking bar of the origins card. */
+  .rank-bar span {
+    background: var(--s-coral);
+  }
+
+  /* ── Charts ──────────────────────────────────────────────────────────────
+     The series that paint the accent are the brand ones. `TrafficChart` sets the stroke
+     from its own stylesheet (no attribute); `MonitorChart` passes it as an attribute,
+     which a plain class rule does not beat, so it is matched by value; the legend swatch
+     carries an inline style, hence the one `!important`. */
+  .chart svg .line:not([stroke]) {
+    stroke: var(--s-coral);
+  }
+  .chart .line[stroke="var(--s-accent)"],
+  .chart circle[fill="var(--s-accent)"] {
+    stroke: var(--s-coral);
+    fill: var(--s-coral);
+  }
+  .chart stop {
+    stop-color: var(--s-coral);
+  }
+  .chart .legend .dot[style*="var(--s-accent)"] {
+    background: var(--s-coral) !important;
+  }
+}
+
+/* Dark Vervet paints its buttons in the bright palette, so the ink on them is dark
+   (`--s-text-inverse`). The flat shell deepens the coral on hover by mixing with black,
+   which would sink that ink: it lightens instead. */
+[data-theme="vervet-dark"] .s-btn--danger:hover:not(:disabled) .button-inside,
+[data-theme="vervet-dark"] .s-btn--danger:focus-visible .button-inside {
+  background: color-mix(in srgb, var(--s-danger) 76%, #fff);
+  color: var(--s-text-inverse);
+}

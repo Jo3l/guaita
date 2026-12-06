@@ -217,16 +217,39 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   while `nuxt dev` runs (the one `./dev.sh` starts) and the sidebar filters it out of a build, so
   the image carries neither the route nor the page.
 - `S*` components are **ported as-is** from TransMule (same GPL-3.0 code, same visual API and same
-  classes). tron and sark themes first; `florida` is ours (PortWatch VI).
+  classes). tron and sark themes first; `florida` is ours (PortWatch VI); RustGrid and Vervet are
+  the flat pair (shadcn-like shell in `_flat.scss`, one entry per mode in the picker).
+- **Vervet** (`vervet-light` / `vervet-dark`) is the brand palette: snow `#f8fafc` or night
+  `#0f172a`, turquoise `#85ced1` for the brand, coral `#f43f5e` for the accent, slate neutrals.
+  The light theme keeps the deep teal `#0f766e` as `--s-accent` because the pale turquoise on snow
+  is 1.7:1 (it only shows there in the tints, the focus glow and the logo). `--s-text-inverse` is
+  the ink that goes **on** an accent fill: white in the light theme (deep teal, coral `#e11d48`)
+  and the deep slate in the dark one, where the fills are bright (`#85ced1` with `#0f172a` is
+  10:1; white on it is 1.5:1 and unreadable). That is why the flat shell paints filled buttons
+  with `var(--s-text-inverse)` and not `#fff`.
+- **Vervet's second brand colour is coral** (`--s-coral`, `#e11d48` light / `#f43f5e` dark):
+  turquoise alone read as a single-colour theme. It paints the charts' traffic line
+  (`TrafficChart` and the monitoring series), the `.stat-bar` and icon of an accent card, the
+  origins ranking bar and the on state of switches and checkboxes — **all from `_vervet.scss`**,
+  never from the components: the ported `S*` CSS and the pages match the other palettes
+  byte for byte, and a theme that wants the old look just does not declare `--s-coral`. The chart
+  rules match by role (`.line:not([stroke])` for the stylesheet-driven one, `[stroke="var(--s-accent)"]`
+  and `[style*="var(--s-accent)"]` for the ones that carry it as an attribute or inline), so a
+  series in the semantic colours is never repainted.
 - **Default theme: `rustgrid-light`**. A first visit has no stored preference and the panel opens in
   RustGrid's light palette; from then on `guaita-theme` in `localStorage` rules. `nuxt.config.ts`
   carries an inline script that sets `data-theme` before the first paint: without it the SPA starts
   with no `--s-*` variables and renders unstyled until it hydrates.
 - **The logo follows the theme through its ink, not its eye**: `GuaitaLogo` paints the wordmark with
-  `currentColor` (the theme's `--s-text`, checked in all five) and the sclera stays white
+  `currentColor` (the theme's `--s-text`, checked in every theme) and the sclera stays white
   (`#fafafa`) in every theme, because it is an eye. On the light-ink themes the ring can blend into
   it and the `g` reads as a disc; tinting the sclera to fix that is worse — the eye goes dark on
   the light themes, which the user rejected.
+- **A theme can bring its own artwork** through `--s-logo-*` (`ink`, `dot`, `sclera`, `iris`,
+  `iris-inner`, `pupil`, `lid`, `lash`), each falling back to the old behaviour. Vervet uses them:
+  turquoise wordmark, coral dot and iris (`#f43f5e` / `#fb7185`), slate lid and lash. The light
+  mode paints the ink in the deep teal so it reads on the snow sidebar; the dark mode keeps the
+  bright turquoise.
 - No SSR: `nuxt generate`. API on the same origin, no CORS.
 - Forms with "add" in a modal, tables with actions, context menus.
 - **A preference that is a switch or a select saves on change**, with no Save button: the write
@@ -238,7 +261,8 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 - **The neutral button carries `s-btn--neutral`** (`default` and `secondary`): in tron, sark and
   florida the bevel is painted with the accent, so with the theme's outline the neutral one came
   out as a second primary — `_neon.scss` gives it its own rim and its own hover tone, with the
-  same sweep, dots and lift as the rest. RustGrid keeps the flat shadcn look and does not need it.
+  same sweep, dots and lift as the rest. The flat themes (RustGrid, Vervet) keep the shadcn look and
+  do not need it.
 - **An icon with no label is a glyph, not a button**: `SButton` adds `s-btn--icon` on its own when
   there is an `icon` and no `label`/slot, and the theme drops the bevel, the fill and the animated
   hover for it — at 24 px the decoration is only noise. Row actions use it; no page passes a class.
@@ -317,7 +341,7 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   `z-index: 0`.
 - Each blob's colour is `color-mix(in srgb, var(--s-accent) 55%, var(--s-bg))`: mixed with the theme
   background it comes out light over the dark ones and deep over the light ones, without a single
-  hand-written tone. All five themes work on their own.
+  hand-written tone. Every theme works on its own.
 - The grain stays **behind the content**: panels and cards cover it and it is only visible in the
   background. It is not raised to a high `z-index`: over cards and text it dirties the interface. It
   is tuned with `--s-grain-opacity` (0.26 by default).
@@ -420,7 +444,9 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 - `docs/REPORT.md` — analysis, architecture and decisions.
 - `docs/adr/` — decisions with the discarded alternatives.
 - `docs/plans/` — implementation plans.
-- `docs/brand/` — the wordmark: `guaita-logo-light.svg` and `guaita-logo-dark.svg` are flat (no drop
-  shadow) with the ink in GitHub's text colour (`#1f2328` / `#e6edf3`), and the README picks one
-  with `<picture>` + `prefers-color-scheme`; `guaita-logo.html` is the same artwork as a preview.
+- `docs/brand/` — the wordmark: `guaita-logo-vervet.svg` is the default the README shows (turquoise
+  ink, coral eye; the light sclera and the dark lids read on GitHub's light and dark themes alike,
+  so there is no `<picture>` switch); `guaita-logo-light.svg` and `guaita-logo-dark.svg` are the
+  neutral variants, flat (no drop shadow) with the ink in GitHub's text colour (`#1f2328` /
+  `#e6edf3`); `guaita-logo.html` is the same artwork as a preview.
 - `research/` — reference clones (gitignored, never touched).

@@ -579,6 +579,8 @@
     "themeFloridaDesc": "Atardecer de Miami: violeta, rosa y naranja sobre azul noche",
     "themeRustgridLightDesc": "Gris neutro y óxido sobre una interfaz clara",
     "themeRustgridDarkDesc": "Gris neutro y óxido sobre una interfaz oscura",
+    "themeVervetLightDesc": "Turquesa y coral sobre blanco nieve, con los títulos en azul profundo",
+    "themeVervetDarkDesc": "Turquesa y coral sobre azul noche, con los botones en tonos brillantes",
     "languageLabel": "Idioma",
     "languageHint": "El idioma se guarda en este navegador; no viaja al servidor.",
     "storageAlertAt": "Avisar al llegar a",

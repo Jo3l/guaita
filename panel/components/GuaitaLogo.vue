@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
 // Animated Guaita wordmark. `compact` renders only the eye of the "g" for the
-// collapsed sidebar; the ink follows the current theme text colour.
+// collapsed sidebar; the ink follows the current theme text colour, unless the theme
+// brings its own artwork (`--s-logo-*`, see Vervet in `_themes.scss`).
 import { useId } from "vue";
 
 withDefaults(defineProps<{ compact?: boolean }>(), { compact: false });
@@ -244,17 +245,19 @@ const titleId = `guaita-logo-title-${uid}`;
   overflow: hidden; /* the compact viewBox crops the descender of the g */
   color: inherit;
 }
-.gl-ink { stroke: currentColor; transition: stroke 0.3s ease; }
-.gl-ink-fill { fill: currentColor; transition: fill 0.3s ease; }
+/* The ink follows the theme text colour; a theme that carries its own artwork (Vervet)
+   sets `--s-logo-*` and the wordmark takes its palette. */
+.gl-ink { stroke: var(--s-logo-ink, currentColor); transition: stroke 0.3s ease; }
+.gl-ink-fill { fill: var(--s-logo-dot, var(--s-logo-ink, currentColor)); transition: fill 0.3s ease; }
 /* The sclera stays white in every theme: it is an eye, and the ink is what follows the theme. */
-.gl-sclera { fill: #fafafa; }
-.gl-iris-outer { fill: #1e3a8a; }
-.gl-iris-inner { fill: #4f46e5; }
-.gl-pupil { fill: #09090b; }
+.gl-sclera { fill: var(--s-logo-sclera, #fafafa); }
+.gl-iris-outer { fill: var(--s-logo-iris, #1e3a8a); }
+.gl-iris-inner { fill: var(--s-logo-iris-inner, #4f46e5); }
+.gl-pupil { fill: var(--s-logo-pupil, #09090b); }
 .gl-glint { fill: #ffffff; }
 /* A lid between the ink and black reads on the white sclera in both modes. */
-.gl-lid { fill: color-mix(in srgb, currentColor 35%, #000); transition: fill 0.3s ease; }
-.gl-lash { stroke: currentColor; transition: stroke 0.3s ease; }
+.gl-lid { fill: var(--s-logo-lid, color-mix(in srgb, currentColor 35%, #000)); transition: fill 0.3s ease; }
+.gl-lash { stroke: var(--s-logo-lash, currentColor); transition: stroke 0.3s ease; }
 
 .gl-gaze {
   animation: guaita-look 11s ease-in-out infinite;
