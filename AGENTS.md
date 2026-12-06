@@ -232,6 +232,13 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 - `SButton` renders `type="button"` by default (`nativeType`): inside a `<form>` pass
   `native-type="submit"` and let it fire `@submit.prevent`; with `@click` as well the submit runs
   twice and **Enter does not submit** because the form has no submit button.
+- **The neutral button carries `s-btn--neutral`** (`default` and `secondary`): in tron, sark and
+  florida the bevel is painted with the accent, so with the theme's outline the neutral one came
+  out as a second primary — `_neon.scss` gives it its own rim and its own hover tone, with the
+  same sweep, dots and lift as the rest. RustGrid keeps the flat shadcn look and does not need it.
+- **An icon with no label is a glyph, not a button**: `SButton` adds `s-btn--icon` on its own when
+  there is an `icon` and no `label`/slot, and the theme drops the bevel, the fill and the animated
+  hover for it — at 24 px the decoration is only noise. Row actions use it; no page passes a class.
 - **vue-tsc**: inside a `v-for`, a component with attributes spread over several lines (or very long
   tags) loses the loop's scope and `nuxi typecheck` fails with "Cannot find name". If a row carries
   several controls, extract it into a child component and pass the element as a prop; the `v-for`

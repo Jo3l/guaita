@@ -44,16 +44,23 @@ const props = withDefaults(
 
 defineEmits<{ click: [e: MouseEvent] }>();
 
+const slots = useSlots();
+// An icon on its own is a glyph, not a button with a label: the bevel and the animated fill
+// only add noise at 20 px, so it is drawn as the icon and nothing else.
+const iconOnly = computed(() => Boolean(props.icon) && !props.label && !slots.default);
+
 const classes = computed(() => [
   "s-btn",
   // "default" and "secondary" are the neutral button; "primary" is the accent CTA.
   // (RustGrid's shell uses a neutral secondary for Cancel/Refresh and the accent only
-  // for the main action.)
+  // for the main action.) The class exists so a theme can give the neutral one its own
+  // colour: in the neon themes the bevel is painted with it.
   props.variant === "default" || props.variant === "secondary"
-    ? ""
+    ? "s-btn--neutral"
     : `s-btn--${props.variant}`,
   props.size !== "md" && `s-btn--${props.size}`,
   props.block && "s-btn--block",
+  iconOnly.value && "s-btn--icon",
 ]);
 
 </script>

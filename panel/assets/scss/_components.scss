@@ -236,6 +236,72 @@
     align-items: center;
     flex-shrink: 0;
   }
+
+  // ── Icon on its own: no bevel, no fill, no animated hover — just the glyph and a tint
+  //    under the pointer. Declared last so it beats the variant and hover rules above.
+  &.s-btn--icon {
+    --btn-outline: transparent;
+    --btn-shadow: transparent;
+    --btn-fill: transparent;
+    --btn-accent: transparent;
+    --btn-text: var(--s-text-secondary);
+
+    .button-outline,
+    .button-shadow {
+      margin: 0;
+      padding: 0;
+      background: none;
+      clip-path: none;
+    }
+
+    .button-inside {
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      border: 0;
+      border-radius: 9px;
+      clip-path: none;
+      background: none;
+      color: var(--btn-text);
+      font-size: 17px;
+    }
+
+    &.s-btn--mini .button-inside {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      font-size: 15px;
+    }
+    &.s-btn--sm .button-inside {
+      width: 27px;
+      height: 27px;
+      border-radius: 8px;
+      font-size: 16px;
+    }
+    &.s-btn--lg .button-inside {
+      width: 38px;
+      height: 38px;
+      border-radius: 11px;
+      font-size: 21px;
+    }
+
+    // A coloured icon keeps its colour; the tint under it follows the same ink.
+    &.s-btn--primary { --btn-text: var(--s-accent); }
+    &.s-btn--success { --btn-text: var(--s-success); }
+    &.s-btn--warning { --btn-text: var(--s-warning); }
+    &.s-btn--danger { --btn-text: var(--s-danger); }
+    &.s-btn--info { --btn-text: var(--s-info); }
+    &.s-btn--text { --btn-text: var(--s-accent); }
+
+    &:hover:not(:disabled) .button-inside,
+    &:focus-visible .button-inside {
+      background-color: color-mix(in srgb, var(--btn-text) 16%, transparent);
+      background-image: none;
+      animation: none;
+      color: var(--btn-text);
+      transform: none;
+    }
+  }
 }
 
 @keyframes s-btn-scroll {

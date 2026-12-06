@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The three neon themes share TransMule's button: the bevel is painted with the outline
+// colour and the hover fills with the accent, so the neutral variant came out as a second
+// primary (same rim, same hover). It gets a quiet colour of its own instead: a border rim,
+// a slightly raised surface and its own hover tone — the sweep, the dots and the lift are
+// the same as in every other variant, only the colour changes.
+[data-theme="tron"],
+[data-theme="sark"],
+[data-theme="florida"] {
+  .s-btn--neutral:not(.s-btn--icon) {
+    --btn-fill: var(--s-bg-surface-alt);
+    --btn-outline: var(--s-border);
+    // A mid tone, so the theme's inverse text stays readable over it during the hover.
+    --btn-accent: var(--s-text-secondary);
+  }
+}
