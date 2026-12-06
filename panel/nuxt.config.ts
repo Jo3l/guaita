@@ -7,7 +7,19 @@ export default defineNuxtConfig({
 
   css: ["@mdi/font/css/materialdesignicons.min.css", "~/assets/scss/main.scss"],
 
-  modules: ["@nuxtjs/i18n"],
+  modules: [
+    "@nuxtjs/i18n",
+    // The UI kit is a development aid (every S* component on one page). It is a route only
+    // while `nuxt dev` runs — the one dev.sh starts — and no /admin/components is generated
+    // into the image, so it cannot be reached in production.
+    (_options, nuxt) => {
+      nuxt.hook("pages:extend", (pages) => {
+        if (nuxt.options.dev) return;
+        const kit = pages.findIndex((page) => page.path === "/components");
+        if (kit !== -1) pages.splice(kit, 1);
+      });
+    },
+  ],
 
   // Multi-language with no URL prefix (/admin/ is still the root): the language
   // is chosen in Settings and stored in localStorage. English by default.

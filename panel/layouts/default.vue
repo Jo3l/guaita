@@ -60,16 +60,20 @@ const baseGroups = [
       { to: "/monitoring", key: "nav.monitoring", icon: "mdi-chart-timeline-variant" },
       { to: "/users", key: "nav.users", icon: "mdi-account-multiple-outline", adminOnly: true },
       { to: "/settings", key: "nav.settings", icon: "mdi-cog-outline" },
-      { to: "/components", key: "nav.components", icon: "mdi-palette-outline" },
+      // Development aid: the route only exists while `nuxt dev` runs.
+      { to: "/components", key: "nav.components", icon: "mdi-palette-outline", devOnly: true },
     ],
   },
 ];
 
-// Viewers do not see account management; the API rejects it anyway.
+// Viewers do not see account management (the API rejects it anyway) and the UI kit only
+// exists in development, where the route is registered.
 const groups = computed(() =>
   baseGroups.map((group) => ({
     ...group,
-    items: group.items.filter((item) => !item.adminOnly || state.value.role === "admin"),
+    items: group.items.filter(
+      (item) => (!item.adminOnly || state.value.role === "admin") && (!item.devOnly || import.meta.dev),
+    ),
   })),
 );
 

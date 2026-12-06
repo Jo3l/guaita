@@ -213,6 +213,9 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   `api.ipify.org` (fallbacks `ifconfig.me`, `icanhazip.com`), caches it for 10 min and exposes it in
   `/api/system/network`; `GUAITA_PUBLIC_IP` overrides it and accepts a name. It never blocks a
   request or the boot: if the probe fails, the node just lacks that line.
+- **The UI kit (`/components`) is a development aid**: `nuxt.config.ts` registers that route only
+  while `nuxt dev` runs (the one `./dev.sh` starts) and the sidebar filters it out of a build, so
+  the image carries neither the route nor the page.
 - `S*` components are **ported as-is** from TransMule (same GPL-3.0 code, same visual API and same
   classes). tron and sark themes first; `florida` is ours (PortWatch VI).
 - **Default theme: `rustgrid-light`**. A first visit has no stored preference and the panel opens in
