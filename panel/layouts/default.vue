@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Shared panel shell: navigation sidebar, topbar and content area.
 import { APP_VERSION } from "~/utils/constants";
+import { buildGlass } from "~/utils/hyalite";
 
 const route = useRoute();
 const { state, logout } = useAuth();
@@ -10,6 +11,31 @@ const collapsed = ref(false);
 const contentEl = ref<HTMLElement | null>(null);
 const mobileOpen = ref(false);
 const coreUp = ref<boolean | null>(null);
+const topbarEl = ref<HTMLElement | null>(null);
+const glassHost = ref<SVGSVGElement | null>(null);
+
+// The refraction is built from the bar's own size, so it is rebuilt when the layout changes
+// (sidebar collapse, viewport). Debounced: the map has to be recomputed per pixel size.
+const glass = { bevel: 48, thickness: 36, blur: 3, dispersion: 0.16, smooth: 0, light: -145 };
+let glassTimer: ReturnType<typeof setTimeout> | undefined;
+let glassObserver: ResizeObserver | undefined;
+
+onMounted(() => {
+  const el = topbarEl.value;
+  const host = glassHost.value;
+  if (!el || !host) return;
+  buildGlass(el, host, glass);
+  glassObserver = new ResizeObserver(() => {
+    if (glassTimer) clearTimeout(glassTimer);
+    glassTimer = setTimeout(() => buildGlass(el, host, glass), 120);
+  });
+  glassObserver.observe(el);
+});
+
+onBeforeUnmount(() => {
+  glassObserver?.disconnect();
+  if (glassTimer) clearTimeout(glassTimer);
+});
 
 const baseGroups = [
   {
@@ -169,7 +195,10 @@ watch(() => route.path, closeMobile);
     </aside>
 
     <div class="main">
-      <header class="topbar">
+      <!-- The refraction filter is built at mount from the bar's exact size (utils/hyalite.ts). -->
+      <svg ref="glassHost" class="glass-defs" width="0" height="0" aria-hidden="true" focusable="false" />
+
+      <header ref="topbarEl" class="topbar">
         <button type="button" class="icon-btn" :title="collapsed ? $t('app.expand') : $t('app.collapse')" @click="toggleSidebar">
           <span class="mdi mdi-dock-left" />
         </button>
@@ -356,7 +385,10 @@ watch(() => route.path, closeMobile);
   margin-left: var(--sidebar-w);
   /* The shell is exactly one viewport tall and the content area is the only scroller: laid
      out this way the topbar is painted once and never moves. With `min-height` the whole
-     page scrolled and the sticky bar slid 8 px up to reach its offset. */
+     page scrolled and the sticky bar slid 8 px up to reach its offset. The bar floats over
+     the scroller (absolute) so the content passes underneath and the glass has a backdrop;
+     `.content` carries the height as padding so nothing is hidden at rest. */
+  position: relative;
   height: 100dvh;
   overflow: hidden;
   display: flex;
@@ -364,19 +396,53 @@ watch(() => route.path, closeMobile);
   transition: margin-left 0.2s cubic-bezier(0.23, 1, 0.32, 1);
 }
 .topbar {
-  position: relative;
-  flex: 0 0 auto;
+  /* Floating glass: the content scrolls under it (see `.main`), so the bar is translucent
+     and blurs what passes behind it. Browsers without `backdrop-filter` keep the old
+     opaque surface; the media query below is the fallback, not a second design. */
+  position: absolute;
+  top: 8px;
+  left: 0;
+  right: 8px;
   z-index: 30;
   display: flex;
   align-items: center;
   gap: 8px;
   height: 52px;
-  /* Same inset and radius as the sidebar; the body keeps painting the ambient behind it. */
-  margin: 8px 8px 0 0;
+  margin: 0;
   padding: 0 14px;
-  border: 1px solid color-mix(in srgb, var(--s-border) 55%, transparent);
+  border: 1px solid transparent;
   border-radius: 12px;
-  background: var(--s-bg-topbar);
+  /* The pen's recipe: a nearly clear pane, the blur and the displacement do the glass, and
+     the stack of inset highlights draws the rim (white above, shade below). The reflex
+     tokens are per theme: on the dark ones the white edge drops to 0.3 and the shade rises
+     to 2, or the rim glares. */
+  background: color-mix(in srgb, var(--s-text) 18%, transparent);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  /* The filter is built at mount with the bar's own size (utils/hyalite.ts): the frost is its
+     feGaussianBlur, so it survives the displacement — a `blur()` in this chain would be dropped.
+     Engines without SVG backdrop filters keep the plain blur of the two lines above. */
+  backdrop-filter: var(--guaita-glass, blur(3px));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, #fff calc(var(--s-glass-reflex-light) * 10%), transparent),
+    inset 1.8px 3px 0 -2px color-mix(in srgb, #fff calc(var(--s-glass-reflex-light) * 90%), transparent),
+    inset -2px -2px 0 -2px color-mix(in srgb, #fff calc(var(--s-glass-reflex-light) * 80%), transparent),
+    inset -3px -8px 1px -6px color-mix(in srgb, #fff calc(var(--s-glass-reflex-light) * 60%), transparent),
+    inset -0.3px -1px 4px 0 color-mix(in srgb, #000 calc(var(--s-glass-reflex-dark) * 12%), transparent),
+    inset -1.5px 2.5px 0 -2px color-mix(in srgb, #000 calc(var(--s-glass-reflex-dark) * 20%), transparent),
+    inset 0 3px 4px -2px color-mix(in srgb, #000 calc(var(--s-glass-reflex-dark) * 20%), transparent),
+    inset 2px -6.5px 1px -4px color-mix(in srgb, #000 calc(var(--s-glass-reflex-dark) * 10%), transparent),
+    0 1px 5px 0 color-mix(in srgb, #000 calc(var(--s-glass-reflex-dark) * 10%), transparent),
+    0 6px 16px 0 color-mix(in srgb, #000 calc(var(--s-glass-reflex-dark) * 8%), transparent);
+}
+.glass-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .topbar { background: var(--s-bg-topbar); }
 }
 .crumb {
   display: flex;
@@ -438,6 +504,13 @@ watch(() => route.path, closeMobile);
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* The floating topbar's band (8 top + 52 + 8): at rest the page starts below it, and
+     scrolled content slides under the glass. */
+  padding-top: 68px;
+  /* The 8 px gap above the bar would show the content scrolling through it; the mask cuts
+     it at the bar's top edge, without painting a fake strip over the ambient. */
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0 7px, #000 9px);
+  mask-image: linear-gradient(to bottom, transparent 0 7px, #000 9px);
 }
 .page-content {
   width: 100%;
@@ -495,7 +568,7 @@ watch(() => route.path, closeMobile);
   }
   .is-mobile-open .scrim { opacity: 1; pointer-events: auto; }
   .brand-close { display: grid; place-items: center; }
-  .topbar { margin: 8px 8px 0; }
+  .topbar { left: 8px; }
   .page-content { padding: 16px 8px 32px; }
   .crumb-root, .crumb-sep { display: none; }
   .core-chip { display: none; }

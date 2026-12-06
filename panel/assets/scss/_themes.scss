@@ -7,6 +7,8 @@
   --s-bg-overlay: rgba(0, 0, 0, 0.7);
   --s-bg-input: #0a0a18;
   --s-bg-sidebar: #06060e;
+  --s-glass-reflex-light: 0.3;
+  --s-glass-reflex-dark: 2;
   --s-bg-topbar: #0c0c1a;
   --s-bg-hover: #181838;
   --s-border: #1e1e40;
@@ -57,6 +59,8 @@
   --s-bg-overlay: rgba(0, 0, 0, 0.7);
   --s-bg-input: #100810;
   --s-bg-sidebar: #0a050e;
+  --s-glass-reflex-light: 0.3;
+  --s-glass-reflex-dark: 2;
   --s-bg-topbar: #100a14;
   --s-bg-hover: #221228;
   --s-border: #2a142a;
@@ -107,6 +111,8 @@
   --s-bg-overlay: rgba(0, 0, 0, 0.4);
   --s-bg-input: #ffffff;
   --s-bg-sidebar: #ffffff;
+  --s-glass-reflex-light: 1;
+  --s-glass-reflex-dark: 1;
   --s-bg-topbar: #ffffff;
   --s-bg-hover: #f0f2f5;
   --s-border: #e0e0e0;
@@ -157,6 +163,8 @@
   --s-bg-overlay: rgba(0, 0, 0, 0.8);
   --s-bg-input: #0d0d0d;
   --s-bg-sidebar: #080808;
+  --s-glass-reflex-light: 0.3;
+  --s-glass-reflex-dark: 2;
   --s-bg-topbar: #0e0e0e;
   --s-bg-hover: #1a1a1a;
   --s-border: #1a2a1a;
@@ -211,6 +219,8 @@
   --s-bg-overlay: rgba(0, 0, 0, 0.45);
   --s-bg-input: #ffffff;
   --s-bg-sidebar: #003399;
+  --s-glass-reflex-light: 1;
+  --s-glass-reflex-dark: 1;
   --s-bg-topbar: #ece9d8;
   --s-bg-hover: #316ac5;
   --s-border: #aca899;
@@ -281,6 +291,8 @@
   --s-bg-overlay: rgba(0, 0, 0, 0.75);
   --s-bg-input: #001a33;
   --s-bg-sidebar: #001020;
+  --s-glass-reflex-light: 0.3;
+  --s-glass-reflex-dark: 2;
   --s-bg-topbar: #001c36;
   --s-bg-hover: rgba(36, 228, 242, 0.06);
   --s-border: #0a3a55;
@@ -334,6 +346,8 @@
   --s-bg-overlay: rgba(0, 0, 0, 0.85);
   --s-bg-input: #000000;
   --s-bg-sidebar: #0000d8;
+  --s-glass-reflex-light: 0.3;
+  --s-glass-reflex-dark: 2;
   --s-bg-topbar: #000000;
   --s-bg-hover: #0000d8;
   --s-border: #d8d8d8;
@@ -376,7 +390,6 @@
   --s-btn-outline: #d8d8d8;
 }
 
-
 /* ── THEME: StarCraft ─────────────────────────────────────────────────────
    Terran Dominion terminal aesthetic (starcraft-arg.vercel.app):
    near-black teal CRT, amber accent, high tracking, hexagonal cut panels.
@@ -389,6 +402,8 @@
   --s-bg-overlay: rgba(6, 9, 10, 0.92);
   --s-bg-input: #0c1214;
   --s-bg-sidebar: #080c0d;
+  --s-glass-reflex-light: 0.3;
+  --s-glass-reflex-dark: 2;
   --s-bg-topbar: #0e1417;
   --s-bg-hover: #101718;
   --s-border: #1f2a2e;
@@ -442,6 +457,8 @@
   --s-bg-overlay: rgba(0, 0, 0, 0.7);
   --s-bg-input: #2d3629;
   --s-bg-sidebar: #262f22;
+  --s-glass-reflex-light: 0.3;
+  --s-glass-reflex-dark: 2;
   --s-bg-topbar: #2d3629;
   --s-bg-hover: #56654e;
   --s-border: #4a5743;
@@ -496,6 +513,8 @@
   --s-bg-overlay: rgba(11, 12, 18, 0.82);
   --s-bg-input: #0f1018;
   --s-bg-sidebar: #0a0b11;
+  --s-glass-reflex-light: 0.3;
+  --s-glass-reflex-dark: 2;
   --s-bg-topbar: #0d0e15;
   --s-bg-hover: #1d1f2c;
   --s-border: #262838;
@@ -558,6 +577,8 @@
   --s-bg-overlay: rgb(0 0 0 / 0.28);
   --s-bg-input: #fff;
   --s-bg-sidebar: hsl(240 5.8824% 90%);
+  --s-glass-reflex-light: 1;
+  --s-glass-reflex-dark: 1;
   --s-bg-topbar: hsl(240 5.8824% 93.3333%);
   --s-bg-hover: rgb(0 0 0 / 0.055);
   --s-border: hsl(240 5.6604% 89.6078%);
@@ -608,6 +629,8 @@
   --s-bg-overlay: rgb(0 0 0 / 0.55);
   --s-bg-input: hsl(240 2.0408% 19.2157%);
   --s-bg-sidebar: hsl(240 2.6316% 14.902%);
+  --s-glass-reflex-light: 0.3;
+  --s-glass-reflex-dark: 2;
   --s-bg-topbar: hsl(240 3.4483% 11.3725%);
   --s-bg-hover: rgb(255 255 255 / 0.08);
   --s-border: hsl(240 1.7544% 22.3529%);
@@ -649,5 +672,3 @@
   --s-btn-shadow: transparent;
   --s-btn-outline: transparent;
 }
-
-
