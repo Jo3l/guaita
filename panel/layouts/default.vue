@@ -394,7 +394,11 @@ watch(() => route.path, closeMobile);
      `.content` carries the height as padding so nothing is hidden at rest. */
   position: relative;
   height: 100dvh;
-  overflow: hidden;
+  /* `hidden` is a clip at the box edge, and the bar's 16 px shadow fell exactly on it: a
+     straight cut in the 8 px gap. `clip` with a margin keeps the shell closed while the
+     shadow paints into the gap. */
+  overflow: clip;
+  overflow-clip-margin: 24px;
   display: flex;
   flex-direction: column;
   transition: margin-left 0.2s cubic-bezier(0.23, 1, 0.32, 1);

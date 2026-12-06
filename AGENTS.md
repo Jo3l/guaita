@@ -353,8 +353,11 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   edge and the topbar's left edge sit at the same distance. Both have their own background
   (`--s-bg-sidebar`, `--s-bg-topbar`) and the same border at 55 %.
 - **The shell is one screen tall and only `.content` scrolls**: `.main` is `height: 100dvh;
-  overflow: hidden` and `.content` (`flex: 1; min-height: 0; overflow-y: auto`) is the only
-  scrolling container. That way the topbar is painted once and **never moves**. With
+  overflow: clip; overflow-clip-margin: 24px` and `.content` (`flex: 1; min-height: 0;
+  overflow-y: auto`) is the only scrolling container. `hidden` closes the shell too, but it clips
+  at the box edge and the floating bar's 16 px shadow fell exactly on it: a straight cut in the
+  8 px gap. The margin lets the shadow paint there while nothing escapes. That way the topbar is
+  painted once and **never moves**. With
   `position: sticky` the bar jumped its 8 px gap when scrolling started, and with `top: 8px` the
   content showed through the gap and had to be covered. Since the scroll is no longer the window's,
   the layout resets `.content` to 0 on route change (`watch` on `route.fullPath`), or the new page
