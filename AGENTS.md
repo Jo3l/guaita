@@ -226,6 +226,9 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   the light themes, which the user rejected.
 - No SSR: `nuxt generate`. API on the same origin, no CORS.
 - Forms with "add" in a modal, tables with actions, context menus.
+- **A preference that is a switch or a select saves on change**, with no Save button: the write
+  starts when the control moves, the control locks while it is in flight, and a failed write puts
+  it back where the server has it and says why. Only the host form keeps an explicit Save.
 - `SButton` renders `type="button"` by default (`nativeType`): inside a `<form>` pass
   `native-type="submit"` and let it fire `@submit.prevent`; with `@click` as well the submit runs
   twice and **Enter does not submit** because the form has no submit button.

@@ -55,6 +55,15 @@ const route = useRoute();
 
 const tab = ref(route.query.tab === "storage" ? "storage" : "appearance");
 
+// The topbar's disk chip links here with ?tab=storage; clicking it while already on the
+// page does not remount the view, so the query has to be watched, not only read.
+watch(
+  () => route.query.tab,
+  (value) => {
+    if (value === "storage") tab.value = "storage";
+  },
+);
+
 // ─── Account: self-service TOTP enrollment ───
 const totpOpen = ref(false);
 const totpEnrollment = ref<TotpEnrollment | null>(null);
@@ -107,6 +116,12 @@ async function forgetPasskey(id: string) {
 function passkeyDate(ms: number) {
   return new Date(ms).toLocaleDateString();
 }
+
+const passkeyColumns = computed(() => [
+  { key: "name", label: t("settings.passkeyName") },
+  { key: "created", label: t("settings.passkeyCreated"), width: 150 },
+  { key: "row-actions", label: "", width: 64, align: "right" as const },
+]);
 
 function resetTotpDialog() {
   totpEnrollment.value = null;
@@ -271,11 +286,17 @@ async function loadStorage() {
   }
 }
 
+// There is no Save button: each switch and the alert threshold are written as soon as they
+// change, like the interface switches in Networking. A failed write puts the control back
+// where the server has it instead of leaving the panel lying about the state.
+let savedTimer: ReturnType<typeof setTimeout> | null = null;
+
 async function saveStorage() {
   if (!draft.value) return;
   saving.value = true;
   storageError.value = null;
   storageSaved.value = false;
+  if (savedTimer) clearTimeout(savedTimer);
   try {
     const data = await apiJson<StorageResponse>("/admin/api/system/storage", {
       method: "PUT",
@@ -284,12 +305,20 @@ async function saveStorage() {
     storage.value = data;
     draft.value = { ...data.prefs };
     storageSaved.value = true;
+    savedTimer = setTimeout(() => {
+      storageSaved.value = false;
+    }, 2500);
   } catch (err) {
     storageError.value = err instanceof Error ? err.message : String(err);
+    if (storage.value) draft.value = { ...storage.value.prefs };
   } finally {
     saving.value = false;
   }
 }
+
+onBeforeUnmount(() => {
+  if (savedTimer) clearTimeout(savedTimer);
+});
 
 function fileSize(key: string) {
   return formatBytes(disk.value?.files.find((file) => file.key === key)?.bytes ?? 0);
@@ -298,13 +327,13 @@ function fileSize(key: string) {
 function setPref(key: "access" | "traffic" | "stream" | "error", value: boolean) {
   if (!draft.value) return;
   draft.value[key] = value;
-  storageSaved.value = false;
+  void saveStorage();
 }
 
 function setAlertPercent(value: number) {
   if (!draft.value) return;
   draft.value.alert_percent = value;
-  storageSaved.value = false;
+  void saveStorage();
 }
 </script>
 
@@ -316,205 +345,221 @@ function setAlertPercent(value: number) {
       {{ $t("settings.noConnection", { error }) }}
     </SAlert>
 
-    <section class="card">
-      <STabs v-model="tab" :panes="panes" />
-
-      <STabPane name="appearance" :active="tab === 'appearance'">
-        <div class="pane">
-          <div class="field">
-            <SFormItem :label="$t('settings.themeLabel')">
-              <SSelect :model-value="currentTheme" :options="themeOptions" @update:model-value="changeTheme" />
-            </SFormItem>
-            <p class="muted small">{{ themeDescription }}</p>
-            <p class="muted small">{{ $t("settings.themeHint") }}</p>
-          </div>
-        </div>
+    <STabs v-model="tab" :panes="panes" class="settings-tabs">
+      <STabPane name="appearance" :active="tab === 'appearance'" class="pane">
+        <section class="grid">
+          <AppPanel :title="$t('settings.tabAppearance')" :subtitle="$t('settings.themeHint')">
+            <div class="field">
+              <SFormItem :label="$t('settings.themeLabel')">
+                <SSelect
+                  :model-value="currentTheme"
+                  :options="themeOptions"
+                  @update:model-value="changeTheme"
+                />
+              </SFormItem>
+              <p class="muted small">{{ themeDescription }}</p>
+            </div>
+          </AppPanel>
+        </section>
       </STabPane>
 
-      <STabPane name="language" :active="tab === 'language'">
-        <div class="pane">
-          <div class="field">
-            <SFormItem :label="$t('settings.languageLabel')">
-              <SSelect :model-value="locale" :options="languageOptions" @update:model-value="changeLocale" />
-            </SFormItem>
-            <p class="muted small">{{ $t("settings.languageHint") }}</p>
-          </div>
-        </div>
+      <STabPane name="language" :active="tab === 'language'" class="pane">
+        <section class="grid">
+          <AppPanel :title="$t('settings.tabLanguage')" :subtitle="$t('settings.languageHint')">
+            <div class="field">
+              <SFormItem :label="$t('settings.languageLabel')">
+                <SSelect
+                  :model-value="locale"
+                  :options="languageOptions"
+                  @update:model-value="changeLocale"
+                />
+              </SFormItem>
+            </div>
+          </AppPanel>
+        </section>
       </STabPane>
 
-      <STabPane name="storage" :active="tab === 'storage'">
-        <div class="pane">
+      <STabPane name="storage" :active="tab === 'storage'" class="pane">
+        <section class="grid">
           <SAlert v-if="storageError" variant="error" closable>
             {{ $t("settings.storageSaveError", { error: storageError }) }}
           </SAlert>
-          <SAlert v-if="storageSaved" variant="success" closable>
-            {{ $t("settings.storageSaved") }}
-          </SAlert>
-          <template v-if="draft">
-            <SAlert
-              v-if="disk && disk.level !== 'ok'"
-              :variant="disk.level === 'critical' ? 'error' : 'warning'"
-            >
+
+          <AppPanel :title="$t('settings.panelDisk')" :subtitle="$t('settings.panelDiskSub')">
+            <SAlert v-if="disk && disk.level !== 'ok'" :variant="disk.level === 'critical' ? 'error' : 'warning'">
               {{ $t("settings.storageLow", { free: formatBytes(disk.avail_bytes), path: disk.path }) }}
             </SAlert>
 
-            <div class="field">
-              <SFormItem :label="$t('settings.storageAlertAt')">
-                <SSelect
-                  :model-value="draft.alert_percent"
-                  :options="alertOptions"
-                  :number="true"
-                  :disabled="!canEdit"
-                  @update:model-value="setAlertPercent(Number($event))"
-                />
-              </SFormItem>
-              <p class="muted small">{{ $t("settings.storageAlertHint") }}</p>
-            </div>
+            <template v-if="draft">
+              <div class="field">
+                <SFormItem :label="$t('settings.storageAlertAt')">
+                  <SSelect
+                    :model-value="draft.alert_percent"
+                    :options="alertOptions"
+                    :number="true"
+                    :disabled="!canEdit || saving"
+                    @update:model-value="setAlertPercent(Number($event))"
+                  />
+                </SFormItem>
+                <p class="muted small">{{ $t("settings.storageAlertHint") }}</p>
+              </div>
 
-            <div v-if="disk" class="usage">
-              <div class="usage-bar">
-                <div class="usage-fill" :class="disk.level" :style="{ width: `${disk.used_percent}%` }" />
+              <div v-if="disk" class="usage">
+                <div class="usage-bar">
+                  <div class="usage-fill" :class="disk.level" :style="{ width: `${disk.used_percent}%` }" />
+                </div>
+                <div class="usage-legend">
+                  <span>
+                    {{ $t("settings.storageUsed", {
+                      used: formatBytes(disk.used_bytes),
+                      total: formatBytes(disk.total_bytes),
+                    }) }}
+                  </span>
+                  <span>{{ $t("settings.storageFree", { free: formatBytes(disk.avail_bytes) }) }}</span>
+                </div>
+                <p class="muted small">{{ $t("settings.storagePath", { path: disk.path }) }}</p>
               </div>
-              <div class="usage-legend">
-                <span>
-                  {{ $t("settings.storageUsed", {
-                    used: formatBytes(disk.used_bytes),
-                    total: formatBytes(disk.total_bytes),
-                  }) }}
-                </span>
-                <span>{{ $t("settings.storageFree", { free: formatBytes(disk.avail_bytes) }) }}</span>
-              </div>
-              <p class="muted small">{{ $t("settings.storagePath", { path: disk.path }) }}</p>
-            </div>
-            <p v-else class="muted small">{{ $t("settings.storageUnavailable") }}</p>
+              <p v-else class="muted small">{{ $t("settings.storageUnavailable") }}</p>
+            </template>
+            <p v-else class="muted small">{{ $t("settings.querying") }}</p>
+          </AppPanel>
 
-            <div class="log-list">
-              <div class="log-row">
-                <div class="log-text">
-                  <strong>{{ $t("settings.storageAccess") }} <span class="size">{{ fileSize("access") }}</span></strong>
-                  <small class="muted">{{ $t("settings.storageAccessHint") }}</small>
-                </div>
-                <SSwitch :model-value="draft.access" :disabled="!canEdit" @update:model-value="setPref('access', $event)" />
-              </div>
-              <div class="log-row">
-                <div class="log-text">
-                  <strong>{{ $t("settings.storageTraffic") }} <span class="size">{{ fileSize("traffic") }}</span></strong>
-                  <small class="muted">{{ $t("settings.storageTrafficHint") }}</small>
-                </div>
-                <SSwitch :model-value="draft.traffic" :disabled="!canEdit" @update:model-value="setPref('traffic', $event)" />
-              </div>
-              <div class="log-row">
-                <div class="log-text">
-                  <strong>{{ $t("settings.storageStream") }} <span class="size">{{ fileSize("stream") }}</span></strong>
-                  <small class="muted">{{ $t("settings.storageStreamHint") }}</small>
-                </div>
-                <SSwitch :model-value="draft.stream" :disabled="!canEdit" @update:model-value="setPref('stream', $event)" />
-              </div>
-              <div class="log-row">
-                <div class="log-text">
-                  <strong>{{ $t("settings.storageError") }} <span class="size">{{ fileSize("error") }}</span></strong>
-                  <small class="muted">{{ $t("settings.storageErrorHint") }}</small>
-                </div>
-                <SSwitch :model-value="draft.error" :disabled="!canEdit" @update:model-value="setPref('error', $event)" />
-              </div>
-            </div>
-            <p class="muted small">{{ $t("settings.storageHint") }}</p>
-
-            <div>
-              <SButton
-                :label="$t('common.save')"
-                icon="mdi-content-save"
-                :loading="saving"
-                :disabled="!canEdit"
-                @click="saveStorage"
+          <AppPanel :title="$t('settings.panelLogs')" :subtitle="$t('settings.panelLogsSub')">
+            <template #actions>
+              <STag v-if="storageSaved" size="sm" variant="success">{{ $t("settings.storageSaved") }}</STag>
+            </template>
+            <template v-if="draft">
+              <HostOptionRow
+                :label="$t('settings.storageAccess')"
+                :note="fileSize('access')"
+                :description="$t('settings.storageAccessHint')"
+                :model-value="draft.access"
+                :disabled="!canEdit || saving"
+                @update:model-value="setPref('access', $event)"
               />
-            </div>
-          </template>
-          <p v-else class="muted small">{{ $t("settings.querying") }}</p>
-        </div>
+              <HostOptionRow
+                :label="$t('settings.storageTraffic')"
+                :note="fileSize('traffic')"
+                :description="$t('settings.storageTrafficHint')"
+                :model-value="draft.traffic"
+                :disabled="!canEdit || saving"
+                @update:model-value="setPref('traffic', $event)"
+              />
+              <HostOptionRow
+                :label="$t('settings.storageStream')"
+                :note="fileSize('stream')"
+                :description="$t('settings.storageStreamHint')"
+                :model-value="draft.stream"
+                :disabled="!canEdit || saving"
+                @update:model-value="setPref('stream', $event)"
+              />
+              <HostOptionRow
+                :label="$t('settings.storageError')"
+                :note="fileSize('error')"
+                :description="$t('settings.storageErrorHint')"
+                :model-value="draft.error"
+                :disabled="!canEdit || saving"
+                @update:model-value="setPref('error', $event)"
+              />
+
+              <p class="muted small">{{ $t("settings.storageHint") }}</p>
+            </template>
+            <p v-else class="muted small">{{ $t("settings.querying") }}</p>
+          </AppPanel>
+        </section>
       </STabPane>
 
-      <STabPane name="account" :active="tab === 'account'">
-        <div class="pane">
-          <div class="rows">
-            <div class="row">
-              <span class="muted">{{ $t("settings.email") }}</span>
-              <span>{{ state.email ?? "—" }}</span>
-            </div>
-            <div class="row">
-              <span class="muted">{{ $t("settings.totpCode") }}</span>
-              <STag :variant="state.totp_enabled ? 'success' : 'default'">
-                {{ state.totp_enabled ? $t("settings.totpEnabled") : $t("settings.totpDisabled") }}
-              </STag>
+      <STabPane name="account" :active="tab === 'account'" class="pane">
+        <section class="grid">
+          <AppPanel :title="$t('settings.tabAccount')" :subtitle="$t('settings.accountSub')">
+            <dl class="facts">
+              <dt>{{ $t("settings.email") }}</dt>
+              <dd>{{ state.email ?? "—" }}</dd>
+              <dt>{{ $t("settings.totpCode") }}</dt>
+              <dd>
+                <span class="inline">
+                  <STag :variant="state.totp_enabled ? 'success' : 'default'">
+                    {{ state.totp_enabled ? $t("settings.totpEnabled") : $t("settings.totpDisabled") }}
+                  </STag>
+                  <SButton
+                    v-if="!state.dev"
+                    size="sm"
+                    :variant="state.totp_enabled ? 'danger' : 'primary'"
+                    :label="state.totp_enabled ? $t('settings.totpDisable') : $t('settings.totpEnable')"
+                    @click="state.totp_enabled ? openTotpDisable() : openTotp()"
+                  />
+                </span>
+              </dd>
+            </dl>
+            <SAlert v-if="totpNotice" variant="success">{{ totpNotice }}</SAlert>
+            <p class="muted small">{{ $t("settings.totpHint") }}</p>
+            <p class="muted small">{{ $t("settings.passwordNote") }}</p>
+          </AppPanel>
+
+          <AppPanel :title="$t('settings.passkeysTitle')" :subtitle="$t('settings.passkeyHint')">
+            <template #actions>
               <SButton
                 v-if="!state.dev"
                 size="sm"
-                :variant="state.totp_enabled ? 'danger' : 'primary'"
-                :label="state.totp_enabled ? $t('settings.totpDisable') : $t('settings.totpEnable')"
-                @click="state.totp_enabled ? openTotpDisable() : openTotp()"
+                variant="primary"
+                icon="mdi-plus"
+                :label="$t('settings.passkeyAdd')"
+                :disabled="!passkeySupported"
+                @click="openPasskey"
               />
-            </div>
-          </div>
-          <SAlert v-if="totpNotice" variant="success">{{ totpNotice }}</SAlert>
-          <p class="muted small">{{ $t("settings.totpHint") }}</p>
-          <p class="muted small">{{ $t("settings.passwordNote") }}</p>
+            </template>
+            <SAlert v-if="passkeyNotice" variant="success">{{ passkeyNotice }}</SAlert>
+            <SAlert v-if="passkeyError" variant="error">{{ passkeyError }}</SAlert>
 
-          <h3 class="section">{{ $t("settings.passkeysTitle") }}</h3>
-          <div class="row">
-            <span class="muted">{{ $t("settings.passkeys") }}</span>
-            <STag :variant="passkeys.length ? 'success' : 'default'">
-              {{ passkeys.length ? $t("settings.passkeyCount", { n: passkeys.length }) : $t("settings.passkeyNone") }}
-            </STag>
-            <SButton
-              v-if="!state.dev"
-              size="sm"
-              variant="primary"
-              :label="$t('settings.passkeyAdd')"
-              :disabled="!passkeySupported"
-              @click="openPasskey"
-            />
-          </div>
-          <div v-for="key in passkeys" :key="key.id" class="row passkey-row">
-            <span>{{ key.name }}</span>
-            <span class="muted small">{{ passkeyDate(key.created_ms) }}</span>
-            <SButton size="sm" variant="danger" :label="$t('common.delete')" @click="forgetPasskey(key.id)" />
-          </div>
-          <SAlert v-if="passkeyNotice" variant="success">{{ passkeyNotice }}</SAlert>
-          <SAlert v-if="passkeyError" variant="error">{{ passkeyError }}</SAlert>
-          <p class="muted small">{{ $t("settings.passkeyHint") }}</p>
-          <p v-if="!passkeySupported" class="muted small">{{ $t("settings.passkeyUnsupported") }}</p>
-        </div>
+            <STable :data="passkeys" :columns="passkeyColumns" row-key="id">
+              <template #cell-name="{ row }">
+                <span class="inline">
+                  <span class="mdi mdi-key-chain-variant lead" />
+                  <strong>{{ row.name }}</strong>
+                </span>
+              </template>
+              <template #cell-created="{ row }">
+                <span class="muted small">{{ passkeyDate(row.created_ms) }}</span>
+              </template>
+              <template #cell-row-actions="{ row }">
+                <SButton
+                  size="mini"
+                  variant="danger"
+                  icon="mdi-delete-outline"
+                  :title="$t('common.delete')"
+                  @click="forgetPasskey(row.id)"
+                />
+              </template>
+              <template #empty>{{ $t("settings.passkeyNone") }}</template>
+            </STable>
+
+            <p v-if="!passkeySupported" class="muted small">{{ $t("settings.passkeyUnsupported") }}</p>
+          </AppPanel>
+        </section>
       </STabPane>
 
-      <STabPane name="about" :active="tab === 'about'">
-        <div class="pane">
-          <p class="muted small">{{ $t("settings.product") }}</p>
-          <div v-if="health" class="rows">
-            <div class="row">
-              <span class="muted">{{ $t("settings.status") }}</span>
-              <STag :variant="health.status === 'ok' ? 'success' : 'danger'">{{ health.status }}</STag>
-            </div>
-            <div class="row">
-              <span class="muted">{{ $t("settings.version") }}</span>
-              <span>{{ health.name }} {{ health.version }}</span>
-            </div>
-            <div v-if="nginx" class="row">
-              <span class="muted">{{ $t("settings.nginxVersion") }}</span>
-              <span>{{ (nginx.version ?? $t("settings.noData")).replace("nginx version: ", "") }}</span>
-            </div>
-            <div class="row">
-              <span class="muted">{{ $t("settings.license") }}</span>
-              <span>{{ health.license }}</span>
-            </div>
-            <div class="row">
-              <span class="muted">{{ $t("settings.uptime") }}</span>
-              <span>{{ uptime(health.uptime_s) }}</span>
-            </div>
-          </div>
-          <div v-else class="muted small">{{ loading ? $t("settings.querying") : $t("settings.noData") }}</div>
-        </div>
+      <STabPane name="about" :active="tab === 'about'" class="pane">
+        <section class="grid">
+          <AppPanel :title="$t('settings.tabAbout')" :subtitle="$t('settings.product')">
+            <dl v-if="health" class="facts">
+              <dt>{{ $t("settings.status") }}</dt>
+              <dd>
+                <STag :variant="health.status === 'ok' ? 'success' : 'danger'">{{ health.status }}</STag>
+              </dd>
+              <dt>{{ $t("settings.version") }}</dt>
+              <dd>{{ health.name }} {{ health.version }}</dd>
+              <dt v-if="nginx">{{ $t("settings.nginxVersion") }}</dt>
+              <dd v-if="nginx">{{ (nginx.version ?? $t("settings.noData")).replace("nginx version: ", "") }}</dd>
+              <dt>{{ $t("settings.license") }}</dt>
+              <dd>{{ health.license }}</dd>
+              <dt>{{ $t("settings.uptime") }}</dt>
+              <dd>{{ uptime(health.uptime_s) }}</dd>
+            </dl>
+            <p v-else class="muted small">{{ loading ? $t("settings.querying") : $t("settings.noData") }}</p>
+          </AppPanel>
+        </section>
       </STabPane>
-    </section>
+    </STabs>
 
     <SDialog v-model="passkeyOpen" :title="$t('settings.passkeyAddTitle')">
       <form class="form" @submit.prevent="confirmPasskey">
@@ -600,33 +645,32 @@ function setAlertPercent(value: number) {
 
 <style scoped>
 .page { display: grid; gap: 16px; }
-.head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.head h1 { margin: 0 0 2px; font-size: 20px; }
-.head p { margin: 0; font-size: 13px; }
-.actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.card {
-  background: var(--s-bg-surface);
-  border: 1px solid var(--s-border);
-  border-radius: 14px;
-  box-shadow: var(--s-shadow);
-  padding: 16px 18px;
-  max-width: 720px;
-}
-.block-alert { max-width: 720px; }
-.pane { display: grid; gap: 10px; padding-top: 14px; }
-.field { display: grid; gap: 6px; max-width: 320px; }
+.block-alert { margin: 0; }
+.settings-tabs :deep(.s-tabs__content) { padding: 16px 0 0; }
+.pane { display: grid; gap: 16px; }
+.grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); }
+.field { display: grid; gap: 8px; max-width: 380px; }
 .muted { color: var(--s-text-secondary); }
 .small { font-size: 12px; }
-.rows { display: grid; gap: 6px; }
-.row { display: flex; align-items: center; gap: 10px; font-size: 13px; }
-.section { margin: 8px 0 0; font-size: 14px; }
-.passkey-row { padding: 4px 0; border-top: 1px solid var(--s-border); }
-.row .muted { min-width: 120px; }
+.inline { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.lead { color: var(--s-text-muted); font-size: 16px; }
 .form { display: grid; gap: 10px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
-/* Log partition usage */
-.usage { display: grid; gap: 6px; }
+/* Label/value pairs: the account details and the core data of About. */
+.facts {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: 10px 16px;
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+.facts dt { color: var(--s-text-secondary); }
+.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.facts code { font-family: var(--s-font-mono, ui-monospace, monospace); font-size: 12px; }
+
+/* Partition usage */
+.usage { display: grid; gap: 6px; margin-top: 14px; }
 .usage-bar {
   height: 8px;
   border-radius: 5px;
@@ -650,35 +694,4 @@ function setAlertPercent(value: number) {
   font-variant-numeric: tabular-nums;
 }
 .usage p { margin: 0; }
-.usage code {
-  font-family: var(--s-font-mono, ui-monospace, monospace);
-  font-size: 11.5px;
-  word-break: break-all;
-}
-
-/* One row per log file */
-.log-list {
-  display: grid;
-  border: 1px solid var(--s-border);
-  border-radius: 10px;
-  overflow: hidden;
-}
-.log-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 10px 12px;
-}
-.log-row + .log-row { border-top: 1px solid var(--s-border); }
-.log-text { display: grid; gap: 2px; min-width: 0; }
-.log-text strong { font-size: 13px; font-weight: 600; }
-.log-text small { font-size: 11.5px; line-height: 1.35; }
-.log-text .size {
-  margin-left: 6px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--s-text-muted);
-  font-variant-numeric: tabular-nums;
-}
 </style>

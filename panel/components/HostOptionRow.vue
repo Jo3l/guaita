@@ -4,6 +4,7 @@
     <div class="option-text">
       <div class="option-title">
         <span>{{ label }}</span>
+        <span v-if="note" class="option-note">{{ note }}</span>
         <span v-if="locked" class="option-lock">
           <span class="mdi mdi-lock-outline" />
           {{ locked }}
@@ -25,12 +26,14 @@ withDefaults(
     label: string;
     /** Plain-language explanation of what the switch does, for non-technical users. */
     description: string;
+    /** Small muted value beside the title, e.g. the size of a file. */
+    note?: string;
     modelValue: boolean;
     disabled?: boolean;
     /** Why it cannot be changed right now, e.g. "Requires HTTPS". */
     locked?: string;
   }>(),
-  { disabled: false, locked: "" },
+  { disabled: false, locked: "", note: "" },
 );
 
 const emit = defineEmits<{ "update:modelValue": [val: boolean] }>();
@@ -65,6 +68,12 @@ const emit = defineEmits<{ "update:modelValue": [val: boolean] }>();
   font-size: 12px;
   line-height: 1.45;
   color: var(--s-text-secondary);
+}
+.option-note {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--s-text-muted);
+  font-variant-numeric: tabular-nums;
 }
 .option-lock {
   display: inline-flex;
