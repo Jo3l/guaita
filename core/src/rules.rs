@@ -4,13 +4,18 @@
 //!
 //! Two families in the same model, because in practice they are the same thing:
 //!
-//! - **By attributes**: evaluated when the request arrives (method, path, query, agent).
-//! - **By behaviour**: evaluated when the response arrives (status) and counted per IP over a
-//!   sliding window, like fail2ban's `findtime`/`maxretry`/`bantime`.
+//! - **By attributes**: evaluated against the request (method, path, query, agent).
+//! - **By behaviour**: evaluated on the response status and counted per IP over a sliding window,
+//!   like fail2ban's `findtime`/`maxretry`/`bantime`.
 //!
-//! The `builtin` rules ship seeded (common exploits, scanners, login brute force). They can be
-//! disabled or edited, but not deleted: they are the living documentation of what the engine can
-//! do.
+//! Where they run depends on what the action needs. Banning and logging are decided after the
+//! response, so they read nginx's traffic log and work on every host ([`RuleStore::observe_log`]);
+//! blocking, answering, redirecting and rewriting have to cut the request before it reaches the
+//! app, so they need the core in the path (`inspect: on`) and never run from the log.
+//!
+//! The `builtin` rules ship seeded (common exploits, login brute force, the 404 storm of a
+//! directory scanner and known scanners). They can be disabled or edited, but not deleted: they
+//! are the living documentation of what the engine can do.
 //!
 //! Live state (counters, bans, recent samples) lives in memory; rules and bans are persisted to
 //! JSON next to `hosts.json` so they survive a restart.
@@ -24,8 +29,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-
-use crate::flows::FlowSummary;
 
 /// Rule cap: nothing beyond this is checked on the hot path.
 pub const MAX_RULES: usize = 200;
@@ -90,6 +93,14 @@ impl ActionKind {
 
     fn can_run_on_response(self) -> bool {
         matches!(self, ActionKind::Ban | ActionKind::Log)
+    }
+
+    /// Whether the core has to be in the request path for this action to be possible. Banning
+    /// and logging are decided after the response and work from nginx's log alone; blocking,
+    /// answering, redirecting and rewriting the body have to cut before (or shape) it, so they
+    /// only exist on hosts with `inspect: on`.
+    pub fn needs_inspection(self) -> bool {
+        !self.can_run_on_response()
     }
 }
 
@@ -321,6 +332,21 @@ impl Rewrite {
     }
 }
 
+/// One request for the simulator: the same fields whether it comes from the core's flows or from
+/// a line of nginx's log, which is what lets a rule be tried on hosts without inspection.
+#[derive(Debug, Clone, Default)]
+pub struct RequestSample {
+    pub host_id: String,
+    pub method: String,
+    /// Path, with the query appended when the source only has one string (the flows).
+    pub path: String,
+    pub query: String,
+    pub client_ip: String,
+    pub agent: String,
+    pub status: Option<u16>,
+    pub at_ms: u64,
+}
+
 /// What the data plane needs to rewrite a given response.
 pub struct RewritePlan {
     pub rewrites: Vec<Rewrite>,
@@ -550,21 +576,39 @@ impl RuleStore {
     pub fn load(rules_path: &Path, bans_path: &Path) -> RuleStore {
         let (loaded, bindings) = read_rules_file(rules_path);
         let seeded = loaded.is_empty();
+        // The builtins this file already knew: anything else it is about to receive is new here.
+        let known: Vec<String> = loaded
+            .iter()
+            .filter(|rule| rule.builtin && rule.is_global())
+            .map(|rule| rule.id.clone())
+            .collect();
         let mut rules = if seeded { builtin_rules() } else { loaded };
         // A new version may bring example rules the file does not have yet.
+        let mut added: Vec<String> = Vec::new();
         for builtin in builtin_rules() {
             if !rules.iter().any(|rule| rule.id == builtin.id) {
+                if builtin.builtin && builtin.is_global() {
+                    added.push(builtin.id.clone());
+                }
                 rules.push(builtin);
             }
         }
-        // Name and description of builtin rules are product text: if the file carries an
-        // old revision, the text is refreshed without touching conditions, action or state.
+        // Name and description of builtin rules are product text: if the file carries an old
+        // revision, the text is refreshed. Conditions are only repaired when the stored copy still
+        // carries the previous factory ones: then nobody edited them.
         let mut refreshed = false;
         for builtin in builtin_rules() {
-            if let Some(stored) = rules.iter_mut().find(|rule| rule.id == builtin.id)
-                && stored.builtin
-                && stored.builtin_rev < builtin.builtin_rev
-            {
+            let Some(stored) = rules
+                .iter_mut()
+                .find(|rule| rule.id == builtin.id && rule.builtin)
+            else {
+                continue;
+            };
+            if previous_conditions(&builtin.id).is_some_and(|legacy| stored.when == legacy) {
+                stored.when = builtin.when.clone();
+                refreshed = true;
+            }
+            if stored.builtin_rev < builtin.builtin_rev {
                 stored.name = builtin.name;
                 stored.description = builtin.description;
                 stored.builtin_rev = builtin.builtin_rev;
@@ -587,12 +631,17 @@ impl RuleStore {
                 .collect();
             inner.strikes = file.strikes;
         }
+        // A host that still carries the whole builtin set never curated it: the rules that arrive
+        // in this version are bound there too, or an existing installation would never see them.
+        // A host with a hand-picked list is left alone; the panel offers the new rule in its
+        // Actions tab.
+        let adopted = !seeded && adopt_new_builtins(&mut inner, &known, &added);
         let store = RuleStore {
             rules_path: rules_path.to_path_buf(),
             bans_path: bans_path.to_path_buf(),
             inner: Mutex::new(inner),
         };
-        if seeded || refreshed || !rules_path.exists() {
+        if seeded || refreshed || adopted || !rules_path.exists() {
             store.persist_rules();
         }
         store
@@ -987,7 +1036,27 @@ impl RuleStore {
     }
 
     /// Evaluates the response rules (fail2ban-style counters) and returns the new ban, if any.
+    ///
+    /// This is the fallback used while the traffic log is off: with the log on,
+    /// [`Self::observe_log`] is the one that counts and this path would double every hit.
     pub fn observe_response(&self, req: &RequestInfo<'_>, status: u16) -> Option<Ban> {
+        self.count(req, status, false)
+    }
+
+    /// Feeds a request nginx already wrote to its traffic log.
+    ///
+    /// The log is the source for the status rules on **every** host, inspected or not: it is the
+    /// only place where nginx's own `401` (the basic auth of the Access lists) and the traffic of
+    /// hosts without inspection appear. The attribute rules whose action can wait for the
+    /// response (ban, log) are evaluated here too, but only for hosts the core does not inspect:
+    /// on an inspected host the request already went through [`Self::check_request`] and would
+    /// count twice.
+    pub fn observe_log(&self, req: &RequestInfo<'_>, status: u16, inspected: bool) -> Option<Ban> {
+        self.count(req, status, !inspected)
+    }
+
+    /// `attribute`: also the request rules whose action is decided after the response.
+    fn count(&self, req: &RequestInfo<'_>, status: u16, attribute: bool) -> Option<Ban> {
         if is_allowlisted(req.client_ip) {
             return None;
         }
@@ -1000,9 +1069,13 @@ impl RuleStore {
             .enumerate()
             .filter(|(_, compiled)| {
                 let rule = &compiled.rule;
-                applies(&inner.bindings, rule, req.host_id)
-                    && rule.is_response_rule()
-                    && rule.when.status.contains(&status)
+                if rule.is_dom() || !applies(&inner.bindings, rule, req.host_id) {
+                    return false;
+                }
+                if rule.is_response_rule() {
+                    return rule.when.status.contains(&status);
+                }
+                attribute && !rule.action.kind.needs_inspection()
             })
             .map(|(index, _)| index)
             .collect();
@@ -1114,8 +1187,8 @@ impl RuleStore {
         })
     }
 
-    /// Tests a rule against flows already seen, without touching counters or bans.
-    pub fn simulate(&self, id: &str, flows: &[FlowSummary]) -> Result<Value, String> {
+    /// Tests a rule against requests already seen, without touching counters or bans.
+    pub fn simulate(&self, id: &str, samples: &[RequestSample]) -> Result<Value, String> {
         let (compiled, bindings) = {
             let inner = self.inner.lock().unwrap();
             let found = inner
@@ -1133,29 +1206,34 @@ impl RuleStore {
 
         let mut per_ip: HashMap<String, Vec<u64>> = HashMap::new();
         let mut matches = 0usize;
-        for flow in flows {
-            if !applies(&bindings, rule, &flow.host_id) {
+        for sample in samples {
+            if !applies(&bindings, rule, &sample.host_id) {
                 continue;
             }
-            // The summary stores `path` with the query: it is split here to apply both conditions.
-            let (path, query) = flow
-                .path
-                .split_once('?')
-                .unwrap_or((flow.path.as_str(), ""));
+            // The flows carry the query inside `path`; the log has it apart. Either way both
+            // conditions see the right piece.
+            let (path, query) = if sample.query.is_empty() {
+                sample
+                    .path
+                    .split_once('?')
+                    .unwrap_or((sample.path.as_str(), ""))
+            } else {
+                (sample.path.as_str(), sample.query.as_str())
+            };
             let req = RequestInfo {
-                host_id: &flow.host_id,
-                method: &flow.method,
+                host_id: &sample.host_id,
+                method: &sample.method,
                 path,
                 query,
-                client_ip: &flow.client_ip,
-                user_agent: "",
+                client_ip: &sample.client_ip,
+                user_agent: &sample.agent,
             };
             if !matches_request(&compiled, &req) {
                 continue;
             }
             // Non-empty status = filter (response rules and DOM rules with a status).
             if !rule.when.status.is_empty() {
-                let counts = flow
+                let counts = sample
                     .status
                     .map(|status| rule.when.status.contains(&status))
                     .unwrap_or(false);
@@ -1164,10 +1242,15 @@ impl RuleStore {
                 }
             }
             matches += 1;
+            // The allowlist (loopback and private ranges) always wins: the line matches, but the
+            // IP behind it can never be banned, so it is not offered as an offender.
+            if is_allowlisted(&sample.client_ip) {
+                continue;
+            }
             per_ip
-                .entry(flow.client_ip.clone())
+                .entry(sample.client_ip.clone())
                 .or_default()
-                .push(flow.started_at_ms);
+                .push(sample.at_ms);
         }
 
         let mut offenders: Vec<Value> = Vec::new();
@@ -1193,7 +1276,7 @@ impl RuleStore {
         });
         Ok(json!({
             "rule_id": rule.id,
-            "flows": flows.len(),
+            "flows": samples.len(),
             "matches": matches,
             "threshold": rule.threshold,
             "window_s": rule.window_s,
@@ -1661,6 +1744,36 @@ fn read_rules_file(path: &Path) -> (Vec<Rule>, HashMap<String, Vec<Binding>>) {
     (rules, bindings)
 }
 
+/// Enables the builtins introduced in this version on the hosts that carry every builtin the file
+/// already had. Returns whether anything changed.
+fn adopt_new_builtins(inner: &mut Inner, known: &[String], added: &[String]) -> bool {
+    if known.is_empty() || added.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for bindings in inner.bindings.values_mut() {
+        let carries_the_set = known
+            .iter()
+            .all(|id| bindings.iter().any(|binding| &binding.rule_id == id));
+        if !carries_the_set {
+            continue;
+        }
+        for id in added {
+            if bindings.iter().any(|binding| &binding.rule_id == id) {
+                continue;
+            }
+            bindings.push(Binding {
+                rule_id: id.clone(),
+                enabled: true,
+                dry_run: None,
+                action: None,
+            });
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn compile_all(rules: &[Rule]) -> Vec<Compiled> {
     rules
         .iter()
@@ -1674,7 +1787,7 @@ fn compile_all(rules: &[Rule]) -> Vec<Compiled> {
 
 /// Version of the builtin rule text. Bumping it when names or descriptions are touched makes
 /// existing installations adopt the new text at startup.
-const BUILTIN_REV: u32 = 1;
+const BUILTIN_REV: u32 = 3;
 
 fn rule(
     id: &str,
@@ -1703,16 +1816,16 @@ fn rule(
 }
 
 /// The rules that ship with the product. They answer "what can I do with this?":
-/// the common exploits from Nginx Proxy Manager, the fail2ban login case and a
-/// simulated example of known scanners.
+/// the common exploits from Nginx Proxy Manager, the fail2ban login case, the 404 storm of a
+/// directory scanner and a simulated example of known scanners.
 pub fn builtin_rules() -> Vec<Rule> {
     let mut list = vec![
         rule(
             "exploits-paths",
             "Exploits · files and sensitive paths",
-            "Closes what no site should ever serve: .git, .env, .htaccess, backups and database admin panels. It is the Nginx Proxy Manager “block common exploits” equivalent, but visible and editable.",
+            "Closes what no site should ever serve: .git, .env, .htaccess, backups and database admin panels, at the root of the site or under any prefix (/blog/.env, /app/phpmyadmin). It is the Nginx Proxy Manager \"block common exploits\" equivalent, but visible and editable.",
             Conditions {
-                path: r"(?i)(^|/)\.(git|svn|hg|env|ds_store|htaccess|htpasswd|npmrc|aws)(/|$)|/(wp-config\.php|configuration\.php|settings\.py|backup\.(sql|zip|tar\.gz)|dump\.sql|database\.sql)$|^(/phpmyadmin|/pma|/myadmin|/adminer|/dbadmin)(/|$)".to_string(),
+                path: r"(?i)(^|/)\.(git|svn|hg|env|ds_store|htaccess|htpasswd|npmrc|aws)(/|$)|(^|/)(wp-config\.php|configuration\.php|settings\.py|backup\.(sql|zip|tar\.gz)|dump\.sql|database\.sql)$|(^|/)(phpmyadmin|pma|myadmin|adminer|dbadmin)(/|$)".to_string(),
                 ..Conditions::default()
             },
             0,
@@ -1772,9 +1885,12 @@ pub fn builtin_rules() -> Vec<Rule> {
         rule(
             "login-bruteforce",
             "Login brute force",
-            "Three authentication failures (401/403/429) from the same IP within half an hour → 1 h ban, escalating to 6 h, 24 h and 7 days on repeat. The classic fail2ban case: maxretry 3, findtime 30m, bantime.increment.",
+            "Three authentication failures (401/403/429) from the same IP within half an hour → 1 h ban, escalating to 6 h, 24 h and 7 days on repeat. The classic fail2ban case: maxretry 3, findtime 30m, bantime.increment. \
+             The logins are matched wherever they sit in the path (/login, /app/login, /mi-app/api/login), \
+             and nginx's own 401 (the basic auth of the Access lists) counts too, because the rule reads \
+             nginx's log.",
             Conditions {
-                path: r"(?i)^/(login|signin|sign-in|admin|administrator|wp-login\.php|wp-admin|user/login|api/auth/login|api/login)(/|\?|$)".to_string(),
+                path: r"(?i)(^|/)(login|signin|sign-in|admin|administrator|wp-login\.php|wp-admin|user/login|api/auth/login|api/login)(/|$)".to_string(),
                 status: vec![401, 403, 429],
                 ..Conditions::default()
             },
@@ -1785,6 +1901,29 @@ pub fn builtin_rules() -> Vec<Rule> {
                 ttl_s: 3600,
                 escalate: vec![3600, 21_600, 86_400, 604_800],
                 max_per_day: 3,
+                ..Action::default()
+            },
+        ),
+        rule(
+            "scanner-404-storm",
+            "Directory scanning (404 storm)",
+            "The same IP collecting 20 `not found` responses within 10 minutes → 1 h ban, \
+             escalating to 6 h, 24 h and 7 days. A directory scanner (gobuster, feroxbuster, \
+             dirsearch, the fuzzing templates of nuclei) asks for paths that do not exist and \
+             leaves a trail of 404s behind it; a real visitor rarely reaches twenty in ten \
+             minutes. If your site carries plenty of broken links, raise the threshold before \
+             trusting it, or run it in simulation first.",
+            Conditions {
+                status: vec![404],
+                ..Conditions::default()
+            },
+            20,
+            600,
+            Action {
+                kind: ActionKind::Ban,
+                ttl_s: 3600,
+                escalate: vec![3600, 21_600, 86_400, 604_800],
+                max_per_day: 2,
                 ..Action::default()
             },
         ),
@@ -1812,6 +1951,24 @@ pub fn builtin_rules() -> Vec<Rule> {
         scanner.dry_run = true;
     }
     list
+}
+
+/// Factory conditions of a builtin from an earlier revision. A stored copy that still carries them
+/// was never edited —the engine has no other way to tell— so it adopts the current ones when the
+/// product changes them; a rule someone tuned is left alone.
+fn previous_conditions(id: &str) -> Option<Conditions> {
+    match id {
+        "login-bruteforce" => Some(Conditions {
+            path: r"(?i)^/(login|signin|sign-in|admin|administrator|wp-login\.php|wp-admin|user/login|api/auth/login|api/login)(/|\?|$)".to_string(),
+            status: vec![401, 403, 429],
+            ..Conditions::default()
+        }),
+        "exploits-paths" => Some(Conditions {
+            path: r"(?i)(^|/)\.(git|svn|hg|env|ds_store|htaccess|htpasswd|npmrc|aws)(/|$)|/(wp-config\.php|configuration\.php|settings\.py|backup\.(sql|zip|tar\.gz)|dump\.sql|database\.sql)$|^(/phpmyadmin|/pma|/myadmin|/adminer|/dbadmin)(/|$)".to_string(),
+            ..Conditions::default()
+        }),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -1846,6 +2003,7 @@ mod tests {
         let ids: Vec<&str> = rules.iter().map(|rule| rule.id.as_str()).collect();
         assert!(ids.contains(&"exploits-paths"));
         assert!(ids.contains(&"login-bruteforce"));
+        assert!(ids.contains(&"scanner-404-storm"));
         assert!(rules.iter().all(|rule| rule.builtin));
     }
 
@@ -1892,6 +2050,208 @@ mod tests {
         // 1 h ban, and the fourth attempt never even reaches the engine.
         assert!(ban.until_ms - ban.created_at_ms >= 3_600_000);
         assert!(store.is_banned("203.0.113.9").is_some());
+    }
+
+    #[test]
+    fn a_storm_of_404s_bans_the_scanner() {
+        let (store, _dir) = temp_store();
+        let scan = info("/wp-admin/setup-config.php", "", "203.0.113.60");
+        for hit in 1..20 {
+            assert!(
+                store.observe_response(&scan, 404).is_none(),
+                "ban too early at {hit}"
+            );
+        }
+        let ban = store
+            .observe_response(&scan, 404)
+            .expect("ban on the twentieth 404");
+        assert_eq!(ban.rule_id, "scanner-404-storm");
+        assert_eq!(ban.evidence[0].path, "/wp-admin/setup-config.php");
+
+        // Only a 404 counts, and the private allowlist is never banned.
+        let ok = info("/", "", "203.0.113.61");
+        for _ in 0..30 {
+            assert!(store.observe_response(&ok, 200).is_none());
+        }
+        let lan = info("/no-existe", "", "10.0.0.9");
+        for _ in 0..30 {
+            assert!(store.observe_response(&lan, 404).is_none());
+        }
+        assert!(store.is_banned("10.0.0.9").is_none());
+    }
+
+    #[test]
+    fn the_log_counts_the_status_rules_of_an_inspected_host() {
+        let (store, _dir) = temp_store();
+        let req = RequestInfo {
+            host_id: "web",
+            method: "POST",
+            path: "/login",
+            query: "",
+            client_ip: "203.0.113.62",
+            user_agent: "Mozilla/5.0",
+        };
+        // The response crossed the core and nginx logged it: the log is still the one source,
+        // and the only place where nginx's own 401 (basic auth) would appear.
+        assert!(store.observe_log(&req, 401, true).is_none());
+        assert!(store.observe_log(&req, 401, true).is_none());
+        let ban = store
+            .observe_log(&req, 401, true)
+            .expect("ban on the third failure");
+        assert_eq!(ban.rule_id, "login-bruteforce");
+    }
+
+    #[test]
+    fn the_log_bans_from_the_request_only_without_inspection() {
+        let (store, _dir) = temp_store();
+        // The scanner example ships in simulation; here it has to act.
+        store
+            .update(
+                "scanner-agents",
+                RulePatch {
+                    dry_run: Some(false),
+                    ..RulePatch::default()
+                },
+            )
+            .expect("simulation off");
+        let bot = RequestInfo {
+            host_id: "web",
+            method: "GET",
+            path: "/",
+            query: "",
+            client_ip: "203.0.113.63",
+            user_agent: "nikto/2.5",
+        };
+        // On an inspected host the request already went through `check_request`: counting it
+        // here as well would double every hit.
+        assert!(store.observe_log(&bot, 200, true).is_none());
+        assert!(store.is_banned("203.0.113.63").is_none());
+        let ban = store
+            .observe_log(&bot, 200, false)
+            .expect("ban from the log");
+        assert_eq!(ban.rule_id, "scanner-agents");
+
+        // A rule that has to answer needs the core in the path: the log cannot close a door
+        // that was already opened.
+        let closet = info("/.git/config", "", "203.0.113.64");
+        assert!(store.observe_log(&closet, 404, false).is_none());
+        assert!(store.is_banned("203.0.113.64").is_none());
+    }
+
+    #[test]
+    fn the_login_rule_matches_the_path_at_any_depth() {
+        let (store, _dir) = temp_store();
+        for (index, path) in [
+            "/loquesea/login",
+            "/mi-app/api/login",
+            "/blog/wp-login.php",
+            "/login",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let ip = format!("203.0.113.7{index}");
+            let req = info(path, "", &ip);
+            for _ in 0..2 {
+                assert!(store.observe_log(&req, 401, false).is_none(), "{path}");
+            }
+            let ban = store
+                .observe_log(&req, 401, false)
+                .unwrap_or_else(|| panic!("a {path} no banea"));
+            assert_eq!(ban.rule_id, "login-bruteforce");
+        }
+
+        // Whole segments only: a page that merely starts with the word is not a login.
+        for path in ["/login-help", "/blog/administracion", "/api/lista"] {
+            let req = info(path, "", "203.0.113.80");
+            for _ in 0..5 {
+                assert!(store.observe_log(&req, 401, false).is_none(), "{path}");
+            }
+        }
+        assert!(store.is_banned("203.0.113.80").is_none());
+    }
+
+    #[test]
+    fn a_builtin_with_the_old_conditions_adopts_the_new_ones() {
+        let dir = tempfile::tempdir().expect("temporary");
+        let rules_path = dir.path().join("rules.json");
+        let bans_path = dir.path().join("bans.json");
+        // The file an older version left behind: the factory login regex, before it matched at
+        // any depth, and the product text of that revision.
+        let mut rules = builtin_rules();
+        let mut login = rules.remove(
+            rules
+                .iter()
+                .position(|rule| rule.id == "login-bruteforce")
+                .expect("login"),
+        );
+        login.when = previous_conditions("login-bruteforce").expect("legacy");
+        login.name = "Login brute force (old)".to_string();
+        login.builtin_rev = 2;
+        rules.push(login);
+        let file = json!({ "rules": rules, "bindings": {} });
+        std::fs::write(&rules_path, serde_json::to_vec(&file).expect("json")).expect("write");
+
+        let store = RuleStore::load(&rules_path, &bans_path);
+        let current = store.get("login-bruteforce").expect("rule");
+        let factory = builtin_rules()
+            .into_iter()
+            .find(|rule| rule.id == "login-bruteforce")
+            .expect("factory");
+        assert_eq!(current.when, factory.when, "the conditions are upgraded");
+        assert_eq!(current.name, factory.name, "and the text with them");
+
+        // One somebody tuned keeps its own conditions.
+        let path = dir.path().join("tuned.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({ "rules": [{
+                "id": "login-bruteforce",
+                "name": "Mi login",
+                "description": "",
+                "enabled": true,
+                "dry_run": false,
+                "builtin": true,
+                "builtin_rev": 2,
+                "host_id": "",
+                "when": { "path": "^/mio/login$", "status": [401] },
+                "threshold": 2,
+                "window_s": 60,
+                "action": { "kind": "ban", "ttl_s": 600, "escalate": [], "max_per_day": 0 },
+            }], "bindings": {} }))
+            .expect("json"),
+        )
+        .expect("write");
+        let tuned = RuleStore::load(&path, &bans_path)
+            .get("login-bruteforce")
+            .expect("tuned");
+        assert_eq!(tuned.when.path, "^/mio/login$");
+        assert_eq!(tuned.when.status, vec![401]);
+        assert_eq!(tuned.threshold, 2);
+    }
+
+    #[test]
+    fn the_simulation_never_offers_an_ip_the_allowlist_protects() {
+        let (store, _dir) = temp_store();
+        let samples: Vec<RequestSample> = ["127.0.0.1", "192.168.1.9", "203.0.113.20"]
+            .iter()
+            .flat_map(|ip| [ip, ip, ip])
+            .map(|ip| RequestSample {
+                host_id: "web".to_string(),
+                method: "POST".to_string(),
+                path: "/login".to_string(),
+                client_ip: ip.to_string(),
+                status: Some(401),
+                at_ms: 1_000,
+                ..RequestSample::default()
+            })
+            .collect();
+        let result = store
+            .simulate("login-bruteforce", &samples)
+            .expect("simulate");
+        let offenders = result["offenders"].as_array().expect("offenders");
+        assert_eq!(offenders.len(), 1);
+        assert_eq!(offenders[0]["ip"], "203.0.113.20");
     }
 
     #[test]
@@ -1958,6 +2318,63 @@ mod tests {
     }
 
     #[test]
+    fn a_new_builtin_joins_the_hosts_that_carry_the_whole_set() {
+        let dir = tempfile::tempdir().expect("temporary");
+        let rules_path = dir.path().join("rules.json");
+        let bans_path = dir.path().join("bans.json");
+        // An installation seeded by an earlier version: the 404 rule does not exist there yet.
+        let old: Vec<Rule> = builtin_rules()
+            .into_iter()
+            .filter(|rule| rule.id != "scanner-404-storm")
+            .collect();
+        let adopted: Vec<Binding> = old
+            .iter()
+            .map(|rule| Binding {
+                rule_id: rule.id.clone(),
+                enabled: true,
+                dry_run: None,
+                action: None,
+            })
+            .collect();
+        // "curado" was configured by hand: no builtins but one.
+        let curated = vec![Binding {
+            rule_id: "exploits-paths".to_string(),
+            enabled: true,
+            dry_run: None,
+            action: None,
+        }];
+        let file = json!({
+            "rules": old,
+            "bindings": { "web": adopted, "curado": curated },
+        });
+        std::fs::write(&rules_path, serde_json::to_vec_pretty(&file).expect("json"))
+            .expect("write");
+
+        let store = RuleStore::load(&rules_path, &bans_path);
+        assert!(store.get("scanner-404-storm").is_some());
+        let bound = |store: &RuleStore, host: &str| -> bool {
+            store
+                .host_bindings(host)
+                .iter()
+                .any(|binding| binding.rule_id == "scanner-404-storm")
+        };
+        assert!(
+            bound(&store, "web"),
+            "the whole builtin set adopts the new one"
+        );
+        assert!(!bound(&store, "curado"), "a hand-picked list is left alone");
+
+        // Persisted with the bindings: the next boot does not have to guess again.
+        let reloaded = RuleStore::load(&rules_path, &bans_path);
+        let count = reloaded
+            .host_bindings("web")
+            .iter()
+            .filter(|binding| binding.rule_id == "scanner-404-storm")
+            .count();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
     fn builtin_rules_cannot_be_deleted() {
         let (store, _dir) = temp_store();
         let err = store
@@ -1982,7 +2399,7 @@ mod tests {
     #[test]
     fn simulation_counts_per_ip() {
         let (store, _dir) = temp_store();
-        let flows: Vec<FlowSummary> = [
+        let samples: Vec<RequestSample> = [
             "203.0.113.20",
             "203.0.113.20",
             "203.0.113.20",
@@ -1990,26 +2407,24 @@ mod tests {
         ]
         .iter()
         .enumerate()
-        .map(|(index, ip)| FlowSummary {
-            id: index as u64,
+        .map(|(index, ip)| RequestSample {
             host_id: "web".to_string(),
-            client_ip: ip.to_string(),
             method: "POST".to_string(),
+            // A flow carries path and query together; a log line brings them apart.
             path: "/login".to_string(),
-            upstream: String::new(),
+            query: if index == 0 {
+                "next=/panel".to_string()
+            } else {
+                String::new()
+            },
+            client_ip: ip.to_string(),
+            agent: "Mozilla/5.0".to_string(),
             status: Some(401),
-            started_at_ms: 1_000 + index as u64,
-            duration_ms: Some(1),
-            request_bytes: 0,
-            response_bytes: 0,
-            request_captured: 0,
-            body_captured: 0,
-            truncated: false,
-            error: None,
+            at_ms: 1_000 + index as u64,
         })
         .collect();
         let result = store
-            .simulate("login-bruteforce", &flows)
+            .simulate("login-bruteforce", &samples)
             .expect("simulates");
         let offenders = result["offenders"].as_array().expect("offenders");
         assert_eq!(offenders.len(), 1);

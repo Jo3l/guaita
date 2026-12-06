@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // A host's actions: which library rules are active here and with which parameters.
 import type { Binding, HostActions, Rule } from "~/types/rules";
-import { effectiveRule, whenText } from "~/utils/rules";
+import { effectiveRule, needsInspection, whenText } from "~/utils/rules";
 
 const props = defineProps<{ hostId: string; inspect: boolean }>();
 const emit = defineEmits<{ changed: [] }>();
@@ -50,6 +50,15 @@ const available = computed(() =>
 );
 
 const pinned = computed(() => rules.value.filter((rule) => rule.host_id === props.hostId));
+
+/** Enabled here, but the action has to cut the response and inspection is off: it does nothing. */
+function inert(row: Row): boolean {
+  return !props.inspect && needsInspection(row.effective);
+}
+
+function inertRule(rule: Rule): boolean {
+  return !props.inspect && needsInspection(rule);
+}
 
 const columns = computed(() => [
   { key: "enabled", label: "", width: 56 },
@@ -156,7 +165,12 @@ onMounted(() => {
           />
         </template>
         <template #cell-rule="{ row }">
-          <RuleName :rule="row.effective" />
+          <div class="cell-rule">
+            <RuleName :rule="row.effective" />
+            <STag v-if="inert(row)" size="sm" variant="warning" :title="$t('actions.needsInspectionInert')">
+              {{ $t("actions.needsInspection") }}
+            </STag>
+          </div>
         </template>
         <template #cell-when="{ row }">
           <span class="mono when" :title="whenText(row.effective, t)">{{ whenText(row.effective, t) }}</span>
@@ -183,7 +197,12 @@ onMounted(() => {
       <p v-if="!available.length" class="muted">{{ $t("hosts.actionsPickerEmpty") }}</p>
       <div v-else class="pick-list">
         <div v-for="rule in available" :key="rule.id" class="pick-row">
-          <RuleName :rule="rule" />
+          <div class="cell-rule">
+            <RuleName :rule="rule" />
+            <STag v-if="inertRule(rule)" size="sm" variant="warning" :title="$t('actions.needsInspectionInert')">
+              {{ $t("actions.needsInspection") }}
+            </STag>
+          </div>
           <RuleAction :rule="rule" />
           <SButton size="mini" icon="mdi-plus" :loading="busy === rule.id" :label="$t('hosts.actionsAdd')" @click="add(rule)" />
         </div>
@@ -211,6 +230,7 @@ onMounted(() => {
 .mono { font-family: var(--s-font-mono, ui-monospace, monospace); }
 .when { font-size: 12px; color: var(--s-text-secondary); }
 .row-actions { display: inline-flex; gap: 4px; justify-content: flex-end; }
+.cell-rule { display: grid; gap: 4px; justify-items: start; min-width: 0; }
 .pinned-name { margin-left: 6px; padding: 1px 6px; border: 1px solid var(--s-border); border-radius: 6px; font-size: 11px; }
 .pick-list { display: grid; gap: 8px; }
 .pick-row { display: grid; grid-template-columns: minmax(0, 1fr) 180px auto; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--s-border); }

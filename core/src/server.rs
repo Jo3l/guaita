@@ -264,6 +264,22 @@ impl App {
         &self.rules
     }
 
+    pub fn logging(&self) -> &crate::logging::LogStore {
+        &self.logging
+    }
+
+    /// nginx's traffic log feeds two things: the traffic history and the rules that work without
+    /// inspection (plus the status rules of every host). One tailer for both.
+    pub fn watch_traffic_log(self: &Arc<Self>, log: PathBuf) {
+        let app = Arc::clone(self);
+        Arc::clone(&self.stats).spawn_tailer(
+            log,
+            Some(Arc::new(move |sample: &crate::stats::Sample<'_>| {
+                rules_from_log(&app, sample);
+            })),
+        );
+    }
+
     /// Current public ports (HTTP, HTTPS).
     pub fn public_ports(&self) -> (u16, u16) {
         (
@@ -2305,9 +2321,22 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 .trim_start_matches("/api/rules/")
                 .trim_end_matches("/simulate")
                 .trim_end_matches('/');
-            let (flows, _) = app.flows.list(500, None, None);
-            match app.rules.simulate(id, &flows) {
-                Ok(result) => json_response(StatusCode::OK, result),
+            // The log covers every host (inspected or not) and nginx's own responses, which is
+            // exactly what a rule that runs without inspection sees. The flows only exist for
+            // inspected hosts, so they are the fallback when the log has nothing to offer.
+            let entries =
+                crate::stats::log_entries(&app.nginx.log_dir().join("nginx-traffic.log"), 5000);
+            let (samples, source) = if entries.is_empty() {
+                let (flows, _) = app.flows.list(500, None, None);
+                (flow_samples(flows), "flows")
+            } else {
+                (log_samples(&app, entries), "log")
+            };
+            match app.rules.simulate(id, &samples) {
+                Ok(mut result) => {
+                    result["source"] = json!(source);
+                    json_response(StatusCode::OK, result)
+                }
                 Err(err) => json_response(StatusCode::NOT_FOUND, json!({ "error": err })),
             }
         }
@@ -2762,10 +2791,12 @@ async fn data_plane(
     )
     .await;
 
-    // fail2ban-style counters: they are fed by the real response status.
-    if let Some(ban) = app
-        .rules
-        .observe_response(&info, response.status().as_u16())
+    // fail2ban-style counters. With the traffic log on, the log is their source (it also sees the
+    // `401` of nginx's basic auth, which never gets here); with it off, this is all that is left.
+    if !app.logging.get().traffic
+        && let Some(ban) = app
+            .rules
+            .observe_response(&info, response.status().as_u16())
     {
         warn!(
             ip = %ban.ip,
@@ -2775,6 +2806,82 @@ async fn data_plane(
         );
     }
     Ok(response)
+}
+
+/// Rules over the traffic log.
+///
+/// nginx's log is the record of what it actually answered, so it is the source for the status
+/// rules on every host —including nginx's own `401`, which never reaches the core— and for the
+/// ban/log rules of hosts without inspection. A host with inspection counts them on the way in, so
+/// [`crate::rules::RuleStore::observe_log`] skips them here.
+fn rules_from_log(app: &Arc<App>, sample: &crate::stats::Sample<'_>) {
+    // The old compact format carries neither the address nor the method: nothing to attribute.
+    let (Some(ip), Some(method)) = (sample.ip, sample.method) else {
+        return;
+    };
+    let Some((host_id, inspect)) = app.hosts.route_for(sample.host) else {
+        return;
+    };
+    let info = crate::rules::RequestInfo {
+        host_id: &host_id,
+        method,
+        path: sample.uri.unwrap_or("/"),
+        query: sample.query.unwrap_or(""),
+        client_ip: ip,
+        user_agent: sample.agent.unwrap_or(""),
+    };
+    if let Some(ban) = app.rules.observe_log(&info, sample.status, inspect) {
+        warn!(
+            ip = %ban.ip,
+            rule = %ban.rule_name,
+            until_ms = ban.until_ms,
+            "IP banned by the rules (from the log)"
+        );
+    }
+}
+
+/// Log lines as the simulator sees them. The host arrives by name and the rules need the id, so
+/// it goes through the same lookup as the live path.
+fn log_samples(
+    app: &App,
+    entries: Vec<crate::stats::LogEntry>,
+) -> Vec<crate::rules::RequestSample> {
+    entries
+        .into_iter()
+        .map(|entry| crate::rules::RequestSample {
+            host_id: app
+                .hosts
+                .route_for(&entry.host)
+                .map(|(id, _)| id)
+                .unwrap_or_default(),
+            method: entry.method,
+            path: entry.path,
+            query: entry.query,
+            client_ip: entry.ip,
+            agent: entry.agent,
+            status: Some(entry.status),
+            at_ms: entry.ts_ms,
+        })
+        .collect()
+}
+
+/// The core's own flows, as a fallback for the simulator when the log has nothing usable. They do
+/// not carry the user agent, so an agent rule can only be simulated from the log.
+fn flow_samples(flows: Vec<crate::flows::FlowSummary>) -> Vec<crate::rules::RequestSample> {
+    flows
+        .into_iter()
+        .map(|flow| crate::rules::RequestSample {
+            host_id: flow.host_id,
+            method: flow.method,
+            // The flow carries the query inside `path`; the simulator splits it.
+            path: flow.path,
+            query: String::new(),
+            client_ip: flow.client_ip,
+            agent: String::new(),
+            status: flow.status,
+            at_ms: flow.started_at_ms,
+        })
+        .collect()
 }
 
 /// Logs a request that never reached the upstream in the flow viewer.
@@ -2896,8 +3003,8 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     crate::publicip::spawn(&app.public_ip);
     // Cloudflare Tunnel: starts the child if a token is saved and restarts it with backoff.
     app.tunnel.supervise();
-    // Traffic history: nginx appends one line per request to this file.
-    Arc::clone(&app.stats).spawn_tailer(config.data_dir.join("logs/nginx-traffic.log"));
+    // Traffic history and rules: nginx appends one line per request to this file.
+    app.watch_traffic_log(config.data_dir.join("logs/nginx-traffic.log"));
     // nginx's own counters (connections) over its Unix socket; never blocks anything.
     Arc::clone(&app.stats).spawn_nginx_status(app.nginx.status_sock_path());
 

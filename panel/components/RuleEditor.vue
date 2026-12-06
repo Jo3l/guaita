@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ActionKind, Rule } from "~/types/rules";
-import { actionKindKey, formatDuration, parseList } from "~/utils/rules";
+import { actionKindKey, formatDuration, kindNeedsInspection, parseList } from "~/utils/rules";
 
 const props = defineProps<{ rule: Rule | null }>();
 const emit = defineEmits<{ saved: []; close: [] }>();
@@ -47,6 +47,8 @@ const actions = [
 
 const current = computed(() => actions.find((action) => action.kind === draft.value.kind) ?? actions[0]);
 const isDom = computed(() => draft.value.kind === "dom");
+/** Blocking, answering, redirecting and rewriting need the core in the path (`inspect: on`). */
+const needsInspection = computed(() => kindNeedsInspection(draft.value.kind));
 const isBan = computed(() => draft.value.kind === "ban");
 const countsResponses = computed(
   () =>
@@ -274,6 +276,9 @@ async function submit() {
           <span class="mdi" :class="option.icon" />
           <strong>{{ $t(actionKindKey(option.kind)) }}</strong>
           <small>{{ $t(`actions.${option.desc}`) }}</small>
+          <em v-if="kindNeedsInspection(option.kind)" class="inspect-hint">
+            {{ $t("actions.needsInspection") }}
+          </em>
         </button>
       </div>
 
@@ -333,6 +338,9 @@ async function submit() {
         <p v-if="isDom" class="muted small">{{ $t("actions.fContentPathHelp") }}</p>
         <p v-else class="muted small">{{ $t("actions.fRegexHelp") }}</p>
         <p class="muted small"><span class="mdi mdi-clock-outline" /> {{ phaseHint }}</p>
+        <p v-if="needsInspection" class="muted small">
+          <span class="mdi mdi-eye-outline" /> {{ $t("actions.needsInspectionHelp") }}
+        </p>
       </section>
 
       <section class="section">
@@ -439,6 +447,12 @@ async function submit() {
   transition: border-color 0.15s, background 0.15s;
 }
 .type-card:hover { border-color: var(--s-border-focus); background: var(--s-bg-hover); }
+.inspect-hint {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--s-warning, var(--s-text-secondary));
+}
+
 .type-card.active { border-color: var(--s-accent); background: var(--s-accent-subtle); }
 .type-card:focus-visible { outline: 2px solid var(--s-border-focus); outline-offset: 2px; }
 .type-card .mdi { font-size: 20px; color: var(--s-accent); }

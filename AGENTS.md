@@ -37,7 +37,7 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   top of that base, so the core is ordinary glibc.
 - `tests.yml` installs nginx from the official **stable** repository before `cargo test` (Ubuntu's
   has no `http2 on;` and the tests apply the render with a real `nginx -t`; stable is the branch the
-  image compiles). `cargo fmt --check` and `cargo clippy --all-targets -D warnings` are quality
+  image compiles). `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are quality
   gates.
 - The build context is trimmed by `.dockerignore` (research/, data/, core/target, node_modules).
 
@@ -272,9 +272,12 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 
 ## Monitoring
 
-- The traffic log is JSON (`log_format guaita escape=json`, fields `host`, `status`, `bytes`, `rt`,
-  `ut`, `method`, `uri`, `ip`): a path with spaces or quotes cannot shift the fields. Lines in the
-  old format (`host status bytes`) still count in the totals.
+- The traffic log is JSON (`log_format guaita escape=json`, fields `ts`, `host`, `status`, `bytes`,
+  `rt`, `ut`, `method`, `uri`, `ip`, `ua`, `qs`): a path with spaces or quotes cannot shift the
+  fields. `ua` (`$http_user_agent`), `qs` (`$args`) and `ts` (`$msec`) are there because the rules
+  that work without inspection read the same line, and a threshold is a window. Lines in the old
+  format (`host status bytes`) still count in the totals, but they carry no address or time, so the
+  rules ignore them.
 - The panel is **not** logged: the administration `server` carries `access_log off`. A page that
   refreshes itself cannot chart itself.
 - `stats.rs` folds the log into **dense minutes**: a minute without traffic is a `0`, never a
@@ -341,12 +344,32 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   behaviour rules (evaluated when the response arrives and counted per IP, fail2ban style) and DOM
   rules (they rewrite the response body).
 - Built-in rules are seeded into `/data/rules.json`: common exploits (the equivalent of Nginx Proxy
-  Manager's "block common exploits"), login brute force (3 failures / 30 min → 1 h, with escalation)
-  and known scanners in `dry_run`. They can be edited and disabled; built-ins cannot be deleted.
+  Manager's "block common exploits"), login brute force (3 failures / 30 min → 1 h, with escalation),
+  a 404 storm from directory scanning (20 in 10 min → 1 h ban, with escalation) and known scanners
+  in `dry_run`. They can be edited and disabled; built-ins cannot be deleted.
+- A builtin introduced by an update is **bound** to the hosts that carry every builtin the rules
+  file already had (they never curated the list); a host with a hand-picked list is left alone and
+  the rule is offered in its Actions tab. Without this an existing installation would never see it.
+- **`auth_basic` (the Access lists) is answered by nginx before the proxy**: a failed basic-auth
+  never reaches the core, so the login rule does not count it. Response rules only see what the app
+  returns through the core, and only on hosts with `inspect: on`.
 - A rule's name and description are data, not i18n: they are not translated in the panel and are
   written in the language of whoever creates them. Built-ins are product text and are written in
   **English**; `BUILTIN_REV` makes existing installations adopt the new text on boot.
-- They only see traffic from hosts with `inspect: on`; elsewhere nginx goes straight to the app.
+- **Which actions need inspection**: `Ban` and `Log` are decided after the response, so they run
+  from nginx's traffic log and work on **every** host; `Block`, `Status`, `Redirect` and `Dom` have
+  to cut (or shape) the response, so they only exist on hosts with `inspect: on`
+  (`ActionKind::needs_inspection`). The panel labels those rules "needs inspection" and shows them
+  as inactive on a host where they cannot run.
+- **The log is the source for the status rules**: `observe_log` counts them for every host — it is
+  the only place where nginx's own `401` of the Access lists appears, and nginx is the one that
+  knows the status — and evaluates the ban/log attribute rules of hosts without inspection. On an
+  inspected host those already ran in `check_request`, so counting them again would double every
+  hit. With the traffic log switched off, the request path counts instead (`observe_response`):
+  the counters never have two sources at once.
+- `App::watch_traffic_log` hangs the rules on the log tailer (2 s); `HostStore::route_for` resolves
+  the `$host` of the line to a host id (an invented name belongs to the default host). A ban placed
+  from the log reaches nginx through the same 5 s `bans_loop`, so it cuts ~7 s later.
 - `dry_run` per rule; the allowlist (loopback and private ranges) always wins; bans live in
   `/data/bans.json` with escalating TTL and a daily cap.
 - The Actions page is a **library**. A global rule (empty `host_id`) does nothing until the host
@@ -358,6 +381,13 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   `application/xhtml+xml`, javascript), uncompressed and with a 1 MiB cap (8 MiB maximum); if the
   body exceeds it, it is forwarded untouched. A DOM rule's `status` is a response filter, not the
   fail2ban phase. The rewrite happens in the core, so the host needs `inspect: on`.
+- **The simulator reads the log too**: the last lines of the traffic log (2 MiB window, `ts` in
+  place of the core's clock) become flows, so a rule can be tried on hosts without inspection and
+  on nginx's own responses; the core's flows are only the fallback when the log has nothing usable.
+  The allowlist is applied: an IP that can never be banned is never offered as an offender.
+- **A builtin whose conditions change** (not just its text) is upgraded in place by
+  `previous_conditions`: a stored copy that still carries the old factory value was never edited,
+  and one somebody tuned is left alone. `BUILTIN_REV` only refreshes name and description.
 - The rule editor has two steps: first **what it does** (block, respond, redirect, ban, log or
   rewrite the DOM) and then **when**, with the conditions visible and combined with AND. They are
   not exclusive types: "a given User-Agent and status 200 → rewrite the DOM" is built in the same

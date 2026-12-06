@@ -441,7 +441,7 @@ impl NginxConfig {
             // path with spaces or quotes cannot shift the fields; `escape=json` escapes the
             // variables, not the line, so the quotes around them are ours.
             line!(
-                "    log_format guaita escape=json '{{\"host\":\"$host\",\"status\":$status,\"bytes\":$body_bytes_sent,\"in\":$request_length,\"rt\":$request_time,\"ut\":\"$upstream_response_time\",\"method\":\"$request_method\",\"uri\":\"$uri\",\"ip\":\"$remote_addr\",\"proto\":\"$server_protocol\",\"tls\":\"$ssl_protocol\",\"us\":\"$upstream_status\"}}';"
+                "    log_format guaita escape=json '{{\"ts\":$msec,\"host\":\"$host\",\"status\":$status,\"bytes\":$body_bytes_sent,\"in\":$request_length,\"rt\":$request_time,\"ut\":\"$upstream_response_time\",\"method\":\"$request_method\",\"uri\":\"$uri\",\"ip\":\"$remote_addr\",\"proto\":\"$server_protocol\",\"tls\":\"$ssl_protocol\",\"us\":\"$upstream_status\",\"ua\":\"$http_user_agent\",\"qs\":\"$args\"}}';"
             );
             line!(
                 "    access_log {} guaita;",
@@ -1793,6 +1793,7 @@ mod tests {
         let text = config().render_config(&[host("web", "web.local", "")]);
         assert!(text.contains("log_format guaita escape=json "), "{text}");
         for field in [
+            "\"ts\":$msec",
             "\"status\":$status",
             "\"in\":$request_length",
             "\"proto\":\"$server_protocol\"",
@@ -1803,6 +1804,9 @@ mod tests {
             "\"method\":\"$request_method\"",
             "\"uri\":\"$uri\"",
             "\"ip\":\"$remote_addr\"",
+            // The rules read the log too: the agent and the query travel with the line.
+            "\"ua\":\"$http_user_agent\"",
+            "\"qs\":\"$args\"",
         ] {
             assert!(text.contains(field), "{field} missing from {text}");
         }

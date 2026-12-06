@@ -91,10 +91,13 @@ export interface RulesOverview {
 
 export interface SimulateResult {
   rule_id: string;
+  /** Lines examined: the traffic log when it has usable lines, the core's flows otherwise. */
   flows: number;
   matches: number;
   threshold: number;
   window_s: number;
+  /** Where the lines came from: nginx's log covers every host, the flows only the inspected one. */
+  source: "log" | "flows";
   offenders: { ip: string; hits: number; first_ms: number; last_ms: number }[];
 }
 

@@ -29,6 +29,19 @@ export function actionKindKey(kind: ActionKind): string {
   return `actions.${map[kind]}`;
 }
 
+/**
+ * Kinds that have to cut (or shape) the response, so the core must be in the path: they only work
+ * on hosts with `inspect: on`. Mirror of `ActionKind::needs_inspection` in `core/src/rules.rs`:
+ * banning and logging are decided from nginx's log, everything else is not.
+ */
+export function kindNeedsInspection(kind: ActionKind): boolean {
+  return kind !== "ban" && kind !== "log";
+}
+
+export function needsInspection(rule: Rule): boolean {
+  return kindNeedsInspection(rule.action.kind);
+}
+
 export function isResponseRule(rule: Rule): boolean {
   // A dom rule can carry status codes, but only as a response filter.
   return rule.action.kind !== "dom" && rule.when.status.length > 0;

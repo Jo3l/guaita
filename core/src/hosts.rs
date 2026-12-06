@@ -628,6 +628,28 @@ impl HostStore {
         hosts
     }
 
+    /// Resolves a `Host` name (or alias) to the host that answered it, with whether the core is
+    /// in its path. The traffic log carries `$host`, not the id, and the rules read it there.
+    ///
+    /// A name that matches no server is served by nginx's default server, so it belongs to the
+    /// default host: that is how a scanner knocking with an invented name still gets counted.
+    pub fn route_for(&self, hostname: &str) -> Option<(String, bool)> {
+        let name = hostname.trim().trim_end_matches('.').to_ascii_lowercase();
+        let hosts = self.hosts.lock().ok()?;
+        let matched = hosts
+            .iter()
+            .find(|host| {
+                host.enabled
+                    && (host.hostname.eq_ignore_ascii_case(&name)
+                        || host
+                            .aliases
+                            .iter()
+                            .any(|alias| alias.eq_ignore_ascii_case(&name)))
+            })
+            .or_else(|| hosts.iter().find(|host| host.is_default));
+        matched.map(|host| (host.id.clone(), host.inspect))
+    }
+
     pub fn get(&self, id: &str) -> Option<Host> {
         self.hosts
             .lock()
@@ -1288,6 +1310,39 @@ mod tests {
         let hosts = store.list();
         assert_eq!(hosts.len(), 2);
         assert!(hosts[0].is_default);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_log_resolves_a_name_to_the_host_that_answered_it() {
+        let path = temp_path("route");
+        let _ = std::fs::remove_file(&path);
+        let store = HostStore::load(&path);
+        let mut web = host("http://127.0.0.1:3000", true, false);
+        web.id = "web".into();
+        web.hostname = "web.local".into();
+        web.aliases = vec!["www.web.local".into()];
+        store.upsert(web).unwrap();
+
+        // The name and its aliases, with the case and a trailing dot nginx may carry, and
+        // whether the core is in the path.
+        for name in ["web.local", "WWW.Web.Local", "web.local."] {
+            let routed = store.route_for(name);
+            assert_eq!(
+                routed.as_ref().map(|(id, _)| id.as_str()),
+                Some("web"),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            store.route_for("web.local").map(|(_, inspect)| inspect),
+            Some(true)
+        );
+        // An invented name is served by nginx's default server: that is the host that answered.
+        assert_eq!(
+            store.route_for("inventado.example").map(|(id, _)| id),
+            Some(DEFAULT_HOST_ID.to_string())
+        );
         let _ = std::fs::remove_file(&path);
     }
 

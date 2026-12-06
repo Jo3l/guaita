@@ -214,10 +214,20 @@ onBeforeUnmount(() => {
       <p v-if="simulating" class="muted">{{ $t("common.loading") }}</p>
       <template v-else-if="simulation">
         <p class="muted small">
-          {{ $t("actions.simulateSummary", { flows: simulation.flows, matches: simulation.matches }) }}
+          {{
+            $t(
+              simulation.source === "log"
+                ? "actions.simulateSummaryLog"
+                : "actions.simulateSummaryFlows",
+              { lines: simulation.flows, matches: simulation.matches },
+            )
+          }}
         </p>
         <p v-if="simulation.threshold > 0" class="muted small">
           {{ $t("actions.simulateThreshold", { n: simulation.threshold, window: formatDuration(simulation.window_s) }) }}
+        </p>
+        <p class="muted small">
+          {{ $t(simulation.source === "log" ? "actions.simulateFromLog" : "actions.simulateFromFlows") }}
         </p>
         <STable :data="simulation.offenders" :columns="offenderColumns" :max-height="320">
           <template #cell-ip="{ row }"><span class="mono">{{ row.ip }}</span></template>

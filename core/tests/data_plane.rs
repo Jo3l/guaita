@@ -1308,6 +1308,30 @@ async fn upstream_status(status: StatusCode) -> SocketAddr {
     addr
 }
 
+/// Appends to the traffic log what nginx would have written for these requests, so the tailer
+/// (and therefore the rules) can read them without running nginx.
+fn append_traffic_log(dir: &std::path::Path, lines: &[(&str, &str, u16, &str)]) {
+    use std::io::Write;
+    let path = dir.join("logs/nginx-traffic.log");
+    std::fs::create_dir_all(dir.join("logs")).expect("logs dir");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .expect("traffic log");
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or_default();
+    for (host, uri, status, ip) in lines {
+        writeln!(
+            file,
+            r#"{{"ts":{ts:.3},"host":"{host}","status":{status},"bytes":0,"in":100,"rt":0.001,"ut":"-","method":"GET","uri":"{uri}","ip":"{ip}","proto":"HTTP/1.1","tls":"","us":"-","ua":"curl/8","qs":""}}"#
+        )
+        .expect("log line");
+    }
+}
+
 /// One request through the data plane with a public client IP (private ones are allowlisted).
 async fn data_request(
     addr: SocketAddr,
@@ -1366,20 +1390,29 @@ async fn las_reglas_bloquean_antes_de_llegar_al_upstream() {
 
 #[tokio::test]
 async fn tres_fallos_de_login_banean_la_ip() {
-    let count = Arc::new(AtomicUsize::new(0));
-    let _ = count;
     let upstream = upstream_status(StatusCode::UNAUTHORIZED).await;
-    let (addr, _api, app, _dir) =
+    let (addr, _api, app, dir) =
         start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    // The traffic log is the source of the counters: nginx is the one that writes it.
+    app.watch_traffic_log(dir.path().join("logs/nginx-traffic.log"));
     let ip = "203.0.113.50";
 
-    for attempt in 0..3 {
+    for _ in 0..3 {
         let (status, _) = data_request(addr, Method::POST, "/login", ip).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        if attempt < 2 {
-            assert!(app.rules().is_banned(ip).is_none(), "ban too early");
-        }
     }
+    // Nothing is banned until the log is read: the counters live on the other side of the file.
+    assert!(app.rules().is_banned(ip).is_none());
+    append_traffic_log(
+        dir.path(),
+        &[
+            ("app.local", "/login", 401, ip),
+            ("app.local", "/login", 401, ip),
+            ("app.local", "/login", 401, ip),
+        ],
+    );
+    tokio::time::sleep(Duration::from_millis(2600)).await;
+
     let ban = app.rules().is_banned(ip).expect("ban after three failures");
     assert_eq!(ban.rule_id, "login-bruteforce");
 
@@ -1388,17 +1421,69 @@ async fn tres_fallos_de_login_banean_la_ip() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains("IP blocked"), "{body}");
 
-    // Private IPs still get through: the allowlist always wins.
-    for _ in 0..5 {
-        let (status, _) = data_request(addr, Method::POST, "/login", "192.168.1.7").await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-    }
+    // Private IPs still get through: the allowlist always wins, in the log path too.
+    append_traffic_log(
+        dir.path(),
+        &[("app.local", "/login", 401, "192.168.1.7"); 6],
+    );
+    tokio::time::sleep(Duration::from_millis(2600)).await;
     assert!(app.rules().is_banned("192.168.1.7").is_none());
 }
 
 #[tokio::test]
+async fn sin_log_de_trafico_el_core_cuenta_en_el_camino() {
+    // The log off: the counters fall back to the request path, or nothing would count at all.
+    let upstream = upstream_status(StatusCode::UNAUTHORIZED).await;
+    let (addr, _api, app, _dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    app.logging()
+        .set(guaita::logging::LogPrefs {
+            traffic: false,
+            ..Default::default()
+        })
+        .expect("prefs");
+    let ip = "203.0.113.51";
+    for _ in 0..3 {
+        let (status, _) = data_request(addr, Method::POST, "/login", ip).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(
+        app.rules().is_banned(ip).map(|ban| ban.rule_id),
+        Some("login-bruteforce".to_string())
+    );
+}
+
+#[tokio::test]
+async fn a_404_storm_bans_the_scanner_without_inspection() {
+    // A directory scanner against a host the core does not inspect: nginx answers and logs, and
+    // the rules only see what the log says.
+    let upstream = upstream_status(StatusCode::NOT_FOUND).await;
+    let mut web = host("app", &format!("http://{upstream}"), false);
+    web.inspect = false;
+    let (addr, _api, app, dir) = start_core(vec![web]).await;
+    app.watch_traffic_log(dir.path().join("logs/nginx-traffic.log"));
+    let ip = "203.0.113.70";
+
+    let paths: Vec<String> = (1..=20).map(|n| format!("/no-existe-{n}")).collect();
+    let lines: Vec<(&str, &str, u16, &str)> = paths
+        .iter()
+        .map(|path| ("app.local", path.as_str(), 404, ip))
+        .collect();
+    append_traffic_log(dir.path(), &lines);
+    tokio::time::sleep(Duration::from_millis(2600)).await;
+
+    let ban = app.rules().is_banned(ip).expect("ban after twenty 404s");
+    assert_eq!(ban.rule_id, "scanner-404-storm");
+
+    // From there the ban also cuts in the core (and nginx gets it through its geo map).
+    let (status, body) = data_request(addr, Method::GET, "/", ip).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("IP blocked"), "{body}");
+}
+
+#[tokio::test]
 async fn la_api_de_acciones_gestiona_reglas_y_bans() {
-    let (_addr, api, _app, _dir) = start_core(vec![]).await;
+    let (_addr, api, _app, dir) = start_core(vec![]).await;
     let cookie = setup_session(api, "contraseña-larga-123").await;
 
     // The sample rules come seeded.
@@ -1480,7 +1565,18 @@ async fn la_api_de_acciones_gestiona_reglas_y_bans() {
     let (_, body) = api_json(api, Method::GET, "/api/bans", &cookie, None).await;
     assert_eq!(body["count"], 0);
 
-    // Simulation: no flows yet, but it responds.
+    // The rule was disabled above to test PATCH: switch it back on to simulate it.
+    let (status, _) = api_json(
+        api,
+        Method::PATCH,
+        "/api/rules/login-bruteforce",
+        &cookie,
+        Some(serde_json::json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Simulation with nothing to read: it answers and says where it looked.
     let (status, body) = api_json(
         api,
         Method::POST,
@@ -1491,6 +1587,35 @@ async fn la_api_de_acciones_gestiona_reglas_y_bans() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["matches"], 0);
+    assert_eq!(
+        body["source"], "flows",
+        "without a log it falls back to the flows"
+    );
+
+    // With the traffic log there it reads the log: every host, inspected or not, and the path
+    // matched wherever the login sits.
+    append_traffic_log(
+        dir.path(),
+        &[
+            ("app.local", "/loquesea/login", 401, "203.0.113.55"),
+            ("app.local", "/loquesea/login", 401, "203.0.113.55"),
+            ("app.local", "/loquesea/login", 401, "203.0.113.55"),
+        ],
+    );
+    let (status, body) = api_json(
+        api,
+        Method::POST,
+        "/api/rules/login-bruteforce/simulate",
+        &cookie,
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["source"], "log");
+    assert_eq!(body["matches"], 3);
+    let offenders = body["offenders"].as_array().expect("offenders");
+    assert_eq!(offenders.len(), 1, "{body}");
+    assert_eq!(offenders[0]["ip"], "203.0.113.55");
 }
 
 #[tokio::test]

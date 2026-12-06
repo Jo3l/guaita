@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Traffic history: nginx writes one JSON line per request to `logs/nginx-traffic.log`
-//! (`host`, `status`, `bytes`, `in`, `rt`, `ut`, `method`, `uri`, `ip`, `proto`, `tls`,
-//! `us`) and this module folds it into per-minute counters, per host. The snapshot lives in
-//! `stats.json` so the panel survives restarts; no bodies, no per-request rows, and the top
-//! talkers stay in memory.
+//! (`ts`, `host`, `status`, `bytes`, `in`, `rt`, `ut`, `method`, `uri`, `ip`, `proto`, `tls`,
+//! `us`, `ua`, `qs`) and this module folds it into per-minute counters, per host. The snapshot
+//! lives in `stats.json` so the panel survives restarts; no bodies, no per-request rows, and the
+//! top talkers stay in memory.
+//!
+//! The same lines feed the rules that work without inspection (`server::rules_from_log`) and the
+//! rule simulator, which reads [`log_entries`] instead of the core's own flows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -409,20 +412,31 @@ fn percentile(counts: &[u64], target: f64) -> Option<u64> {
 }
 
 /// One request, as the log describes it. `None` when the line is unusable.
-struct Sample<'a> {
-    host: &'a str,
-    status: u16,
-    bytes: u64,
-    bytes_in: u64,
-    request_ms: Option<f64>,
-    upstream_ms: Option<f64>,
-    method: Option<&'a str>,
-    uri: Option<&'a str>,
-    ip: Option<&'a str>,
-    proto: Option<&'a str>,
-    tls: Option<&'a str>,
-    upstream_status: Option<&'a str>,
+pub struct Sample<'a> {
+    pub host: &'a str,
+    pub status: u16,
+    pub bytes: u64,
+    pub bytes_in: u64,
+    pub request_ms: Option<f64>,
+    pub upstream_ms: Option<f64>,
+    pub method: Option<&'a str>,
+    pub uri: Option<&'a str>,
+    pub ip: Option<&'a str>,
+    pub proto: Option<&'a str>,
+    pub tls: Option<&'a str>,
+    pub upstream_status: Option<&'a str>,
+    /// `$msec` in milliseconds: when nginx finished the request.
+    pub ts_ms: Option<u64>,
+    /// `$http_user_agent`: the rules that run from the log match on it.
+    pub agent: Option<&'a str>,
+    /// `$args`: the query string without the `?`, for the query conditions.
+    pub query: Option<&'a str>,
 }
+
+/// Called for every line the tailer reads, after the counters have taken it. The rules engine
+/// hangs here: nginx's log is the record of what actually happened, and the only place where the
+/// traffic of hosts without inspection (and nginx's own `401`) shows up.
+pub type LogObserver = Arc<dyn Fn(&Sample<'_>) + Send + Sync>;
 
 /// The JSON shape nginx writes. Every field after the first three is optional, so a line
 /// from before this format existed still counts for the totals.
@@ -450,6 +464,13 @@ struct Line<'a> {
     tls: Option<&'a str>,
     #[serde(default)]
     us: Option<&'a str>,
+    #[serde(default)]
+    ua: Option<&'a str>,
+    #[serde(default)]
+    qs: Option<&'a str>,
+    /// `$msec`: seconds since the epoch with milliseconds. Required to place a line in time.
+    #[serde(default)]
+    ts: Option<f64>,
 }
 
 /// `$upstream_response_time` is `-` without an upstream and `a, b` when nginx retried.
@@ -509,6 +530,12 @@ fn parse_line(line: &str) -> Option<Sample<'_>> {
             proto: parsed.proto,
             tls: parsed.tls,
             upstream_status: parsed.us,
+            ts_ms: parsed
+                .ts
+                .filter(|seconds| *seconds > 0.0)
+                .map(|seconds| (seconds * 1000.0) as u64),
+            agent: parsed.ua,
+            query: parsed.qs,
         });
     }
     let mut parts = line.split_whitespace();
@@ -531,7 +558,80 @@ fn parse_line(line: &str) -> Option<Sample<'_>> {
         proto: None,
         tls: None,
         upstream_status: None,
+        // The old format carries no address, no time and no agent: nothing to attribute.
+        ts_ms: None,
+        agent: None,
+        query: None,
     })
+}
+
+/// One line of the traffic log, owned, for the rule simulator: it needs every field a rule reads
+/// plus the time, because a threshold is a window.
+#[derive(Debug, Clone)]
+pub struct LogEntry {
+    pub ts_ms: u64,
+    pub host: String,
+    pub status: u16,
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub ip: String,
+    pub agent: String,
+}
+
+/// The last `limit` lines of the traffic log that carry a timestamp, oldest first. This is what the
+/// rule simulator reads: it covers every host (inspected or not) and nginx's own responses, which
+/// the core's flow store cannot.
+pub fn log_entries(path: &Path, limit: usize) -> Vec<LogEntry> {
+    /// How much of the end of the log a simulation looks at; parsing it takes milliseconds.
+    const WINDOW: u64 = 2 * 1024 * 1024;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Vec::new();
+    };
+    let start = meta.len().saturating_sub(WINDOW);
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut buffer = Vec::new();
+    if file.take(WINDOW).read_to_end(&mut buffer).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&buffer);
+    let mut lines = text.lines();
+    // The window can start in the middle of a line: that first one is not a whole entry.
+    if start > 0 {
+        lines.next();
+    }
+    let mut entries: VecDeque<LogEntry> = VecDeque::new();
+    for line in lines {
+        let Some(sample) = parse_line(line) else {
+            continue;
+        };
+        // Without a time it cannot be placed in a window, and without an address it cannot be
+        // counted: a line from the old format is of no use here.
+        let (Some(ts_ms), Some(ip), Some(method), Some(uri)) =
+            (sample.ts_ms, sample.ip, sample.method, sample.uri)
+        else {
+            continue;
+        };
+        entries.push_back(LogEntry {
+            ts_ms,
+            host: sample.host.to_string(),
+            status: sample.status,
+            method: method.to_string(),
+            path: uri.to_string(),
+            query: sample.query.unwrap_or("").to_string(),
+            ip: ip.to_string(),
+            agent: sample.agent.unwrap_or("").to_string(),
+        });
+        while entries.len() > limit {
+            entries.pop_front();
+        }
+    }
+    entries.into()
 }
 
 /// Keeps a map bounded: new keys replace the least requested entry once it is full.
@@ -630,7 +730,7 @@ impl TrafficStats {
 
     /// Polls the traffic log every 2 s. Starts at the end when there is a snapshot
     /// (no double counting) and backfills at most the last 4 MiB otherwise.
-    pub fn spawn_tailer(self: Arc<Self>, log: PathBuf) {
+    pub fn spawn_tailer(self: Arc<Self>, log: PathBuf, observer: Option<LogObserver>) {
         tokio::spawn(async move {
             let has_history = self
                 .inner
@@ -657,11 +757,15 @@ impl TrafficStats {
                     let counter = Arc::clone(&self);
                     let path = log.clone();
                     let start = offset;
+                    let observer = observer.clone();
                     let read = tokio::task::spawn_blocking(move || {
                         read_chunk(&path, start).map(|(text, consumed)| {
                             for line in text.lines() {
                                 if let Some(sample) = parse_line(line) {
                                     counter.record(&sample, now_second());
+                                    if let Some(observe) = &observer {
+                                        observe(&sample);
+                                    }
                                 }
                             }
                             consumed
@@ -988,6 +1092,9 @@ mod tests {
             proto: None,
             tls: None,
             upstream_status: None,
+            ts_ms: None,
+            agent: None,
+            query: None,
         }
     }
 
@@ -1012,9 +1119,12 @@ mod tests {
 
     #[test]
     fn parses_the_json_line() {
-        let raw = r#"{"host":"web.local","status":502,"bytes":0,"rt":0.812,"ut":"0.500, 0.312","method":"GET","uri":"/a b","ip":"192.0.2.7"}"#;
+        let raw = r#"{"host":"web.local","status":502,"bytes":0,"rt":0.812,"ut":"0.500, 0.312","method":"GET","uri":"/a b","ip":"192.0.2.7","ua":"nikto/2.5","qs":"id=1"}"#;
         let parsed = parse_line(raw).expect("json");
         assert_eq!(parsed.host, "web.local");
+        assert_eq!(parsed.agent, Some("nikto/2.5"));
+        assert_eq!(parsed.query, Some("id=1"));
+        assert_eq!(parsed.ts_ms, None, "a line without $msec has no time");
         assert_eq!(parsed.status, 502);
         assert_eq!(parsed.method, Some("GET"));
         assert_eq!(parsed.uri, Some("/a b"));
@@ -1025,6 +1135,30 @@ mod tests {
         let raw = r#"{"host":"web.local","status":200,"bytes":1,"rt":0.001,"ut":"-","method":"GET","uri":"/","ip":"::1"}"#;
         assert!(parse_line(raw).expect("json").upstream_ms.is_none());
         assert!(parse_line(r#"{"host":"","status":200}"#).is_none());
+    }
+
+    #[test]
+    fn the_log_entries_carry_the_time_of_the_line() {
+        let path = temp("entries");
+        let text = concat!(
+            r#"{"ts":1765026582.123,"host":"a.local","status":404,"method":"GET","uri":"/x","ip":"203.0.113.9","ua":"nikto/2.5","qs":"a=1"}"#,
+            "\n",
+            // Without a time it cannot be placed in a window.
+            r#"{"host":"a.local","status":404,"method":"GET","uri":"/y","ip":"203.0.113.9"}"#,
+            "\n",
+            "a.local 404 0\n",
+        );
+        std::fs::write(&path, text).expect("write");
+        let entries = log_entries(&path, 100);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].ts_ms, 1_765_026_582_123);
+        assert_eq!(entries[0].host, "a.local");
+        assert_eq!(entries[0].path, "/x");
+        assert_eq!(entries[0].query, "a=1");
+        assert_eq!(entries[0].agent, "nikto/2.5");
+        // The limit keeps the newest lines.
+        assert_eq!(log_entries(&path, 0).len(), 0);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1095,6 +1229,9 @@ mod tests {
                 proto: Some("HTTP/2.0"),
                 tls: Some("TLSv1.3"),
                 upstream_status: Some("200"),
+                ts_ms: None,
+                agent: None,
+                query: None,
             };
             stats.record(&sample, second);
         }
@@ -1111,6 +1248,9 @@ mod tests {
             proto: Some("HTTP/1.1"),
             tls: Some(""),
             upstream_status: Some("-"),
+            ts_ms: None,
+            agent: None,
+            query: None,
         };
         stats.record(&sample, second);
 
@@ -1144,6 +1284,9 @@ mod tests {
                 proto: None,
                 tls: None,
                 upstream_status: None,
+                ts_ms: None,
+                agent: None,
+                query: None,
             };
             stats.record(&sample, second);
         }
@@ -1201,6 +1344,9 @@ mod tests {
             proto: Some(proto),
             tls: Some(tls),
             upstream_status: Some(upstream_status),
+            ts_ms: None,
+            agent: None,
+            query: None,
         }
     }
 

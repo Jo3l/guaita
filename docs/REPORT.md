@@ -462,7 +462,7 @@ Two families in the same file and the same UI, because in practice they are the 
 
 ### 11.5 Built-in rules
 
-The engine starts with six example rules loaded (`/data/rules.json`), which are both the
+The engine starts with seven example rules loaded (`/data/rules.json`), which are both the
 answer to "what can be done with this?" and the replacement for Nginx Proxy Manager's
 *block common exploits* checkbox:
 
@@ -472,13 +472,67 @@ answer to "what can be done with this?" and the replacement for Nginx Proxy Mana
 | `exploits-sqli` | `union select`, `concat(` in the query | `403` |
 | `exploits-injection` | XSS in the query, `GLOBALS`, `proc/self/environ`, `base64_decode(` | `403` |
 | `exploits-traversal` | `../` in the path and SSRF in parameters | `403` |
-| `login-bruteforce` | 3 failures 401/403/429 in 30 min per IP | ban 1 h → 6 h → 24 h → 7 d |
+| `login-bruteforce` | 3 failures 401/403/429 in 30 min per IP, login anywhere in the path | ban 1 h → 6 h → 24 h → 7 d |
+| `scanner-404-storm` | 20 responses of 404 in 10 min per IP | ban 1 h → 6 h → 24 h → 7 d |
 | `scanner-agents` | User-Agent of nikto, nuclei, sqlmap, gobuster, nmap… | ban 24 h, **in simulation** |
 
 The built-in ones can be edited and disabled, but not deleted: they are living documentation of
 the engine. `scanner-agents` ships in `dry_run` on purpose — first it counts and shows what it
 would have blocked, and only then is it enabled. The panel has a simulator that tests any rule
 against recent flows without touching counters or bans.
+
+The `scanner-404-storm` rule has the largest false-positive risk of the set —a page with several
+broken links can leave a trail of 404s— so it is worth running it in simulation on a site with
+plenty of broken URLs, or raising the threshold, before trusting its bans.
+
+### 11.6 Where a rule runs: the log, or the request
+
+An action decides how far the core has to be in the path:
+
+| Actions | Source | Works with `inspect: off` |
+|---|---|---|
+| `ban`, `log` | nginx's traffic log (`logs/nginx-traffic.log`), read by the tailer | **yes** |
+| `block`, `status`, `redirect`, `dom` | the request/response itself, inside the core | no |
+
+`ActionKind::needs_inspection` is the single definition of that split, and the panel repeats it
+(`utils/rules.ts`) to label a rule "needs inspection" and mark it inactive on a host where it
+cannot run.
+
+**The log is the source for the status rules on every host.** `observe_log` counts them from the
+line nginx wrote, which is the only record of what actually happened: it includes nginx's own
+responses, so the `401` of `auth_basic` (the Access lists, answered in the access phase, before
+proxying) is counted too — `login-bruteforce` catches it whenever the protected path matches its
+list (`/admin`, `/login`, `wp-admin`…), and a rule without a path condition catches all of them.
+The same call evaluates the `ban`/`log` attribute rules of hosts **without** inspection; on an
+inspected host those already ran in `check_request`, and counting them again would halve every
+threshold. With the traffic log switched off (`/data/logging.json`), the request path counts
+instead (`observe_response`): the counters never have two sources at once.
+
+The price of not inspecting is the delay: the tailer polls every 2 s and `bans_loop` flushes the
+bans to nginx's `geo` map every 5 s, so a scanner is cut ~7 s after crossing the threshold instead
+of instantly. It is the same deal fail2ban makes.
+
+The line carries `$host`, not the host id: `HostStore::route_for` resolves it (hostname, aliases,
+and the default host for an invented name — nginx serves unknown names from the default server,
+which is why a scanner knocking with a made-up `Host` is still counted). The log format also carries
+`$http_user_agent`, `$args` and `$msec`, so agent and query conditions work from the log and the
+simulator can place each line in time; it has no request body, which is why `dom` rules can never
+run there.
+
+The simulator uses the same lines: it reads the last 2 MiB of the log into the shape the rule
+engine already understood, so a rule can be tried against hosts without inspection and against
+nginx's own responses. The core's flow store (which only exists for inspected hosts) is the
+fallback when the log has nothing usable, and the answer says which one it used. The allowlist is
+applied in both: an IP that can never be banned is not offered as an offender.
+
+Path conditions are regular expressions searched over the path, so they are unanchored unless the
+pattern says otherwise: `login` matches `/loquesea/login`, while `^/login` does not. The builtin
+login rule matches its segments at any depth (`(^|/)(login|…)(/|$)`), which is what makes it work
+behind a prefix.
+
+A builtin whose **conditions** change —not only its text— is upgraded by `previous_conditions`:
+a stored rule that still carries the old factory value was never edited and adopts the new one; a
+rule somebody tuned is left alone.
 
 ---
 
@@ -604,7 +658,9 @@ TransMule share not only the look but the code: a fix in one `S*` works for both
 - `GET /api/stats/monitor?hours=&host=` returns the series plus the top paths and addresses of
   the last hour. Those live in memory only and are capped, so a scan cannot grow them.
 - The breakdowns come from the same line: exact status codes, `$server_protocol`,
-  `$ssl_protocol`, `$request_length` (bytes received) and `$upstream_status`. Counting them per
+  `$ssl_protocol`, `$request_length` (bytes received), `$upstream_status`, and `$http_user_agent`
+  with `$args` and `$msec`, which the rules and the simulator read from the log (§11.6). Counting
+  them per
   host costs a `BTreeMap` per host and minute; the minute total is the sum of its hosts, so the
   `host` filter narrows the series, the totals and the breakdowns with one code path.
 - `$upstream_status` separates "the backend answered 500" from "nothing answered and nginx
