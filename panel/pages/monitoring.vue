@@ -402,11 +402,11 @@ function updated(): string {
 
       <AppPanel
         class="origins"
+        flush
         :title="$t('monitor.panelOrigins')"
         :subtitle="$t('monitor.panelOriginsSub', { minutes: data?.top_minutes ?? 60 })"
       >
-        <div class="origins-grid">
-          <OriginsMap :origins="origins" :lan="lanRequests" />
+        <OriginsMap :origins="origins" :lan="lanRequests">
           <ul v-if="origins.length" class="rank plain">
             <li v-for="item in origins" :key="item.code">
               <span class="rank-name"><span class="flag">{{ item.flag }}</span> {{ item.name }}</span>
@@ -414,7 +414,7 @@ function updated(): string {
               <span class="rank-count">{{ item.requests.toLocaleString() }}</span>
             </li>
           </ul>
-        </div>
+        </OriginsMap>
       </AppPanel>
     </section>
 
@@ -525,17 +525,8 @@ function updated(): string {
 .stats { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); }
 .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); }
 .grid.two { grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); }
-/* The origins card spans the grid: the map needs width and the ranking fits beside it. */
+/* The origins card spans the grid: the map is its body and the ranking floats over it. */
 .origins { grid-column: 1 / -1; }
-.origins-grid {
-  display: grid;
-  gap: 18px;
-  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
-  align-items: start;
-}
-@media (max-width: 760px) {
-  .origins-grid { grid-template-columns: minmax(0, 1fr); }
-}
 .flag { margin-right: 2px; }
 .muted { color: var(--s-text-secondary); }
 .small { font-size: 12px; }

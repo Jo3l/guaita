@@ -284,7 +284,11 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   at the weighted mean of its IPs, sized by its share. The lookup runs **in the browser** with
   ipwho.is — the same service as the flags in Flows — cached in `guaita-geo-v2`, so each IP is
   asked once. Private addresses never leave the panel and are counted as LAN; a failed lookup
-  drops the marker, never the page. Country names come from `Intl.DisplayNames`, so the ranking
+  drops the marker, never the page. The map is the body of its card and behaves like
+  `background-size: cover`: the world is scaled until it fills the frame and the edges are
+  cropped, never letterboxed, and the visible window slides — zooming out only when it must —
+  until every marker is inside the area the floating ranking leaves free: a cropped dot is a
+  bug, a cropped coastline is not. Country names come from `Intl.DisplayNames`, so the ranking
   follows the panel language. The 1/6/24 h selector does not extend it: below the tops there are
   only per-host series, no IPs.
 
