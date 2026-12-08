@@ -5,6 +5,14 @@ export type FirewallStatus = {
   enabled: boolean;
   /** `nft` is there and the kernel lets us write. */
   available: boolean;
+  /** Why the kernel sink cannot be used: `missing`, `permission`, `kernel` or `error`, with detail. */
+  unavailable: {
+    kind: string;
+    detail: string;
+    /** Measured: does this process hold CAP_NET_ADMIN, and is it root? */
+    net_admin: boolean;
+    root: boolean;
+  } | null;
   last_error: string | null;
   /** Addresses banned at the edge (the kernel set holds the public ones). */
   banned: number;

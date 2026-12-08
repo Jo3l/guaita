@@ -15,6 +15,7 @@ onMounted(refresh);
     </NuxtLayout>
     <div v-else class="boot">{{ $t("app.loading") }}</div>
   </div>
+  <SToastContainer />
 </template>
 
 <style>

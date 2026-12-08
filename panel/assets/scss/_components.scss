@@ -600,6 +600,90 @@ textarea.s-input {
   }
 }
 
+/* ── SToast ──────────────────────────────────────────────────────────────── */
+/* A notice that has to survive being ignored: top centre, above the shell, closable when sticky. */
+.s-toast-container {
+  position: fixed;
+  top: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  pointer-events: none;
+  max-width: calc(100vw - 1rem);
+}
+
+.s-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: min(400px, calc(100vw - 1rem));
+  padding: 0.65rem 1rem;
+  border-radius: var(--s-radius);
+  font-size: 0.875rem;
+  background: var(--s-bg-hover);
+  border: 1px solid var(--s-border);
+  box-shadow: var(--s-shadow);
+  animation: s-slide-down 0.2s;
+  cursor: pointer;
+
+  &.s-toast--persistent {
+    max-width: min(480px, calc(100vw - 1rem));
+    cursor: default;
+    align-items: flex-start;
+    .s-toast__body {
+      white-space: pre-line;
+    }
+  }
+
+  .s-toast__body {
+    flex: 1;
+    line-height: 1.45;
+  }
+
+  .s-toast__close {
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: inherit;
+    opacity: 0.7;
+    cursor: pointer;
+    &:hover {
+      opacity: 1;
+    }
+  }
+
+  &.s-toast--success {
+    background: var(--s-success-subtle);
+    border-color: var(--s-success);
+    color: var(--s-success);
+  }
+  &.s-toast--error {
+    background: var(--s-danger-subtle);
+    border-color: var(--s-danger);
+    color: var(--s-danger);
+  }
+  &.s-toast--warning {
+    background: var(--s-warning-subtle);
+    border-color: var(--s-warning);
+    color: var(--s-warning);
+  }
+  &.s-toast--info {
+    background: var(--s-info-subtle);
+    border-color: var(--s-info);
+    color: var(--s-info);
+  }
+}
+
 /* ── SAlert ──────────────────────────────────────────────────────────────── */
 .s-alert {
   padding: 0.75rem 1rem;

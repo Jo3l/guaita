@@ -161,6 +161,21 @@ async function emptyKernelSet() {
   }
 }
 
+// --- Kernel bans: why the switch is off, in the operator's terms -------------------------------
+// `missing`, `permission` and `kernel` are different evenings of work: name the one that applies.
+// The message follows what was measured, not a guess about the platform: "no capability" and
+// "capability present and the kernel still refuses" send the operator to different places.
+const kernelUnavailableText = computed(() => {
+  const why = firewall.value?.unavailable;
+  if (!why) return t("firewall.kernelUnavailable");
+  if (why.kind === "missing") return t("firewall.kernelMissing");
+  if (!why.net_admin) {
+    return why.kind === "permission" ? t("firewall.kernelPermission") : t("firewall.kernelNeedsCap");
+  }
+  if (why.kind === "kernel") return t("firewall.kernelRefused");
+  return t("firewall.kernelUnavailable");
+});
+
 // --- Community lists: addresses other people already know are bad, dry run by default ----------
 const {
   sources: listSources,
@@ -423,6 +438,45 @@ async function revokeFeed() {
   }
 }
 
+// --- Ready-to-run script: address and token already in it, generated on demand -----------------
+const scriptKind = ref("routeros");
+const scriptBusy = ref(false);
+const scriptOptions = computed(() => [
+  { value: "routeros", label: t("firewall.scriptRouteros") },
+  { value: "shell", label: t("firewall.scriptShell") },
+]);
+
+async function downloadScript() {
+  if (typeof window === "undefined") return;
+  scriptBusy.value = true;
+  feedError.value = "";
+  try {
+    const query = new URLSearchParams({
+      kind: scriptKind.value,
+      set: "guaita_banned",
+      base: window.location.origin,
+    });
+    const res = await fetch(`/admin/api/feed/script?${query.toString()}`, {
+      credentials: "same-origin",
+    });
+    if (!res.ok) {
+      const why = await res.json().catch(() => ({}));
+      throw new Error(why.error || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const name = scriptKind.value === "routeros" ? "guaita-routeros.rsc" : "guaita-feed.sh";
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = name;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  } catch (err) {
+    feedError.value = message(err);
+  } finally {
+    scriptBusy.value = false;
+  }
+}
+
 async function copyFeedUrl() {
   try {
     await navigator.clipboard.writeText(feedUrl.value);
@@ -485,7 +539,7 @@ onBeforeUnmount(() => {
         {{ firewall.guard.reason }}
       </SAlert>
       <SAlert v-else-if="firewall && !firewall.available" variant="warning" class="block-alert">
-        {{ $t("firewall.kernelUnavailable") }}
+        {{ kernelUnavailableText }}
       </SAlert>
       <SAlert v-if="firewall?.last_error" variant="error" closable class="block-alert mono small">
         {{ firewall.last_error }}
@@ -694,13 +748,34 @@ onBeforeUnmount(() => {
         <p v-if="feedUrl" class="muted small">{{ $t("firewall.feedOnce") }}</p>
         <p v-else class="muted small">{{ $t("firewall.feedFormats") }}</p>
 
+        <div class="feed-script">
+          <SSelect
+            :model-value="scriptKind"
+            :options="scriptOptions"
+            @update:model-value="scriptKind = String($event)"
+          />
+          <SButton
+            size="sm"
+            icon="mdi-download"
+            :label="$t('firewall.scriptDownload')"
+            :loading="scriptBusy"
+            :disabled="!feed?.configured"
+            @click="downloadScript"
+          />
+        </div>
+        <p class="muted small">{{ $t("firewall.scriptHint") }}</p>
+
         <details class="feed-recipes">
           <summary>{{ $t("firewall.feedRecipes") }}</summary>
           <h4>{{ $t("firewall.feedRecipeRouter") }}</h4>
-          <pre>/tool fetch url="{{ feedUrl || "https://guaita.example/admin/api/bans/feed?token=…" }}" dst-path=bans.txt
-:foreach line in=[/file get bans.txt contents] do={
-  /ip firewall address-list add list=guaita_banned address=$line timeout=1h
-}</pre>
+          <pre>/tool fetch url="{{ feedUrl || "https://guaita.example/admin/api/bans/feed?token=…" }}&amp;format=routeros" \
+  dst-path=guaita.rsc mode=https
+/import file-name=guaita.rsc
+
+# una vez por minuto:
+# /system scheduler add name=guaita-feed interval=1m \
+#   on-event="/tool fetch url=\"…&amp;format=routeros\" dst-path=guaita.rsc mode=https; /import file-name=guaita.rsc"</pre>
+          <p class="muted small">{{ $t("firewall.feedRecipeRouterHint") }}</p>
           <h4>{{ $t("firewall.feedRecipeLinux") }}</h4>
           <pre>curl -s "{{ feedUrl || "https://guaita.example/admin/api/bans/feed?token=…" }}&amp;format=ipset" | ipset restore -exist
 curl -s "{{ feedUrl || "https://guaita.example/admin/api/bans/feed?token=…" }}&amp;format=nft"   | nft -f -</pre>
@@ -780,9 +855,21 @@ curl -s "{{ feedUrl || "https://guaita.example/admin/api/bans/feed?token=…" }}
 .feed-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .feed-head .grow { flex: 1; }
 .feed-url { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
-.feed-recipes { border-top: 1px solid var(--s-border, #2a2a2a); padding-top: 8px; }
+.feed-script { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-top: 8px; }
+.feed-recipes { border-top: 1px solid var(--s-border); padding-top: 8px; margin-top: 8px; }
 .feed-recipes summary { cursor: pointer; color: var(--s-text-secondary); font-size: 13px; }
-.feed-recipes pre { overflow-x: auto; padding: 10px; border-radius: 8px; background: var(--s-surface-2, #141414); font-size: 12px; }
+.feed-recipes pre {
+  overflow-x: auto;
+  padding: 10px;
+  border-radius: 8px;
+  /* Themed, not hardcoded: a dark `pre` inherits dark text on the light themes and disappears. */
+  background: var(--s-bg);
+  color: var(--s-text);
+  border: 1px solid var(--s-border-light);
+  font-family: var(--s-font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .feed-recipes h4 { margin: 10px 0 4px; font-size: 13px; }
 @media (max-width: 900px) {
   .manual { grid-template-columns: 1fr 1fr; }

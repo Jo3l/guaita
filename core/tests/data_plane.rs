@@ -1696,6 +1696,94 @@ async fn un_operador_gestiona_el_servidor_pero_no_las_credenciales() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// The generated script hands the feed token to whoever downloads it, so it is an admin's read.
+#[tokio::test]
+async fn el_script_del_feed_lo_descarga_solo_un_administrador() {
+    let (_addr, api, _app, _dir) =
+        start_core(vec![host("app", "http://127.0.0.1:18091", false)]).await;
+    let admin = setup_session(api, "unaClaveLarga1!").await;
+
+    // No token yet: there is nothing to put in the file.
+    let (status, _headers, body) = api_raw(
+        api,
+        Method::GET,
+        "/api/feed/script?kind=routeros&base=https%3A%2F%2Fguaita.example",
+        Some(("cookie", &admin)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    let (status, body) = api_json(
+        api,
+        Method::POST,
+        "/api/feed",
+        &admin,
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let token = body["token"].as_str().expect("token").to_string();
+
+    let (status, body) = api_json(
+        api,
+        Method::POST,
+        "/api/users",
+        &admin,
+        Some(serde_json::json!({
+            "email": "operador@guaita.local",
+            "password": "unaClaveLarga123!",
+            "role": "operator"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let operator = login_session(api, "operador@guaita.local", "unaClaveLarga123!").await;
+    let (status, _) = api_json(
+        api,
+        Method::GET,
+        "/api/feed/script?kind=routeros&base=https%3A%2F%2Fguaita.example",
+        &operator,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the file carries the credential"
+    );
+
+    let (status, headers, body) = api_raw(
+        api,
+        Method::GET,
+        "/api/feed/script?kind=routeros&base=https%3A%2F%2Fguaita.example&set=bans",
+        Some(("cookie", &admin)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        headers
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=\"guaita-routeros.rsc\"")
+    );
+    assert!(
+        body.contains(&format!("?token={token}&format=routeros&set=bans")),
+        "the address and the token travel in the file: {body}"
+    );
+    assert!(body.contains("/import file-name=guaita.rsc"), "{body}");
+
+    // A base that would end the quoted string is refused instead of escaped.
+    let (status, body) = api_json(
+        api,
+        Method::GET,
+        "/api/feed/script?kind=routeros&base=https%3A%2F%2Fx.example%2F%22%20%3B%20reboot",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
 /// A community list is a dry run until it is told otherwise, and it never touches a manual ban.
 #[tokio::test]
 async fn una_lista_comunitaria_avisa_antes_de_banear_y_no_pisa_lo_manual() {

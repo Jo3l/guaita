@@ -32,3 +32,4 @@ pub mod snippet;
 pub mod stats;
 pub mod streams;
 pub mod tunnel;
+pub mod update;

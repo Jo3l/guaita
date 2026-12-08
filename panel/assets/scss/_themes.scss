@@ -18,6 +18,8 @@
   --s-text-secondary: #8888aa;
   --s-text-muted: #555577;
   --s-text-inverse: #080810;
+  /* One monospace stack for every `pre`, code and expression block. */
+  --s-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --s-accent: #00d4ff;
   --s-accent-hover: #00b8e0;
   --s-accent-subtle: rgba(0, 212, 255, 0.12);

@@ -110,6 +110,22 @@ docker pull ghcr.io/jo3l/guaita:latest
 # recreate the container with the same /data
 ```
 
+The panel tells you when this is worth doing: it asks the registry the image comes from (GHCR) for
+its tag list, and when the newest **version tag** is above the running one it shows a sticky notice
+with the command above. It never updates anything itself — replacing the image needs the Docker
+daemon, which lives outside this container, and handing the panel the socket would make it root on
+the host. Three notes on how it behaves:
+
+- The answer is cached for six hours in the core, and the notice is shown **once per release and
+  browser** (`localStorage`): a sticky banner on every reload is noise, and the next version brings
+  it back on its own.
+- It compares against the *published tags*, not the repository: `main` may carry a version whose
+  image is still building, and running a pinned older tag on purpose is a decision, not a mistake.
+  `latest`, `main` and the `sha-…` tags are ignored because they move.
+- `GET /api/system/update` returns `{ current, image, latest, error, checked_s, notes_url }`;
+  `latest` is `null` when you are up to date. `GUAITA_IMAGE` and `GUAITA_GHCR` point the check at a
+  fork or a mirror, which is also how the dev container is tested against a stand-in.
+
 State lives in `/data`; the nginx config is regenerated on start. If the render doesn't pass
 `nginx -t`, the container does not bring nginx up with a broken config: the panel's minimal
 template stays so you can get in and fix it.
@@ -186,6 +202,53 @@ An operator opening *Firewall* sees the token cards and their state (never the s
 switches are refused with *only an administrator can change this*. Accounts are administrator-only
 even to read, because the list is a list of who gets in.
 
+### When the card says the kernel will not take the rules
+
+`GET /api/firewall` carries `unavailable: { kind, detail }` and the card names the cause instead of
+the symptom. They are different problems:
+
+| `kind` | `nft` says | What it means |
+| --- | --- | --- |
+| `missing` | `No such file or directory` | the image has no `nft` binary — every published image does |
+| `permission` | `Operation not permitted (you must be root)` | the container needs `cap_add: [NET_ADMIN]` and must run as root |
+| `kernel` | `cache initialization failed: Invalid argument` | `nft` runs and the kernel refuses netfilter **in this namespace**: a **RouterOS container** (expected — RouterOS gives containers no netfilter access), a user namespace (rootless Docker, Podman, `userns-remap`), a kernel built without `nf_tables`, or a non-standard runtime (gVisor, some WSL kernels) |
+| `error` | anything else | the raw line is in `detail` |
+
+`kernel` is the one that needs facts from the host, not another capability:
+
+```
+uname -r
+docker info --format '{{.SecurityOptions}}'          # name=userns means user namespaces are in play
+docker inspect -f '{{.HostConfig.CapAdd}} {{.HostConfig.SecurityOpt}}' guaita
+docker exec guaita sh -c 'id; nft list tables'       # the same line the panel shows
+```
+
+If `SecurityOptions` mentions `userns`, or the runtime is rootless, that container cannot write
+netfilter rules at all: use the ban feed at the router or Cloudflare Lists for the edge. If the
+kernel has no `nf_tables` (`grep nf_tables /proc/modules` is empty and modules cannot be loaded),
+the same applies. Nothing in Guaita should be changed for either.
+
+On RouterOS none of that applies, because `/container` does not hand netfilter to the workload at
+all: the `kernel` error is the expected answer there, and the router's own firewall is the right
+place to ban. Guaita still enforces bans itself, one layer up — see below.
+
+### Which layer blocks what
+
+Banning is layered, and the layers do not cover the same traffic. Worth knowing before deciding that
+one of them is "enough":
+
+| Layer | Needs | Covers | Leaves out |
+| --- | --- | --- | --- |
+| nginx (`if ($guaita_blocked)`) | nothing, always on | every **HTTP host** Guaita serves, with a 403 before the request reaches the app | CPU is already spent on the connection; **TCP/UDP streams** are not checked |
+| Kernel sink (`nft`) | `NET_ADMIN`, a host kernel with `nf_tables` | every public port, before nginx, with expiry in the set | impossible inside a RouterOS container |
+| Cloudflare Lists | a proxied site + a token | the CF edge, so the flood never reaches the server | only the sites behind Cloudflare |
+| Ban feed | a consumer | whatever the consumer does with it: `ipset`, `nft`, or RouterOS `/ip firewall address-list` with a `timeout` | nothing happens by itself; somebody has to pull it |
+
+So on a RouterOS host: HTTP hosts are still blocked by nginx, the feed is how the router bans the
+address (the router's list is the layer that covers streams and floods), and Cloudflare Lists covers
+whatever sits behind Cloudflare. A `stream` host is the one case where Guaita alone protects nothing —
+the kernel sink is out of reach there, so the router or a Cloudflare rule has to do it.
+
 ## Cloudflare Lists
 
 When the site sits behind Cloudflare, the client's address never reaches this host: the block has to
@@ -248,17 +311,79 @@ GET /api/bans/feed?token=…                one address per line (the shape of S
 GET /api/bans/feed?token=…&format=ipset   add <set> <ip> timeout <s>, for `ipset restore -exist`
 GET /api/bans/feed?token=…&format=nft     a script for `nft -f -` (sets guaita_banned and guaita_banned6)
 GET /api/bans/feed?token=…&format=json    ip, reason, rule, host, strikes, until_ms, seconds_left
+GET /api/bans/feed?token=…&format=routeros  a RouterOS script: clear the list, then add every ban
 ```
 
 Every entry carries the time it has left, so the blocking device expires it on its own. The answer
 has an `ETag` (a poll with `If-None-Match` gets a `304` with no body) and `X-Guaita-Bans` with the
 count, so a router asking every minute costs nothing.
 
-- **MikroTik**: `/tool fetch` the plain list into a file and add each line to an address list with a
-  `timeout`, from a `/system scheduler` that runs every minute.
+### The ready-to-run script
+
+**Firewall → Ban feed → Download script** hands out the file for the device you pick, with the
+address and the token already inside:
+
+```
+GET /api/feed/script?kind=routeros&base=https://guaita.example&set=guaita_banned
+    -> attachment: guaita-routeros.rsc  (fetch + /import + a scheduler, every minute)
+GET /api/feed/script?kind=shell
+    -> attachment: guaita-feed.sh       (curl | nft -f -, for cron)
+```
+
+Two decisions behind it:
+
+- **Nothing is written to `/data`.** The file embeds a live credential, so it is generated on demand:
+  a copy on disk would survive a revocation and travel into backups. Download it, copy it to the
+  device, and if it leaks revoke the token and download another.
+- **`base` is where the router reaches the panel**, not what the server thinks its name is: the
+  operator's browser origin is the default, and a router on the LAN can be given the container
+  address instead. The value goes verbatim into a quoted URL in a file the other device executes, so
+  whitespace, quotes and backslashes are refused (`400`) rather than escaped.
+
+Both routes are for an **administrator only** — the file carries the token — and they answer `409`
+until a feed token exists.
+
+- **MikroTik**: `/tool fetch` the `routeros` format and `/import` it. See below.
 - **Linux**: pipe the `ipset` or `nft` format into `ipset restore -exist` or `nft -f -`.
 - **pfSense / OPNsense**: an alias of type *URL Table (IPs)* pointing at the feed; the plain format is
   what it expects, no script needed.
+
+### Pulling the feed from RouterOS
+
+`format=routeros` answers a script, not a list, so the router needs no parser: it fetches the file and
+imports it.
+
+```
+/tool fetch url="https://guaita.example/admin/api/bans/feed?token=…&format=routeros" \
+    dst-path=guaita.rsc mode=https check-certificate=no
+/import file-name=guaita.rsc
+```
+
+and once a minute:
+
+```
+/system scheduler add name=guaita-feed interval=1m policy=read,write,test \
+    on-event="/tool fetch url=\"…&format=routeros\" dst-path=guaita.rsc mode=https check-certificate=no; /import file-name=guaita.rsc"
+```
+
+The file starts by clearing the list through a guarded `remove` — an unconditional `remove [find]`
+aborts the import when the list is empty, which would leave the previous set in place — and then adds
+one entry per ban with `timeout=<remaining>`, so every entry expires by itself and a ban lifted in the
+panel disappears on the next pass. Two consequences worth knowing:
+
+- **IPv6 goes to `/ipv6 firewall address-list`**: `/ip firewall address-list` is IPv4 only, so both
+  menus are cleared when there are v6 bans, and each entry lands in the menu of its family.
+- **The router runs this file**, so a ban's reason is a way to inject commands. The comment is
+  flattened to a single line, quotes and backslashes are dropped, and it is capped at 48 characters;
+  a hostile rule name cannot break out of the quoted string. Do not remove that.
+
+`check-certificate=no` is for the usual case: a panel on the LAN with a self-signed certificate.
+Remove it when the panel has a real one. Prefer the `?token=` in the URL over `http-header-field`
+only if the URL is not logged anywhere you care about — the header is the cleaner option and
+RouterOS accepts it: `http-header-field="Authorization: Bearer ***`.
+
+The list name comes from `set` (default `guaita_banned`) and the file **clears that list first**, so
+pointing it at an address-list of your own would wipe it: give it a name nobody else uses.
 
 ## Notifications
 

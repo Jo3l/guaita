@@ -48,6 +48,43 @@ pub struct FirewallStore {
     last_error: Mutex<Option<String>>,
 }
 
+/// Why the kernel sink cannot be used, in a shape the panel can turn into a sentence.
+#[derive(Debug, Clone, Serialize)]
+pub struct Unavailable {
+    /// `missing` (no binary), `permission` (no NET_ADMIN, or not root), `kernel` (netlink refused)
+    /// or `error` (anything else, with `detail`).
+    pub kind: &'static str,
+    /// What `nft` said, verbatim: it goes to the panel as the diagnostic line.
+    pub detail: String,
+    /// Whether this process actually holds `CAP_NET_ADMIN`. Measured, not assumed: it is what
+    /// separates "add the capability" from "the capability is here and the kernel still says no",
+    /// which are different problems with different owners.
+    pub net_admin: bool,
+    /// Effective uid 0? `nft` also refuses for a non-root user with the capability dropped.
+    pub root: bool,
+}
+
+/// `CAP_NET_ADMIN` is bit 12 of the effective set in `/proc/self/status`.
+fn has_net_admin(mask: u64) -> bool {
+    mask & (1 << 12) != 0
+}
+
+/// (net_admin, root) as this process really is.
+fn self_caps() -> (bool, bool) {
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mut net_admin = false;
+    let mut root = false;
+    for line in status.lines() {
+        if let Some(mask) = line.strip_prefix("CapEff:") {
+            net_admin = u64::from_str_radix(mask.trim(), 16).is_ok_and(has_net_admin);
+        }
+        if let Some(uids) = line.strip_prefix("Uid:") {
+            root = uids.split_whitespace().next() == Some("0");
+        }
+    }
+    (net_admin, root)
+}
+
 impl FirewallStore {
     pub fn load(path: &Path, tool: &str) -> Self {
         let prefs: FirewallPrefs = fs::read(path)
@@ -96,9 +133,45 @@ impl FirewallStore {
         Ok(())
     }
 
-    /// Whether the tool is there and the kernel lets us write. `None` until it is asked once.
+    /// Whether the tool is there and the kernel lets us write.
     pub fn available(&self) -> bool {
-        self.run(&["list", "tables"]).is_ok()
+        self.probe().is_ok()
+    }
+
+    /// The same question with the reason when the answer is no. The panel used to say "missing or
+    /// no NET_ADMIN" for every failure, which is wrong for the one that matters in practice: a
+    /// kernel that answers `Invalid argument` has `nft` and refuses the netfilter subsystem anyway
+    /// (a user namespace, a kernel without `nf_tables`, gVisor/WSL). Telling the operator to add a
+    /// capability they already have wastes their evening.
+    pub fn probe(&self) -> Result<(), Unavailable> {
+        match self.run(&["list", "tables"]) {
+            Ok(_) => Ok(()),
+            Err(text) => {
+                let lower = text.to_lowercase();
+                let kind = if lower.contains("no such file or directory") {
+                    "missing"
+                } else if lower.contains("operation not permitted")
+                    || lower.contains("you must be root")
+                {
+                    "permission"
+                } else if lower.contains("cache initialization failed")
+                    || lower.contains("invalid argument")
+                    || lower.contains("protocol not supported")
+                    || lower.contains("function not implemented")
+                {
+                    "kernel"
+                } else {
+                    "error"
+                };
+                let (net_admin, root) = self_caps();
+                Err(Unavailable {
+                    kind,
+                    detail: text,
+                    net_admin,
+                    root,
+                })
+            }
+        }
     }
 
     /// Refuses when the traffic does not come from the client: a kernel ban would cut the proxy.
@@ -478,6 +551,61 @@ mod tests {
         store.remove_table().expect("remove");
         // And removing it twice is not an error.
         store.remove_table().expect("remove again");
+    }
+
+    /// A store whose `nft` exists but refuses with `message`, so the classification can be checked.
+    fn nft_saying(dir: &Path, message: &str) -> FirewallStore {
+        let script = dir.join("nft-denied");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\nprintf '%s\\n' {message} >&2\nexit 1\n"),
+        )
+        .expect("write");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+        FirewallStore::load(&dir.join("firewall.json"), script.to_str().expect("path"))
+    }
+
+    #[test]
+    fn the_effective_set_tells_whether_net_admin_is_held() {
+        // Docker's default set (no NET_ADMIN) and one with it, as `/proc/self/status` prints them.
+        assert!(!has_net_admin(0x0000_0000_a804_25fb));
+        assert!(
+            has_net_admin(0x0000_0000_a804_35fb),
+            "bit 12 is CAP_NET_ADMIN"
+        );
+    }
+
+    #[test]
+    fn a_refusal_names_the_cause_and_not_the_symptom() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let permission = nft_saying(
+            dir.path(),
+            "'Operation not permitted (you must be root)\nnetlink: Error: cache initialization failed: Operation not permitted'",
+        );
+        let reason = permission.probe().expect_err("no NET_ADMIN");
+        assert_eq!(reason.kind, "permission", "{reason:?}");
+        assert!(
+            reason.detail.contains("cache initialization failed"),
+            "the raw line is kept"
+        );
+        assert!(!permission.available());
+
+        // The one that matters: `nft` runs and the kernel still says no. Telling the operator to
+        // add a capability they already have would send them the wrong way.
+        let refused = nft_saying(
+            dir.path(),
+            "'netlink: Error: cache initialization failed: Invalid argument'",
+        );
+        assert_eq!(
+            refused.probe().expect_err("the kernel says no").kind,
+            "kernel"
+        );
+
+        let missing = FirewallStore::load(dir.path().join("f.json").as_path(), "/nonexistent/nft");
+        assert_eq!(missing.probe().expect_err("no binary").kind, "missing");
+
+        let other = nft_saying(dir.path(), "'something else went wrong'");
+        assert_eq!(other.probe().expect_err("other").kind, "error");
     }
 
     #[test]

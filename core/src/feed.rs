@@ -62,6 +62,12 @@ impl FeedStore {
             .unwrap_or(false)
     }
 
+    /// The token itself, for the generated script only: the panel never sends it anywhere else.
+    pub fn token(&self) -> Option<String> {
+        let state = self.state.lock().ok()?;
+        (!state.token.is_empty()).then(|| state.token.clone())
+    }
+
     /// Last characters of the token: enough to tell two of them apart in the panel.
     pub fn hint(&self) -> String {
         let Ok(state) = self.state.lock() else {
@@ -129,6 +135,9 @@ pub enum Format {
     Ipset,
     Nft,
     Json,
+    /// A RouterOS script (`/import` it after `/tool fetch`): `/ip firewall address-list` entries with
+    /// the ban's own expiry, and the list cleared first so a lifted ban disappears on the next pull.
+    RouterOs,
 }
 
 impl Format {
@@ -138,8 +147,9 @@ impl Format {
             "ipset" => Ok(Self::Ipset),
             "nft" | "nftables" => Ok(Self::Nft),
             "json" => Ok(Self::Json),
+            "routeros" | "rsc" | "ros" => Ok(Self::RouterOs),
             other => Err(format!(
-                "unknown format '{other}': text, ipset, nft or json"
+                "unknown format '{other}': text, ipset, nft, json or routeros"
             )),
         }
     }
@@ -150,6 +160,86 @@ impl Format {
             _ => "text/plain; charset=utf-8",
         }
     }
+}
+
+/// The two files the panel hands out. Both embed the base URL and the token, so they are a
+/// credential: they are generated on demand and never written to `/data`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Script {
+    RouterOs,
+    Shell,
+}
+
+impl Script {
+    pub fn parse(raw: Option<&str>) -> Result<Self, String> {
+        match raw
+            .unwrap_or("routeros")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "routeros" | "rsc" | "ros" => Ok(Self::RouterOs),
+            "shell" | "sh" | "linux" | "unix" => Ok(Self::Shell),
+            other => Err(format!("unknown script '{other}': routeros or shell")),
+        }
+    }
+
+    pub fn filename(&self) -> &'static str {
+        match self {
+            Self::RouterOs => "guaita-routeros.rsc",
+            Self::Shell => "guaita-feed.sh",
+        }
+    }
+}
+
+/// The base is pasted into a quoted URL inside a script the other device executes: whitespace and
+/// quotes would end the string, so they are refused instead of escaped.
+fn safe_base(raw: &str) -> Result<String, String> {
+    let base = raw.trim().trim_end_matches('/');
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err("the address must start with http:// or https://".to_string());
+    }
+    if base
+        .chars()
+        .any(|c| c.is_whitespace() || "'\"`\\".contains(c))
+    {
+        return Err("the address cannot contain spaces, quotes or backslashes".to_string());
+    }
+    Ok(base.to_string())
+}
+
+/// The file in the requested shape. `base` is the origin the other device reaches the panel on,
+/// `token` the feed credential: both go inside verbatim, so both are validated here.
+pub fn script(kind: Script, base: &str, token: &str, set: &str) -> Result<String, String> {
+    if token.trim().is_empty() {
+        return Err("issue a feed token first".to_string());
+    }
+    let base = safe_base(base)?;
+    let url = format!("{base}/admin/api/bans/feed?token={token}");
+    let https = base.starts_with("https://");
+    let fetch_mode = if https {
+        " mode=https check-certificate=no"
+    } else {
+        ""
+    };
+    Ok(match kind {
+        Script::RouterOs => format!(
+            "# Guaita ban feed for RouterOS — this file carries a credential, revoke it in the panel\n\
+# Run it once by hand, then let the scheduler keep it current.\n\
+/tool fetch url=\"{url}&format=routeros&set={set}\" dst-path=guaita.rsc{fetch_mode}\n\
+/import file-name=guaita.rsc\n\
+/system scheduler remove [find name=guaita-feed]\n\
+/system scheduler add name=guaita-feed interval=1m policy=read,write,test on-event=\"/tool fetch url=\\\"{url}&format=routeros&set={set}\\\" dst-path=guaita.rsc{fetch_mode}; /import file-name=guaita.rsc\"\n"
+        ),
+        Script::Shell => format!(
+            "#!/bin/sh\n\
+# Guaita ban feed — cron: * * * * * {path}\n\
+# This file carries a credential, revoke it in the panel.\n\
+set -eu\n\
+curl -fsS --max-time 15 -H 'Accept: text/plain' '{url}&format=nft' | nft -f -\n",
+            path = "/usr/local/bin/guaita-feed.sh"
+        ),
+    })
 }
 
 /// A set name that nft and ipset accept: letters, digits and `_`, starting with a letter or `_`.
@@ -183,6 +273,54 @@ pub fn etag(bans: &[Ban]) -> String {
         }
     }
     format!("\"{hash:016x}\"")
+}
+
+/// `remove` with an empty `find` aborts a RouterOS import, and an aborted import leaves the previous
+/// list in place: the clear is therefore guarded instead of unconditional.
+fn guarded_clear(family: &str, set: &str) -> String {
+    format!(
+        ":if ([:len [/{family} firewall address-list find list={set}]] > 0) do={{ /{family} firewall address-list remove [/{family} firewall address-list find list={set}] }}\n"
+    )
+}
+
+/// RouterOS time syntax: `9m57s`, or plain seconds when it does not reach a minute.
+fn ros_time(seconds: i64) -> String {
+    let seconds = seconds.max(1);
+    let (minutes, rest) = (seconds / 60, seconds % 60);
+    match (minutes, rest) {
+        (0, rest) => format!("{rest}s"),
+        (minutes, 0) => format!("{minutes}m"),
+        (minutes, rest) => format!("{minutes}m{rest}s"),
+    }
+}
+
+/// One line, no quotes, no backslashes, no control characters, short. The file is executed by the
+/// router, and a rule name is written by whoever made the rule.
+fn rsc_comment(rule_name: &str, reason: &str, manual: bool) -> String {
+    let source = if manual {
+        format!("manual: {reason}")
+    } else if rule_name.trim().is_empty() {
+        reason.to_string()
+    } else {
+        rule_name.to_string()
+    };
+    let flattened: String = source
+        .chars()
+        .map(|c| {
+            if c == '"' || c == '\\' || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let collapsed = flattened.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed
+        .chars()
+        .take(48)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// The list in the requested shape. Times are relative to `now_ms`, so a consumer never needs to
@@ -243,6 +381,38 @@ pub fn render(bans: &[Ban], format: Format, set: &str, now_ms: u64) -> String {
                     "add element inet guaita_bans {} {{ {} }}\n",
                     v6(set),
                     elements(&v6rows)
+                ));
+            }
+            out
+        }
+        Format::RouterOs => {
+            // The router imports this file, so anything that came from a rule name is a way to
+            // inject commands: the comment is flattened to one line of plain text.
+            let mut out = String::with_capacity(rows.len() * 90);
+            let count = rows.len();
+            out.push_str(&format!(
+                "# guaita ban feed — {count} address{} — /tool fetch, then /import this file\n",
+                if count == 1 { "" } else { "es" }
+            ));
+            out.push_str(&guarded_clear("ip", set));
+            let has_v6 = rows.iter().any(|(ip, _)| ip.contains(':'));
+            if has_v6 {
+                out.push_str(&guarded_clear("ipv6", set));
+            }
+            let mut seen: Vec<&str> = Vec::new();
+            let mut sorted: Vec<&Ban> = bans.iter().collect();
+            sorted.sort_by(|a, b| a.ip.cmp(&b.ip));
+            for ban in sorted {
+                if seen.contains(&ban.ip.as_str()) || seconds_left(ban, now_ms) <= 0 {
+                    continue;
+                }
+                seen.push(&ban.ip);
+                let menu = if ban.ip.contains(':') { "/ipv6" } else { "/ip" };
+                out.push_str(&format!(
+                    "{menu} firewall address-list add list={set} address={} timeout={} comment=\"guaita: {}\"\n",
+                    ban.ip,
+                    ros_time(seconds_left(ban, now_ms)),
+                    rsc_comment(&ban.rule_name, &ban.reason, ban.manual)
                 ));
             }
             out
@@ -310,6 +480,9 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The instant the RouterOS tests render at, so the timeouts are exact.
+    const NOW: u64 = 600_000;
 
     fn ban(ip: &str, until_ms: u64) -> Ban {
         Ban {
@@ -385,6 +558,92 @@ mod tests {
     }
 
     #[test]
+    fn the_routeros_script_is_a_clear_and_a_set_of_timed_entries() {
+        let bans = vec![
+            ban("203.0.113.5", NOW + 3_000_000),
+            ban("2001:db8::1", NOW + 65_000),
+        ];
+        let text = render(&bans, Format::RouterOs, "guaita", NOW);
+
+        assert!(
+            text.starts_with("# guaita ban feed — 2 addresses"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "/ip firewall address-list remove [/ip firewall address-list find list=guaita]"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "/ipv6 firewall address-list remove [/ipv6 firewall address-list find list=guaita]"
+            ),
+            "v6 entries need the other menu, so it has to be cleared too: {text}"
+        );
+        assert!(
+            text.contains(
+                "/ip firewall address-list add list=guaita address=203.0.113.5 timeout=50m comment=\"guaita: Login brute force\""
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "/ipv6 firewall address-list add list=guaita address=2001:db8::1 timeout=1m5s"
+            ),
+            "under a minute is plain seconds: {text}"
+        );
+    }
+
+    #[test]
+    fn a_v4_only_feed_does_not_touch_the_ipv6_menu() {
+        let text = render(
+            &[ban("203.0.113.5", NOW + 600_000)],
+            Format::RouterOs,
+            "guaita",
+            NOW,
+        );
+        assert!(text.contains("/ip firewall address-list add"), "{text}");
+        assert!(
+            !text.contains("/ipv6"),
+            "nothing to clear or add there: {text}"
+        );
+    }
+
+    #[test]
+    fn a_rule_name_cannot_smuggle_commands_into_the_script() {
+        let mut hostile = ban("203.0.113.9", NOW + 300_000);
+        hostile.rule_name = "x\"} ; /system reboot ; #\n/system reset-configuration".to_string();
+        let text = render(&[hostile], Format::RouterOs, "guaita", NOW);
+        let body: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("address-list add"))
+            .collect();
+        assert_eq!(body.len(), 1);
+        assert_eq!(
+            body[0].matches('"').count(),
+            2,
+            "one quoted comment: {}",
+            body[0]
+        );
+        assert!(
+            !text.contains("reset-configuration"),
+            "the payload is truncated: {text}"
+        );
+        assert!(!text.contains("\n/system"), "no new line survives: {text}");
+    }
+
+    #[test]
+    fn an_empty_feed_clears_the_list_instead_of_leaving_it_stale() {
+        let text = render(&[], Format::RouterOs, "guaita", NOW);
+        assert!(
+            text.contains("remove [/ip firewall address-list find list=guaita]"),
+            "{text}"
+        );
+        assert!(!text.contains("address-list add"), "nothing to add: {text}");
+    }
+
+    #[test]
     fn a_ban_that_ran_out_still_gets_a_second_not_a_negative_timeout() {
         let bans = vec![ban("203.0.113.5", 1_000)];
         let ipset = render(&bans, Format::Ipset, DEFAULT_SET, 10_000);
@@ -427,9 +686,81 @@ mod tests {
     }
 
     #[test]
+    fn the_routeros_script_carries_the_address_the_token_and_a_scheduler() {
+        let text = script(
+            Script::RouterOs,
+            "https://guaita.example/",
+            "gft_abc123",
+            "guaita_banned",
+        )
+        .expect("script");
+
+        assert!(text.contains("carries a credential"), "{text}");
+        assert!(
+            text.contains(
+                "/tool fetch url=\"https://guaita.example/admin/api/bans/feed?token=gft_abc123&format=routeros&set=guaita_banned\""
+            ),
+            "the token and the format travel with the file: {text}"
+        );
+        assert!(
+            text.contains("dst-path=guaita.rsc mode=https check-certificate=no"),
+            "{text}"
+        );
+        assert!(text.contains("/import file-name=guaita.rsc"), "{text}");
+        assert!(
+            text.contains("/system scheduler remove [find name=guaita-feed]"),
+            "re-running it is safe"
+        );
+        assert!(text.contains("interval=1m"), "{text}");
+        assert!(
+            text.contains("policy=read,write,test"),
+            "the scheduler needs to write the list"
+        );
+    }
+
+    #[test]
+    fn a_plain_http_panel_gets_no_tls_options() {
+        let text =
+            script(Script::RouterOs, "http://172.17.0.9:8090", "gft_x", "bans").expect("script");
+        assert!(!text.contains("mode=https"), "{text}");
+        assert!(!text.contains("check-certificate"), "{text}");
+    }
+
+    #[test]
+    fn the_shell_script_feeds_nft_and_nothing_else() {
+        let text =
+            script(Script::Shell, "https://guaita.example", "gft_x", "bans").expect("script");
+        assert!(text.starts_with("#!/bin/sh"), "{text}");
+        assert!(text.contains("curl -fsS"), "{text}");
+        assert!(text.contains("format=nft' | nft -f -"), "{text}");
+        assert!(text.contains("token=gft_x"), "{text}");
+    }
+
+    #[test]
+    fn a_base_that_would_break_out_of_the_quotes_is_refused() {
+        for bad in [
+            "guaita.example",                           // no scheme
+            "https://guaita.example\"; /system reboot", // ends the string
+            "https://guaita.example/a b",               // whitespace
+            "https://guaita.example/`id`",              // command substitution
+        ] {
+            assert!(
+                script(Script::RouterOs, bad, "gft_x", "bans").is_err(),
+                "{bad}"
+            );
+        }
+        assert!(
+            script(Script::RouterOs, "https://ok.example", "", "bans").is_err(),
+            "no token"
+        );
+        assert!(Script::parse(Some("pf")).is_err());
+        assert_eq!(Script::parse(None).expect("default"), Script::RouterOs);
+    }
+
+    #[test]
     fn an_unknown_format_says_what_is_accepted() {
         let err = Format::parse(Some("yaml")).expect_err("unknown");
-        assert!(err.contains("text, ipset, nft or json"), "{err}");
+        assert!(err.contains("text, ipset, nft, json or routeros"), "{err}");
         assert_eq!(Format::parse(None).expect("default"), Format::Text);
         assert_eq!(Format::parse(Some("NFT")).expect("case"), Format::Nft);
     }

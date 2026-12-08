@@ -33,6 +33,11 @@ services:
       GUAITA_ACME_CA: "${ACME_CA:-}"
       # Point the Cloudflare sink at a local stand-in while developing (see docs/deployment.md).
       GUAITA_CLOUDFLARE_API: "${CLOUDFLARE_API:-https://api.cloudflare.com/client/v4}"
+      # The update check asks the image registry for its tag list; a stand-in answers it in dev.
+      GUAITA_GHCR: "${GHCR_API:-https://ghcr.io}"
+      # The kernel sink shells out to a tool; a script stands in for `nft` when a refusal has to be
+      # reproduced (no NET_ADMIN, a kernel that answers EINVAL).
+      GUAITA_NFT: "${GUAITA_NFT:-nft}"
       # Development only: no login (the panel opens as the administrator below).
       GUAITA_DEV_NO_AUTH: "1"
       GUAITA_DEV_USER: "dev@guaita.local"

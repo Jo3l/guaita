@@ -316,7 +316,7 @@ h1 { margin: 0 0 2px; font-size: 18px; }
   background: none;
   border: 0;
   padding: 0;
-  color: var(--s-primary);
+  color: var(--s-accent);
   font-size: 12px;
   cursor: pointer;
 }

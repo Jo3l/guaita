@@ -216,7 +216,7 @@ watch(
   cursor: pointer;
 }
 .version:hover { background: var(--s-bg-hover); }
-.version.active { border-color: var(--s-primary); background: var(--s-bg-hover); }
+.version.active { border-color: var(--s-accent); background: var(--s-bg-hover); }
 .version .v { font-weight: 600; font-size: 12px; }
 .version .meta { font-size: 11px; color: var(--s-text-secondary); }
 .version .mail { grid-column: 2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

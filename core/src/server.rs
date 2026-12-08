@@ -141,6 +141,8 @@ pub struct App {
     public_url: Option<String>,
     /// Public (egress) address, resolved in the background and cached.
     public_ip: Arc<crate::publicip::Resolver>,
+    /// Whether the registry publishes a tag newer than this build; it only reports.
+    update: Arc<crate::update::UpdateCheck>,
     upstream: proxy::Pool,
     balancer: Arc<crate::balance::Balancer>,
     /// Per-minute traffic folded from the nginx traffic log.
@@ -273,6 +275,7 @@ impl App {
             mail: Arc::new(Mailer::from_env()),
             public_url: config.public_url.clone(),
             public_ip: Arc::new(crate::publicip::Resolver::new(config.public_ip.clone())),
+            update: Arc::new(crate::update::UpdateCheck::new()),
             upstream: proxy::Pool::new(),
             balancer: crate::balance::Balancer::new(),
             stats,
@@ -798,6 +801,13 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             return Ok(json_response(
                 StatusCode::FORBIDDEN,
                 json!({ "error": "only an administrator can manage accounts" }),
+            ));
+        }
+        // The generated script carries the token itself: reading it is as sensitive as minting one.
+        if path == "/api/feed/script" && !is_admin {
+            return Ok(json_response(
+                StatusCode::FORBIDDEN,
+                json!({ "error": "only an administrator can download the feed script" }),
             ));
         }
         // A token is a credential: reading its state is fine, minting or revoking it is not.
@@ -1463,6 +1473,10 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
         },
         // ---- storage: which logs go to disk, and how much room is left ---------------------
+        (&Method::GET, "/api/system/update") => json_response(
+            StatusCode::OK,
+            serde_json::to_value(app.update.status().await).unwrap_or_default(),
+        ),
         (&Method::GET, "/api/system/storage") => {
             json_response(StatusCode::OK, app.storage_snapshot())
         }
@@ -2545,9 +2559,50 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             json!({
                 "configured": app.feed.configured(),
                 "token_hint": app.feed.hint(),
-                "formats": ["text", "ipset", "nft", "json"],
+                "formats": ["text", "ipset", "nft", "json", "routeros"],
             }),
         ),
+        // A ready-to-run file for another device: address and token already in it, generated on
+        // demand so no copy of a live credential sits in `/data`.
+        (&Method::GET, "/api/feed/script") => {
+            let query = req.uri().query().unwrap_or("");
+            // Decoded: a browser sends `encodeURIComponent(origin)` and `http%3A%2F%2F…` is not an
+            // address; leaving it as it arrives would reject every honest client and keep the
+            // injection check looking at the wrong string.
+            let param = |key: &str| query_param(query, key).map(|raw| decode_component(&raw));
+            let base = param("base").unwrap_or_default();
+            let set = crate::feed::set_name(param("set").as_deref());
+            let kind = crate::feed::Script::parse(param("kind").as_deref());
+            match (kind, app.feed.token()) {
+                (Ok(kind), Some(token)) => match crate::feed::script(kind, &base, &token, &set) {
+                    Ok(body) => {
+                        app.audit.record(
+                            author.as_deref(),
+                            "feed.script",
+                            "feed",
+                            &format!("{} script generated", kind.filename()),
+                            &client_ip,
+                        );
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "text/plain; charset=utf-8")
+                            .header("cache-control", "no-store")
+                            .header(
+                                "content-disposition",
+                                format!("attachment; filename=\"{}\"", kind.filename()),
+                            )
+                            .body(Full::new(Bytes::from(body)).boxed())
+                            .expect("script response")
+                    }
+                    Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+                },
+                (Err(err), _) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+                (_, None) => json_response(
+                    StatusCode::CONFLICT,
+                    json!({ "error": "issue a feed token first" }),
+                ),
+            }
+        }
         // The token is shown once, as the tunnel's: the panel keeps a hint only.
         (&Method::POST, "/api/feed") => match app.feed.issue() {
             Ok(token) => {
@@ -2732,11 +2787,14 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 .filter(|host| host.enabled && host.tunnel)
                 .count();
             let guard = app.firewall.guard(tunnel.enabled, tunnel_hosts);
+            let unavailable = app.firewall.probe().err();
             json_response(
                 StatusCode::OK,
                 json!({
                     "enabled": app.firewall.enabled(),
-                    "available": app.firewall.available(),
+                    "available": unavailable.is_none(),
+                    // Why it cannot be used, so the panel can name the cause instead of the symptom.
+                    "unavailable": unavailable,
                     "last_error": app.firewall.last_error(),
                     "banned": app.rules.bans().len(),
                     "ports": [app.hosts_port.load(Ordering::Relaxed), app.https_port.load(Ordering::Relaxed)],

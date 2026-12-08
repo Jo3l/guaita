@@ -6,6 +6,8 @@ import { buildGlass } from "~/utils/hyalite";
 
 const route = useRoute();
 const { state, logout } = useAuth();
+// One question per session: does the registry publish a newer image than this build?
+useVersionCheck();
 
 const collapsed = ref(false);
 const contentEl = ref<HTMLElement | null>(null);

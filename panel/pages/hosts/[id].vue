@@ -958,7 +958,7 @@ onMounted(load);
   font-size: 12px;
   line-height: 1.45;
 }
-.snippet:focus { outline: none; border-color: var(--s-primary); }
+.snippet:focus { outline: none; border-color: var(--s-accent); }
 @media (max-width: 900px) {
   .grid { grid-template-columns: 1fr; }
 }
