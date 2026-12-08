@@ -119,7 +119,167 @@ template stays so you can get in and fix it.
 The administration port is plaintext **on purpose**: an expired certificate there would lock the
 operator out of their own panel. To serve it with TLS, ACME and even an access list, a normal host
 is created pointing at `http://127.0.0.1:<GUAITA_ADMIN_PORT>` with **inspection off**; nginx would
-proxy to itself and the emergency listener stays as a safety net.
+proxy to itself and the emergency listener stays as a safety net. That host is recognised as the
+panel's own (`Host::serves_panel`) and **a ban never cuts it for the local networks**: the LAN must
+always be able to get back in. An internet address that got itself banned is cut there like anywhere
+else, so the exemption is not a hole — the sign-in keeps its own attempt limiter and argon2 besides.
+
+## Cloudflare Tunnel
+
+When the router sits behind CGNAT or there is no port to open, the core supervises `cloudflared`
+with the token of a **remotely-managed** tunnel (Networking → Cloudflare Tunnel). The panel takes
+the token by itself **or any command Cloudflare shows** — `cloudflared.exe service install …`,
+`brew … service install …`, `sudo cloudflared service install …`, `cloudflared tunnel run --token …`,
+the apt/yum snippets and `docker run … --token …` — because it looks for the value that **decodes as
+a token** in whatever was pasted; only that is stored. The tunnel **id** is refused with a message
+saying it is the id and not the token, and an incomplete token says it was copied in pieces.
+
+Three steps, all of them needed:
+
+1. **Cloudflare** → Zero Trust → Networks → Tunnels: create the tunnel, copy the token (it starts
+   with `eyJ`), and add a **Public Hostname** whose service is `http://localhost:<GUAITA_HOSTS_PORT>`
+   (80 by default) — cloudflared runs inside the container, so `localhost` is nginx.
+2. **Guaita** → Networking → Cloudflare Tunnel: paste the token and enable. The child starts on
+   save; failures show cloudflared's own line and a rejected token stops the retries instead of
+   looping.
+3. **Guaita** → Hosts: the public name must exist as a host, with **Published through Cloudflare
+   Tunnel** on. That flag drops `force_https` (otherwise the redirect comes back into nginx) and
+   turns the host's TLS and ACME off, because the browser validates Cloudflare's certificate.
+
+The `CF-Connecting-IP` header is trusted only from the tunnel's own source (127.0.0.1 when
+cloudflared runs in the container), so rules, bans and the panel keep seeing real addresses.
+
+## Community lists (incoming)
+
+**Firewall → Community lists** imports addresses other people already know are bad. It is the one
+place where a stranger's opinion becomes a ban here, so it is **off by default and a dry run by
+default**.
+
+- **Add a source**: the three presets (IPsum, CINS Army, AbuseIPDB) or any URL that returns one
+  address per line. A source starts **disabled and in dry run**: *Fetch* downloads it, applies the
+  parser and reports `found / parsed / banned / skipped`, with a sample of what it found. Nothing is
+  banned.
+- **Switch to ban** and turn it on: from then on every refresh creates bans tagged
+  `community:<source>` for `ttl_hours`, and **Lift list bans** removes exactly those — a manual ban or
+  a rule's ban is never touched, and an address already banned by a rule is skipped.
+- **Threshold**: for scored lists (IPsum's second column) and AbuseIPDB's confidence, only entries at
+  or above it are considered. AbuseIPDB needs an API key, stored in `/data/lists.json` (0600) and
+  never returned.
+- **Ranges are skipped**: `1.2.3.0/24` is not an address; banning the network address would block
+  nobody. Ranges belong at the router, via the ban feed.
+- **Bounds**: 8 MB per response, 10 000 entries, 25 s timeout, one automatic refresh every six hours
+  (plus *Fetch the enabled* on demand). Private addresses never enter a ban.
+
+Everything is audited (`lists.save`, `lists.refresh`, `lists.clear`).
+
+## Roles
+
+Three roles, from most to least power:
+
+| Role | Can |
+| --- | --- |
+| `admin` | everything, including accounts and the tokens other systems authenticate with |
+| `operator` | hosts, streams, rules, bans, kernel sink, builds and reloads — not accounts, feed/notification/Cloudflare/list tokens |
+| `viewer` | read everything except accounts |
+
+An operator opening *Firewall* sees the token cards and their state (never the secrets) and the
+switches are refused with *only an administrator can change this*. Accounts are administrator-only
+even to read, because the list is a list of who gets in.
+
+## Cloudflare Lists
+
+When the site sits behind Cloudflare, the client's address never reaches this host: the block has to
+happen at the edge. **Firewall → Cloudflare Lists** keeps a custom IP list in step with the bans.
+
+1. Create an API token with **Account → Account Filter Lists → Edit**, and an IP list in
+   *Manage Account → Configurations → Lists*. Note the account id and the list id (32 hex
+   characters each; both appear in the dashboard URL of the list).
+2. Paste account id, list id and token in the panel. Guaita fetches the list once: a wrong token, a
+   wrong id or a `hostname` list is refused there instead of on the first ban. The list name is kept
+   to show the expression.
+3. Add a WAF rule with **Block**: `ip.src in $guaita_banned` (use the name the panel shows).
+4. Turn the switch on. From then on a ban marks the list dirty and the watchdog pushes it **at most
+   once a minute**, so a burst of bans costs one write.
+
+What is uploaded: public addresses only, with `guaita: <reason> (<n> min left)` as the comment, up to
+1000 items. Cloudflare processes bulk writes asynchronously and answers `429` while one is in flight;
+Guaita keeps the change pending and retries on the next tick instead of hammering the API. The token
+is stored in `/data/cloudflare.json` (0600), never returned, and **Forget token** wipes it.
+
+## Kernel bans (nftables)
+
+**Firewall → Kernel bans** turns the same bans into an nftables set, so a blocked address is dropped
+before nginx reads the request and the entry expires on its own (every element carries the ban's
+`timeout`). It is off by default and it is the only feature that needs privileges:
+
+```yaml
+services:
+  guaita:
+    cap_add: [NET_ADMIN]      # the kernel sink writes the host's ruleset
+```
+
+The image already ships `nft`; without `NET_ADMIN` the panel says so and the switch stays disabled.
+What it enforces, and what it never does:
+
+- TCP to the **public HTTP ports only** (`GUAITA_HOSTS_PORT`, `GUAITA_HTTPS_PORT`). The
+  administration port is never filtered, so a rule cannot lock the operator out.
+- **Public addresses only** enter the set. A private one (the LAN, the operator) is skipped even
+  when it is banned at the edge.
+- Loopback is exempt (`iif "lo" return`), so the core and cloudflared keep talking to nginx.
+- **Refused when a proxy is in front**: with the tunnel on (or a host published through it) every
+  request arrives from the proxy, so a kernel ban would cut the proxy — that is, everyone. The panel
+  returns 409 with the reason instead of doing something irreversible.
+- **Empty the set** is the panic button: the kernel forgets every ban at once, whatever the expiry
+  says. Turning the sink off empties it too.
+
+The table is `inet guaita` (sets `banned4`/`banned6`, chain `input` at priority -10) and it is
+rebuilt on start, so a reboot puts back what the edge already has.
+
+## Ban feed
+
+**Firewall** (formerly *Blocked IPs*) publishes the bans it holds so another device can enforce them:
+a router, a pfSense box, another Linux host. The feed is read-only and has its own credential —
+issue the token in **Firewall → Ban feed** (`POST /api/feed`), the panel shows it once, keeps a hint,
+and revoking it cuts the feed at once. The token opens `/api/bans/feed` and nothing else, and it can
+travel as `?token=…` or as `Authorization: Bearer …`.
+
+```
+GET /api/bans/feed?token=…                one address per line (the shape of Spamhaus DROP)
+GET /api/bans/feed?token=…&format=ipset   add <set> <ip> timeout <s>, for `ipset restore -exist`
+GET /api/bans/feed?token=…&format=nft     a script for `nft -f -` (sets guaita_banned and guaita_banned6)
+GET /api/bans/feed?token=…&format=json    ip, reason, rule, host, strikes, until_ms, seconds_left
+```
+
+Every entry carries the time it has left, so the blocking device expires it on its own. The answer
+has an `ETag` (a poll with `If-None-Match` gets a `304` with no body) and `X-Guaita-Bans` with the
+count, so a router asking every minute costs nothing.
+
+- **MikroTik**: `/tool fetch` the plain list into a file and add each line to an address list with a
+  `timeout`, from a `/system scheduler` that runs every minute.
+- **Linux**: pipe the `ipset` or `nft` format into `ipset restore -exist` or `nft -f -`.
+- **pfSense / OPNsense**: an alias of type *URL Table (IPs)* pointing at the feed; the plain format is
+  what it expects, no script needed.
+
+## Notifications
+
+**Settings → Notifications** turns events into a message on a phone or a chat. Channels are plain
+HTTP POSTs, each with the events it subscribes to (empty = all), and the URL and the secret live in
+`/data/notify.json` with mode 0600: the API returns only the host and the last characters, so a
+channel is changed by adding it again.
+
+- **Webhook**: JSON body (`event`, `severity`, `title`, `detail`, `ts_ms`, `channel`) and, when a
+  secret is set, `X-Guaita-Signature: sha256=<hmac>` over the exact body, so the receiver can verify
+  it was Guaita. `X-Guaita-Event` names the event.
+- **ntfy**: the title travels in the `Title` header, the severity picks the priority, the body is the
+  message.
+- **Telegram**: the URL is `https://api.telegram.org/bot<token>/sendMessage` and the chat id goes in
+  the secret field.
+
+Events: `ban` (the moment a ban is applied), `cert` (a certificate expires within a week), `tunnel`
+(cloudflared enabled and not running), `nginx` (the configuration was rejected), `disk` (the volume passed the alert percentage of
+Settings → Storage),
+`test` (the panel's button). The watchdog checks the conditions once a minute and announces each one
+when it appears, then stays quiet until it clears: the same broken tunnel does not ring every minute.
 
 ## Development
 

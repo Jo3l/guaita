@@ -515,6 +515,31 @@ impl NginxConfig {
         line!("    }}");
         line!("");
 
+        // The panel's own host (deployment.md's HTTPS recipe) is the operator's way back in, but
+        // only from the local networks: an internet address that got itself banned keeps the door
+        // shut there too, or the exemption would leave the sign-in open to whoever got blocked.
+        let panel_hosts = hosts
+            .iter()
+            .any(|host| host.enabled && host.serves_panel(self.admin_port));
+        if panel_hosts {
+            line!("    # local networks: the only place a ban does not reach the panel host");
+            line!("    geo $guaita_local {{");
+            line!("        default 0;");
+            line!("        127.0.0.0/8 1;");
+            line!("        ::1/128 1;");
+            line!("        10.0.0.0/8 1;");
+            line!("        172.16.0.0/12 1;");
+            line!("        192.168.0.0/16 1;");
+            line!("        fe80::/10 1;");
+            line!("        fc00::/7 1;");
+            line!("    }}");
+            line!("    map \"$guaita_blocked:$guaita_local\" $guaita_panel_blocked {{");
+            line!("        default 0;");
+            line!("        \"1:0\"   1;");
+            line!("    }}");
+            line!("");
+        }
+
         // Per-host limits. The key is empty for loopback and private ranges, and nginx does not
         // account for an empty key: the allowlist wins, as it does for the rules engine.
         if hosts.iter().any(|host| host.enabled && host.limits.rates()) {
@@ -871,7 +896,12 @@ impl NginxConfig {
                 }
             }
 
-            line!("        if ($guaita_blocked) {{ return 403; }}");
+            if host.serves_panel(self.admin_port) {
+                // The operator's way back in — from the local networks only.
+                line!("        if ($guaita_panel_blocked) {{ return 403; }}");
+            } else {
+                line!("        if ($guaita_blocked) {{ return 403; }}");
+            }
             if host.limits.rps > 0 {
                 // `burst` is the bucket nginx needs to reject instead of delaying, and it does
                 // not accept 0: without an extra allowance the floor is 1.
@@ -1978,6 +2008,42 @@ mod tests {
             ban_at > panel_at,
             "the if must land on the vhosts, not on the panel"
         );
+    }
+
+    #[test]
+    fn the_panel_host_keeps_bans_off_the_local_networks_only() {
+        // The documented way to put the panel behind TLS: a normal host to the administration
+        // port. From the LAN it is the operator's way back in; from the internet a banned address
+        // stays out, or the exemption would leave the sign-in open to whoever got blocked.
+        let mut panel = host("panel", "panel.local", "");
+        panel.upstream = "http://127.0.0.1:8090".to_string();
+        let web = host("web", "web.local", "");
+        let text = config().render_config(&[panel.clone(), web]);
+        assert!(text.contains("geo $guaita_local {"), "{text}");
+        assert!(
+            text.contains("map \"$guaita_blocked:$guaita_local\" $guaita_panel_blocked {"),
+            "{text}"
+        );
+        assert!(
+            text.contains("if ($guaita_panel_blocked) { return 403; }"),
+            "{text}"
+        );
+        // The ordinary host keeps the plain ban check.
+        assert!(
+            text.contains("if ($guaita_blocked) { return 403; }"),
+            "{text}"
+        );
+
+        // Any other port is ordinary traffic and keeps the ban as it was.
+        panel.upstream = "http://127.0.0.1:8091".to_string();
+        let text = config().render_config(&[panel.clone()]);
+        assert!(
+            text.contains("if ($guaita_blocked) { return 403; }"),
+            "{text}"
+        );
+        // Without a panel host the local map is not rendered at all.
+        assert!(!text.contains("$guaita_panel_blocked"), "{text}");
+        assert!(!text.contains("geo $guaita_local"), "{text}");
     }
 
     #[test]

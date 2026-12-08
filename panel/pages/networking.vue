@@ -8,10 +8,12 @@ const {
   state: tunnel,
   load: loadTunnel,
   save: saveTunnelSettings,
+  restart: restartTunnelProcess,
 } = useTunnel();
 
 const tunnelForm = ref({ enabled: false, token: "", source: "127.0.0.1" });
 const tunnelSaving = ref(false);
+const tunnelRestarting = ref(false);
 const tunnelSaved = ref(false);
 const tunnelError = ref<string | null>(null);
 
@@ -35,6 +37,14 @@ const tunnelState = computed(() => {
   if (!status.configured) {
     return { variant: "default" as const, label: t("networking.tunnelNotConfigured") };
   }
+  // The switch off is not "stopped": nothing is supposed to run.
+  if (!status.enabled) {
+    return { variant: "default" as const, label: t("networking.tunnelOff") };
+  }
+  // A token cloudflared rejects is not "stopped": it will not come back on its own.
+  if (status.fatal) {
+    return { variant: "danger" as const, label: t("networking.tunnelFailed") };
+  }
   if (!status.binary_found) {
     return {
       variant: "danger" as const,
@@ -46,6 +56,10 @@ const tunnelState = computed(() => {
   }
   if (status.running) {
     return { variant: "success" as const, label: t("networking.tunnelRunning") };
+  }
+  // Enabled but not up yet and with nothing to report: the child is on its way, not dead.
+  if (!status.last_error) {
+    return { variant: "warning" as const, label: t("networking.tunnelStarting") };
   }
   return { variant: "warning" as const, label: t("networking.tunnelStopped") };
 });
@@ -160,6 +174,47 @@ async function forgetToken() {
     });
   } finally {
     tunnelSaving.value = false;
+  }
+}
+
+/**
+ * The switch is stop/resume: it saves on change, like every other preference switch, so pausing the
+ * tunnel is one click and not "toggle, then find the Save button".
+ */
+async function toggleTunnel(value: boolean) {
+  if (tunnelSaving.value) return;
+  tunnelError.value = null;
+  tunnelSaved.value = false;
+  tunnelForm.value.enabled = value;
+  tunnelSaving.value = true;
+  try {
+    await saveTunnelSettings({ enabled: value });
+    tunnelSaved.value = true;
+    await loadTunnel();
+  } catch (err) {
+    // A failed write puts the switch back where the server has it.
+    tunnelForm.value.enabled = tunnel.value?.enabled ?? !value;
+    tunnelError.value = t("networking.saveError", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    tunnelSaving.value = false;
+  }
+}
+
+async function restartChild() {
+  tunnelError.value = null;
+  tunnelSaved.value = false;
+  tunnelRestarting.value = true;
+  try {
+    await restartTunnelProcess();
+  } catch (err) {
+    tunnelError.value = t("networking.saveError", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    tunnelRestarting.value = false;
+    await loadTunnel();
   }
 }
 
@@ -347,7 +402,11 @@ onMounted(() => {
           <strong>{{ $t("networking.tunnelEnabled") }}</strong>
           <p class="muted small">{{ $t("networking.tunnelEnabledHelp") }}</p>
         </div>
-        <SSwitch v-model="tunnelForm.enabled" />
+        <SSwitch
+          :model-value="tunnelForm.enabled"
+          :disabled="tunnelSaving"
+          @update:model-value="toggleTunnel"
+        />
       </div>
 
       <SFormItem :label="$t('networking.tunnelToken')">
@@ -379,6 +438,14 @@ onMounted(() => {
         <SButton
           v-if="tunnel?.configured"
           size="sm"
+          :label="$t('networking.tunnelRestart')"
+          :loading="tunnelRestarting"
+          :disabled="tunnelSaving"
+          @click="restartChild"
+        />
+        <SButton
+          v-if="tunnel?.configured"
+          size="sm"
           variant="text"
           :label="$t('networking.tunnelForget')"
           :disabled="tunnelSaving"
@@ -394,6 +461,7 @@ onMounted(() => {
         <pre class="tn-log">{{ tunnel.log.join("\n") }}</pre>
       </details>
 
+      <p class="muted small">{{ $t("networking.tunnelRouteHelp", { port: state?.hosts_port ?? 80 }) }}</p>
       <p class="muted small">{{ $t("networking.tunnelCertNote") }}</p>
     </AppPanel>
 

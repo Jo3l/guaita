@@ -191,6 +191,7 @@ const panes = computed(() => [
   { name: "appearance", label: t("settings.tabAppearance") },
   { name: "language", label: t("settings.tabLanguage") },
   { name: "storage", label: t("settings.tabStorage") },
+  { name: "notify", label: t("settings.tabNotify") },
   { name: "account", label: t("settings.tabAccount") },
   { name: "about", label: t("settings.tabAbout") },
 ]);
@@ -271,7 +272,7 @@ const draft = ref<LogPrefs | null>(null);
 const storageError = ref<string | null>(null);
 const storageSaved = ref(false);
 const saving = ref(false);
-const canEdit = computed(() => state.value.role === "admin");
+const canEdit = computed(() => state.value.role === "admin" || state.value.role === "operator");
 const disk = computed(() => storage.value?.disk ?? null);
 const alertOptions = computed(() =>
   [70, 75, 80, 85, 90, 95].map((value) => ({ label: `${value}%`, value })),
@@ -468,6 +469,12 @@ function setAlertPercent(value: number) {
             </template>
             <p v-else class="muted small">{{ $t("settings.querying") }}</p>
           </AppPanel>
+        </section>
+      </STabPane>
+
+      <STabPane name="notify" :active="tab === 'notify'" class="pane">
+        <section class="grid">
+          <NotifyChannels />
         </section>
       </STabPane>
 

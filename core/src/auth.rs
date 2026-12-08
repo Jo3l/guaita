@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Panel accounts: email + argon2id password, optional TOTP and a role (`admin` or `viewer`).
+//! Panel accounts: email + argon2id password, optional TOTP and a role:
+//! `admin` (everything), `operator` (runs the server, not its secrets) or `viewer` (reads).
 //!
 //! The first access creates the administrator (email + password). The email is only used to
 //! recover the password: a single-use link, valid for 30 minutes, sent over SMTP if configured
@@ -41,9 +42,14 @@ pub struct Status {
     pub setup_required: bool,
     pub authenticated: bool,
     pub totp_enabled: bool,
+    /// Display hint for the sign-in form: an enabled account signs in with a verification code,
+    /// so the field is offered from the first paint instead of after a second submit. It says
+    /// nothing about *which* account, and it is always false once authenticated: there
+    /// `totp_enabled` is the session's own answer.
+    pub totp_hint: bool,
     /// Email of the session user (the panel shows it to confirm the account).
     pub email: Option<String>,
-    /// `admin` or `viewer`; `None` without a valid session.
+    /// `admin`, `operator` or `viewer`; `None` without a valid session.
     pub role: Option<String>,
 }
 
@@ -106,6 +112,8 @@ impl AuthError {
 pub enum Role {
     #[default]
     Admin,
+    /// Runs the server — hosts, streams, rules, bans — but not the accounts or the sink tokens.
+    Operator,
     Viewer,
 }
 
@@ -113,6 +121,7 @@ impl Role {
     pub fn as_str(self) -> &'static str {
         match self {
             Role::Admin => "admin",
+            Role::Operator => "operator",
             Role::Viewer => "viewer",
         }
     }
@@ -120,9 +129,10 @@ impl Role {
     fn parse(value: &str) -> Result<Role, AuthError> {
         match value.trim().to_lowercase().as_str() {
             "admin" => Ok(Role::Admin),
+            "operator" => Ok(Role::Operator),
             "viewer" => Ok(Role::Viewer),
             _ => Err(AuthError::BadRequest(
-                "the role must be admin or viewer".into(),
+                "the role must be admin, operator or viewer".into(),
             )),
         }
     }
@@ -267,6 +277,13 @@ impl Auth {
             setup_required: state.users.is_empty(),
             authenticated,
             totp_enabled: user.as_ref().is_some_and(|user| user.totp_secret.is_some()),
+            // Anonymous: some account uses a code, so the form can show the field from the
+            // start. The challenge after the first submit stays as the fallback.
+            totp_hint: !authenticated
+                && state
+                    .users
+                    .iter()
+                    .any(|user| !user.disabled && user.totp_secret.is_some()),
             email: user.as_ref().map(|user| user.email.clone()),
             role: user.as_ref().map(|user| user.role.as_str().to_string()),
         }
@@ -799,7 +816,7 @@ impl Auth {
             .map(|session| session.email.clone())
     }
 
-    /// `admin` or `viewer` for a live session.
+    /// `admin`, `operator` or `viewer` for a live session.
     pub fn session_role(&self, token: &str) -> Option<String> {
         let mut state = self.state.lock().unwrap();
         if !valid_session(&mut state, token) {
@@ -1348,6 +1365,27 @@ mod tests {
         assert!(
             auth.login("2.2.2.2", "dos@ejemplo.com", "segunda-larga-123", None)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn the_sign_in_form_learns_that_a_code_is_part_of_it() {
+        let (plain, _dir) = temp_auth();
+        plain.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
+        assert!(
+            !plain.status(None).totp_hint,
+            "no account uses a code, so the field is not offered"
+        );
+
+        let (with_totp, _dir) = temp_auth();
+        let (session, _) = with_totp.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
+        assert!(
+            with_totp.status(None).totp_hint,
+            "anonymous: the form has to know before the first submit"
+        );
+        assert!(
+            !with_totp.status(Some(&session)).totp_hint,
+            "authenticated: the session answers for itself"
         );
     }
 

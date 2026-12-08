@@ -48,7 +48,7 @@ const baseGroups = [
       { to: "/flows", key: "nav.flows", icon: "mdi-swap-horizontal" },
       { to: "/streams", key: "nav.streams", icon: "mdi-transit-connection-variant" },
       { to: "/actions", key: "nav.actions", icon: "mdi-shield-bug-outline" },
-      { to: "/blocked", key: "nav.blocked", icon: "mdi-account-cancel-outline" },
+      { to: "/firewall", key: "nav.firewall", icon: "mdi-wall-fire" },
     ],
   },
   {
@@ -191,7 +191,13 @@ watch(() => route.path, closeMobile);
           <span class="avatar">{{ initials }}</span>
           <span class="account-text">
             <strong>{{ state.email ?? "—" }}</strong>
-            <small>{{ state.role === "viewer" ? $t("app.viewer") : $t("app.admin") }}</small>
+            <small>{{
+              state.role === "viewer"
+                ? $t("app.viewer")
+                : state.role === "operator"
+                  ? $t("app.operator")
+                  : $t("app.admin")
+            }}</small>
           </span>
           <span v-if="!state.dev" class="account-out mdi mdi-logout" />
         </button>

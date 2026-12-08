@@ -16,7 +16,8 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   commits. Spanish is for the UI strings (i18n), for `docs/` and for talking to the user.
 - **nginx is the only third-party component running, with one exception: `cloudflared`**
   (Apache-2.0, Cloudflare's Go binary) when the user configures a tunnel. Do not add Node, Python,
-  certbot, s6 or any other binary to the container.
+  certbot, s6 or any other binary to the container. The kernel sink uses `nft`, which is the distro's
+  own package (`nftables`), not a downloaded binary, and it only runs when the operator turns it on.
 
 ## Image and CI
 
@@ -185,6 +186,14 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   lines of the process. The token lives in `/data/tunnel.json` (0600) and is passed through
   `TUNNEL_TOKEN` —never as an argument, which `/proc/<pid>/cmdline` exposes—; the API never returns
   it (only `token_hint`) and it does not enter the audit trail. Without a token nothing runs.
+- The token is **normalized before it is stored**: the panel accepts the token alone or **any of the
+  install commands Cloudflare shows** (`cloudflared.exe service install …`, brew, apt, yum,
+  `cloudflared tunnel run --token …`, `docker run … --token …`) and keeps only the value that
+  **decodes as a remote-managed token** (base64 JSON with `t` and `s`), because that command is what
+  people paste. Pasting the tunnel **id** is answered with "that is the tunnel id, not the token" and
+  a token copied in pieces says so; a token cloudflared itself rejects is **fatal** — the child stops
+  instead of restarting every few seconds, and `last_error` carries cloudflared's own line instead of
+  only an exit status. The log belongs to the current run: it is cleared on every spawn.
 - In the diagram, with an active tunnel the entry is a **Cloudflare** node between the internet and
   nginx (the public IP is no longer the access path); every tunnelled host carries the `CF tunnel`
   badge.
@@ -251,6 +260,9 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   mode paints the ink in the deep teal so it reads on the snow sidebar; the dark mode keeps the
   bright turquoise.
 - No SSR: `nuxt generate`. API on the same origin, no CORS.
+- **A message is text, never markup**: `unplugin-vue-i18n` aborts the build with *Detected HTML in
+  message* when a catalogue value looks like a tag — an address written as `http://localhost:<port>`
+  is enough. Write `(menor que)`, `[puerto]` or the bare port; a placeholder is `{name}`.
 - Forms with "add" in a modal, tables with actions, context menus.
 - **A preference that is a switch or a select saves on change**, with no Save button: the write
   starts when the control moves, the control locks while it is in flight, and a failed write puts
@@ -282,6 +294,17 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 - The panel account is email + argon2id password; the second factor is TOTP and, optionally, a
   **passkey** (`webauthn-rs` 0.6, MPL-2.0). A passkey replaces password and code: possession of the
   device plus fingerprint, face or PIN. Password and TOTP remain the fallback.
+- **The role decides what a session may do** (`## Roles`): `admin`, `operator` or `viewer`. The check
+  is one gate in `handle()`, not per route, so a new endpoint cannot be written without a role.
+- **A right password that only lacks the code is not a failure**: `/api/auth/login` answers **428**
+  with `{"totp_required":true}` and the audit records `login.challenge`. A 401 there made the
+  `login-bruteforce` rule (401/403/429 on `…/login`, and `/admin/…` matches) count every legitimate
+  two-factor sign-in, so signing in twice banned the operator from his own panel through its HTTPS
+  host.
+- `/api/auth/status` carries **`totp_hint`** while anonymous (some enabled account uses a code), so
+  the sign-in form offers the code field from the first paint: one screen, one submit. The hint says
+  nothing about *which* account and, once authenticated, the session's own `totp_enabled` answers;
+  the 428 challenge stays as the fallback for a client that ignores the hint.
 - A passkey **is bound to the origin**: it requires HTTPS and a domain name, and an IP never works
   as an RP ID. Over `http://<ip>:8090` only the password gets you in; the same account has passkeys
   on `https://<name>` and nowhere else.
@@ -433,14 +456,51 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 ## Bans
 
 - Layers: core (always), nginx (`geo $guaita_blocked` + `/data/nginx/bans.map`, flushed in batches
-  every 5 s with a cap of 8 reloads/min and `nginx -t` before the `rename`), RouterOS address-list
-  (REST with `timeout`), optional nftables. Core and nginx are implemented; RouterOS and nftables
-  are pending.
-- The `if ($guaita_blocked) { return 403; }` goes in every host `server{}`, **not** in the panel's:
-  a ban cannot leave the operator without administration.
+  every 5 s with a cap of 8 reloads/min and `nginx -t` before the `rename`), an nftables set on this
+  host, Cloudflare Lists at the edge, and the **ban feed** for other firewalls.
+- The `if ($guaita_blocked) { return 403; }` goes in every host `server{}`.
+- **The host that serves the panel itself** (`Host::serves_panel`: every target is
+  `http://127.0.0.1:<admin port>`) is the documented way to put the panel behind TLS, so a ban must
+  never cut it **for the local networks**: the render combines `geo $guaita_local` with the ban map
+  into `$guaita_panel_blocked`, and the core applies the same predicate with `is_allowlisted`. An
+  internet address that got itself banned is refused there like anywhere else — the old blanket
+  exemption left the sign-in open to whoever was blocked.
+- Cloudflare Lists replaces the whole list (`PUT …/items`): no item ids to keep, nothing to drift.
+  Only public addresses, one write per minute at most (`dirty` flag + watchdog), and a `429` keeps
+  the change pending instead of hammering.
+- Community lists are the inbound side (`lists.rs`): **disabled and dry run when added**, tagged
+  `community:<source>` once enforced, lifted as a group, and a manual ban is never overwritten. Ranges
+  are skipped (a network address blocks nobody); private addresses never become a ban.
+- The nftables sink only touches TCP to the public HTTP ports and only public addresses; the
+  administration port is never filtered and `iif "lo" return` keeps the core and cloudflared talking
+  to nginx. It **refuses to turn on** when the tunnel is active or a host is published through it:
+  there the client's address is the proxy's, and blocking it blocks everybody.
 - `dry_run` per rule and global; evidence per block (rule, score, 5 requests).
 - The allowlist always wins. A manual ban cancels the automatic one.
 - Bounded retries; never infinite blocking loops.
+
+## Ban feed
+
+- `/feed` is read-only and authenticated with its **own token** (`feed.json`, 0600, last four shown):
+  the panel password is not handed to a router. Formats: text, `ipset` (atomic `swap`), `nft`
+  (add/flush table) and json; every entry carries its expiry, and the feed sends `ETag` +
+  `Last-Modified` so a device that polls every minute costs a `304`.
+- Addressing a source: the `X-Real-IP`/`X-Forwarded-For` only from the configured proxy, the direct
+  address otherwise; a private source is never banned.
+
+## Notifications
+
+- Channels are HTTP POSTs: webhook (JSON + `X-Guaita-Signature: sha256=<hmac>` over the exact body),
+  ntfy, Telegram. `notify.json` 0600, URL and secret never returned.
+- Events: `ban`, `cert`, `tunnel`, `nginx`, `disk`, `test`. The watchdog announces a condition when it
+  appears and forgets it when it clears — never one message per minute.
+
+## Roles
+
+- `admin` does everything, including accounts and every token (`/api/users` even to read).
+- `operator` runs the server (hosts, streams, rules, bans, kernel, edge sinks) but cannot write
+  `/api/feed`, `/api/notify`, `/api/cloudflare` or `/api/lists`, nor create accounts.
+- `viewer` reads everything except accounts.
 
 ## Git
 

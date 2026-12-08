@@ -10,6 +10,9 @@ services:
     stop_grace_period: 5s
     # Host networking: the core sees the real interfaces (enp1s0) and no ports need publishing.
     network_mode: host
+    # The kernel ban sink (nftables) writes the host's ruleset; nothing else needs this in dev.
+    cap_add:
+      - NET_ADMIN
     working_dir: /src
     environment:
       GUAITA_DATA_DIR: /data
@@ -28,6 +31,8 @@ services:
       # Let's Encrypt by default; ACME_DIRECTORY/ACME_CA allow Pebble for testing.
       GUAITA_ACME_DIRECTORY: "${ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}"
       GUAITA_ACME_CA: "${ACME_CA:-}"
+      # Point the Cloudflare sink at a local stand-in while developing (see docs/deployment.md).
+      GUAITA_CLOUDFLARE_API: "${CLOUDFLARE_API:-https://api.cloudflare.com/client/v4}"
       # Development only: no login (the panel opens as the administrator below).
       GUAITA_DEV_NO_AUTH: "1"
       GUAITA_DEV_USER: "dev@guaita.local"

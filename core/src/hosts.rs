@@ -436,6 +436,25 @@ impl Host {
         }
     }
 
+    /// Serves the panel itself: every target is the administration port on loopback. That host is
+    /// the documented way to put the panel behind TLS (deployment.md), so it is the operator's way
+    /// back in and a ban must never close it.
+    pub fn serves_panel(&self, admin_port: u16) -> bool {
+        let targets = self.targets();
+        !targets.is_empty()
+            && targets.iter().all(|target| {
+                let Some(rest) = target.url.trim().strip_prefix("http://") else {
+                    return false;
+                };
+                let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+                let Some((host, port)) = authority.rsplit_once(':') else {
+                    return false;
+                };
+                port.parse::<u16>() == Ok(admin_port)
+                    && matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+            })
+    }
+
     /// More than one target: there is something to balance.
     pub fn balanced(&self) -> bool {
         self.response == ResponseMode::Proxy && self.targets().len() > 1
@@ -1201,6 +1220,42 @@ mod tests {
                 .map(|d| d.as_nanos())
                 .unwrap_or_default()
         ))
+    }
+
+    #[test]
+    fn only_the_admin_port_on_loopback_serves_the_panel() {
+        // deployment.md's HTTPS recipe: a normal host to `http://127.0.0.1:<admin port>`.
+        for url in [
+            "http://127.0.0.1:8090",
+            "http://localhost:8090",
+            "http://[::1]:8090",
+        ] {
+            assert!(host(url, false, false).serves_panel(8090), "{url}");
+        }
+        // Anything else is ordinary traffic, even on the same machine.
+        for url in [
+            "http://127.0.0.1:8091",
+            "http://127.0.0.1:3000",
+            "https://127.0.0.1:8090",
+            "http://192.168.1.10:8090",
+        ] {
+            assert!(!host(url, false, false).serves_panel(8090), "{url}");
+        }
+        // A pool where one target is the panel is not the panel.
+        let mut pooled = host("http://127.0.0.1:8090", false, false);
+        pooled.upstreams = vec![
+            crate::hosts::UpstreamTarget {
+                url: "http://127.0.0.1:8090".into(),
+                weight: 1,
+                backup: false,
+            },
+            crate::hosts::UpstreamTarget {
+                url: "http://127.0.0.1:9000".into(),
+                weight: 1,
+                backup: false,
+            },
+        ];
+        assert!(!pooled.serves_panel(8090));
     }
 
     #[test]

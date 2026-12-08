@@ -19,7 +19,7 @@ RUN apt-get update \
         > /etc/apt/sources.list.d/nginx.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-        nginx=1.30.8-1~bookworm procps less vim-tiny iproute2 gettext-base \
+        nginx=1.30.8-1~bookworm procps less vim-tiny iproute2 gettext-base nftables \
     && rm -rf /var/lib/apt/lists/*
 
 # Same optional tunnel binary as production, so the panel can start it in development.

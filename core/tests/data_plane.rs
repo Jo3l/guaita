@@ -531,6 +531,62 @@ async fn api_json(
     (status, value)
 }
 
+/// POST that also returns what the browser needs: the body and the `Set-Cookie` value.
+async fn post_json_full(
+    api: SocketAddr,
+    path: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value, Option<String>) {
+    let stream = TcpStream::connect(api).await.expect("api");
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .expect("handshake api");
+    tokio::spawn(conn);
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{api}{path}"))
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(body.to_string())))
+        .expect("request");
+    let resp = sender.send_request(request).await.expect("response");
+    let status = resp.status();
+    let cookie = resp
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(';').next().unwrap_or(value).to_string());
+    let bytes = resp.into_body().collect().await.expect("body").to_bytes();
+    let value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, value, cookie)
+}
+
+/// Request whose body is not JSON (the ban feed) or whose headers matter (`ETag`): returns the
+/// status, the headers and the body as text.
+async fn api_raw(
+    api: SocketAddr,
+    method: Method,
+    path: &str,
+    extra: Option<(&str, &str)>,
+) -> (StatusCode, hyper::HeaderMap, String) {
+    let stream = TcpStream::connect(api).await.expect("api");
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .expect("handshake api");
+    tokio::spawn(conn);
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(format!("http://{api}{path}"));
+    if let Some((name, value)) = extra {
+        builder = builder.header(name, value);
+    }
+    let request = builder.body(Full::new(Bytes::new())).expect("request");
+    let resp = sender.send_request(request).await.expect("response");
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = resp.into_body().collect().await.expect("body").to_bytes();
+    (status, headers, String::from_utf8_lossy(&bytes).to_string())
+}
+
 /// The panel links each host to its URL: the nginx status publishes the edge ports.
 #[tokio::test]
 async fn el_estado_de_nginx_publica_los_puertos_del_borde() {
@@ -1193,6 +1249,98 @@ async fn el_login_rechaza_la_contrasena_mala() {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
+/// A right password that still lacks the code is a step of the sign-in, not a failure: 428 (not a
+/// 401 the fail2ban-style rules count), no session, and nothing in the audit as a failed login.
+#[tokio::test]
+async fn el_segundo_factor_es_un_paso_y_no_un_login_fallido() {
+    let (_addr, api, _app, _dir) = start_core(vec![]).await;
+
+    let (status, body, session) = post_json_full(
+        api,
+        "/api/auth/setup",
+        serde_json::json!({
+            "email": "test@ejemplo.com",
+            "password": "contraseña-larga-123",
+            "totp": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "setup: {body}");
+    let session = session.expect("setup sets the session cookie");
+    let secret_b32 = body["totp"]["secret"]
+        .as_str()
+        .expect("setup returns the enrollment secret")
+        .to_string();
+
+    // The form learns that a code is part of the sign-in before anybody types anything, so it is
+    // one screen and one submit instead of a login that asks for the code afterwards.
+    let (status, body) = api_json(api, Method::GET, "/api/auth/status", "", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["totp_hint"], serde_json::json!(true), "{body}");
+
+    let credentials = serde_json::json!({
+        "email": "test@ejemplo.com",
+        "password": "contraseña-larga-123",
+        "code": null
+    });
+    let (status, body, cookie) = post_json_full(api, "/api/auth/login", credentials.clone()).await;
+    assert_eq!(
+        status,
+        StatusCode::PRECONDITION_REQUIRED,
+        "the challenge is not a 401: {body}"
+    );
+    assert_eq!(body["totp_required"], serde_json::json!(true), "{body}");
+    assert!(cookie.is_none(), "the challenge opens no session");
+
+    // The code is the second step; with it the session opens.
+    let secret = totp_rs::Secret::try_from_base32(&secret_b32).expect("secret");
+    let totp = totp_rs::Builder::new()
+        .with_secret(secret)
+        .with_algorithm(totp_rs::Algorithm::SHA1)
+        .with_digits(6)
+        .with_skew(1)
+        .with_step_duration(30)
+        .with_issuer(Some("Guaita"))
+        .with_account_name("test@ejemplo.com")
+        .build()
+        .expect("totp");
+    let code = totp.generate_current().to_string();
+    let (status, body, cookie) = post_json_full(
+        api,
+        "/api/auth/login",
+        serde_json::json!({
+            "email": "test@ejemplo.com",
+            "password": "contraseña-larga-123",
+            "code": code
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the code opens the session: {body}");
+    let session_cookie = cookie.expect("login sets the session cookie");
+
+    let (status, body) =
+        api_json(api, Method::GET, "/api/auth/status", &session_cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["authenticated"], serde_json::json!(true), "{body}");
+    assert_eq!(body["totp_hint"], serde_json::json!(false), "{body}");
+
+    // Neither the challenge nor the successful login is a failed sign-in in the trail.
+    let (_, body) = api_json(api, Method::GET, "/api/audit?limit=20", &session, None).await;
+    let entries = body["entries"].as_array().expect("entries");
+    let actions: Vec<&str> = entries
+        .iter()
+        .filter_map(|entry| entry["action"].as_str())
+        .collect();
+    assert!(
+        actions.contains(&"login.challenge"),
+        "the challenge is audited as its own step: {actions:?}"
+    );
+    assert!(
+        !actions.contains(&"login.failed"),
+        "a correct password is never a failed login: {actions:?}"
+    );
+}
+
 #[tokio::test]
 async fn el_cuerpo_de_peticion_llega_al_upstream_y_al_detalle() {
     let count = Arc::new(AtomicUsize::new(0));
@@ -1428,6 +1576,572 @@ async fn tres_fallos_de_login_banean_la_ip() {
     );
     tokio::time::sleep(Duration::from_millis(2600)).await;
     assert!(app.rules().is_banned("192.168.1.7").is_none());
+}
+
+/// A receiver that answers every request with a fixed body (a community list, in tests).
+async fn text_receiver(body: &'static str) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind receiver");
+    let addr = listener.local_addr().expect("addr receiver");
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let service = service_fn(move |_req: Request<Incoming>| async move {
+                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(
+                        body.as_bytes(),
+                    ))))
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    addr
+}
+
+/// `operator` runs the server but cannot hand out credentials; `viewer` cannot even do that.
+#[tokio::test]
+async fn un_operador_gestiona_el_servidor_pero_no_las_credenciales() {
+    let (_addr, api, _app, _dir) =
+        start_core(vec![host("app", "http://127.0.0.1:18091", false)]).await;
+    let admin = setup_session(api, "unaClaveLarga1!").await;
+
+    for (email, role) in [
+        ("operador@guaita.local", "operator"),
+        ("visor@guaita.local", "viewer"),
+    ] {
+        let (status, body) = api_json(
+            api,
+            Method::POST,
+            "/api/users",
+            &admin,
+            Some(serde_json::json!({
+                "email": email,
+                "password": "unaClaveLarga123!",
+                "role": role
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let operator = login_session(api, "operador@guaita.local", "unaClaveLarga123!").await;
+    let viewer = login_session(api, "visor@guaita.local", "unaClaveLarga123!").await;
+
+    // What an operator does all day: it works.
+    let (status, body) = api_json(
+        api,
+        Method::POST,
+        "/api/bans",
+        &operator,
+        Some(serde_json::json!({ "ip": "203.0.113.7", "ttl_s": 600 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, _) = api_json(api, Method::GET, "/api/hosts", &operator, None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // What hands out access does not.
+    let (status, _) = api_json(
+        api,
+        Method::POST,
+        "/api/users",
+        &operator,
+        Some(serde_json::json!({
+            "email": "otro@guaita.local",
+            "password": "unaClaveLarga123!",
+            "role": "viewer"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = api_json(
+        api,
+        Method::POST,
+        "/api/feed",
+        &operator,
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = api_json(
+        api,
+        Method::PUT,
+        "/api/notify",
+        &operator,
+        Some(serde_json::json!({ "channels": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Reading a token surface is fine; only writing it is not.
+    let (status, _) = api_json(api, Method::GET, "/api/feed", &operator, None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A viewer cannot ban anything.
+    let (status, _) = api_json(
+        api,
+        Method::POST,
+        "/api/bans",
+        &viewer,
+        Some(serde_json::json!({ "ip": "203.0.113.8", "ttl_s": 600 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = api_json(api, Method::GET, "/api/hosts", &viewer, None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// A community list is a dry run until it is told otherwise, and it never touches a manual ban.
+#[tokio::test]
+async fn una_lista_comunitaria_avisa_antes_de_banear_y_no_pisa_lo_manual() {
+    let (_addr, api, app, _dir) =
+        start_core(vec![host("app", "http://127.0.0.1:18091", false)]).await;
+    let cookie = setup_session(api, "unaClaveLarga1!").await;
+    let receiver = text_receiver("; a list\n203.0.113.5\n203.0.113.6\n192.168.1.99\n").await;
+
+    // A manual ban on one of the addresses, so the test can prove it is not overwritten.
+    let (status, _) = api_json(
+        api,
+        Method::POST,
+        "/api/bans",
+        &cookie,
+        Some(serde_json::json!({ "ip": "203.0.113.5", "ttl_s": 3600, "reason": "by hand" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let source = |mode: &str| {
+        serde_json::json!({
+            "sources": [{
+                "id": "test_list",
+                "name": "Test list",
+                "url": format!("http://{receiver}/list.txt"),
+                "kind": "text",
+                "mode": mode,
+                "enabled": true,
+                "ttl_hours": 24,
+                "threshold": 0
+            }]
+        })
+    };
+    let (status, saved) = api_json(
+        api,
+        Method::PUT,
+        "/api/lists",
+        &cookie,
+        Some(source("dry_run")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    // Dry run: it reports, it bans nothing.
+    let (status, answer) = api_json(
+        api,
+        Method::POST,
+        "/api/lists/test_list/refresh",
+        &cookie,
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["report"]["parsed"], 3);
+    assert_eq!(answer["report"]["banned"], 0);
+    assert_eq!(answer["report"]["skipped_private"], 1);
+    let (_, bans) = api_json(api, Method::GET, "/api/bans", &cookie, None).await;
+    assert_eq!(bans["count"], 1, "{bans}");
+
+    // Enforce: the two public addresses become bans, the manual one is left alone.
+    let (status, _) = api_json(
+        api,
+        Method::PUT,
+        "/api/lists",
+        &cookie,
+        Some(source("enforce")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, answer) = api_json(
+        api,
+        Method::POST,
+        "/api/lists/test_list/refresh",
+        &cookie,
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["report"]["banned"], 1);
+    assert_eq!(answer["report"]["skipped_existing"], 1);
+    let (_, bans) = api_json(api, Method::GET, "/api/bans", &cookie, None).await;
+    assert_eq!(bans["count"], 2, "{bans}");
+    let manual = bans["bans"]
+        .as_array()
+        .expect("bans")
+        .iter()
+        .find(|ban| ban["ip"] == "203.0.113.5")
+        .expect("the manual ban");
+    assert_eq!(manual["rule_name"], "manual");
+    assert_eq!(manual["reason"], "by hand");
+
+    // Clearing lifts what the list brought in and keeps the manual one.
+    let (status, cleared) = api_json(
+        api,
+        Method::POST,
+        "/api/lists/clear",
+        &cookie,
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["removed"], 1);
+    assert_eq!(
+        cleared["bans"],
+        serde_json::json!([serde_json::json!({
+            "ip": "203.0.113.5",
+            "host_id": "",
+            "rule_id": "",
+            "rule_name": "manual",
+            "reason": "by hand",
+            "manual": true,
+            "created_at_ms": cleared["bans"][0]["created_at_ms"],
+            "until_ms": cleared["bans"][0]["until_ms"],
+            "strikes": cleared["bans"][0]["strikes"],
+            "evidence": [],
+        })])
+    );
+    assert!(app.rules().is_banned("203.0.113.6").is_none());
+}
+
+/// Instant notification receiver: keeps the signature header and the body of every POST.
+async fn webhook_receiver() -> (SocketAddr, Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind receiver");
+    let addr = listener.local_addr().expect("addr receiver");
+    let seen: Arc<std::sync::Mutex<Vec<(String, String)>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let sink = Arc::clone(&sink);
+            tokio::spawn(async move {
+                let service = service_fn(move |req: Request<Incoming>| {
+                    let sink = Arc::clone(&sink);
+                    async move {
+                        let signature = req
+                            .headers()
+                            .get("x-guaita-signature")
+                            .and_then(|value| value.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        let body = req
+                            .into_body()
+                            .collect()
+                            .await
+                            .map(|body| body.to_bytes())
+                            .unwrap_or_default();
+                        sink.lock()
+                            .expect("receiver lock")
+                            .push((signature, String::from_utf8_lossy(&body).to_string()));
+                        Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"ok"))))
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    (addr, seen)
+}
+
+/// A ban is told to the channels that subscribe to it, signed with the secret they were given.
+#[tokio::test]
+async fn un_ban_avisa_al_webhook_firmado() {
+    let (_addr, api, app, _dir) =
+        start_core(vec![host("app", "http://127.0.0.1:18091", false)]).await;
+    let cookie = setup_session(api, "unaClaveLarga1!").await;
+    let (receiver, seen) = webhook_receiver().await;
+
+    let (status, saved) = api_json(
+        api,
+        Method::PUT,
+        "/api/notify",
+        &cookie,
+        Some(serde_json::json!({
+            "channels": [{
+                "id": "nid_test",
+                "kind": "webhook",
+                "name": "phone",
+                "url": format!("http://{receiver}/hook"),
+                "secret": "s3cr3t",
+                "enabled": true,
+                "events": ["ban"]
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    // The answer never carries the URL path nor the secret.
+    assert_eq!(
+        saved["channels"][0]["url_host"],
+        format!("http://{receiver}")
+    );
+    assert_eq!(saved["channels"][0]["secret_set"], true);
+    assert!(!saved.to_string().contains("s3cr3t"), "{saved}");
+
+    let (status, ban) = api_json(
+        api,
+        Method::POST,
+        "/api/bans",
+        &cookie,
+        Some(serde_json::json!({ "ip": "198.51.100.9", "ttl_s": 60, "reason": "test ban" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{ban}");
+
+    // Delivery is asynchronous: wait for it, but never for long.
+    let mut received = Vec::new();
+    for _ in 0..40 {
+        if let Some(first) = seen.lock().expect("lock").first().cloned() {
+            received.push(first);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(received.len(), 1, "the webhook was not called");
+    let (signature, body) = &received[0];
+    assert!(signature.starts_with("sha256="), "{signature}");
+    assert_eq!(signature.len(), "sha256=".len() + 64);
+    let payload: serde_json::Value = serde_json::from_str(body).expect("json body");
+    assert_eq!(payload["event"], "ban");
+    assert_eq!(payload["severity"], "warning");
+    assert!(
+        payload["title"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("198.51.100.9"),
+        "{body}"
+    );
+    assert!(
+        payload["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("test ban"),
+        "{body}"
+    );
+    assert!(app.rules().is_banned("198.51.100.9").is_some());
+}
+
+/// A channel that does not subscribe to the event is not called.
+#[tokio::test]
+async fn un_canal_suscrito_a_otra_cosa_no_recibe_el_ban() {
+    let (_addr, api, _app, _dir) =
+        start_core(vec![host("app", "http://127.0.0.1:18091", false)]).await;
+    let cookie = setup_session(api, "unaClaveLarga1!").await;
+    let (receiver, seen) = webhook_receiver().await;
+    let (status, _) = api_json(
+        api,
+        Method::PUT,
+        "/api/notify",
+        &cookie,
+        Some(serde_json::json!({
+            "channels": [{
+                "id": "nid_disk",
+                "kind": "webhook",
+                "name": "disk only",
+                "url": format!("http://{receiver}/hook"),
+                "events": ["disk"]
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = api_json(
+        api,
+        Method::POST,
+        "/api/bans",
+        &cookie,
+        Some(serde_json::json!({ "ip": "198.51.100.10", "ttl_s": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        seen.lock().expect("lock").is_empty(),
+        "it should not have been called"
+    );
+}
+
+/// The ban feed is what another firewall pulls: its own token, no session, and the formats a
+/// router, ipset or nft consume without a client library.
+#[tokio::test]
+async fn el_feed_de_bans_habla_por_su_token_y_caduca_con_el_ban() {
+    let (_addr, api, app, _dir) =
+        start_core(vec![host("app", "http://127.0.0.1:18091", false)]).await;
+    let cookie = setup_session(api, "unaClaveLarga1!").await;
+    app.rules()
+        .ban_manual("203.0.113.77", 3600, "manual ban from the panel")
+        .expect("ban");
+
+    // Without the token the feed says nothing, not even how many bans there are.
+    let (status, _, body) = api_raw(api, Method::GET, "/api/bans/feed", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+    // The token comes from the panel and is shown once.
+    let (status, issued) = api_json(
+        api,
+        Method::POST,
+        "/api/feed",
+        &cookie,
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{issued}");
+    let token = issued["token"].as_str().expect("token").to_string();
+    assert!(token.starts_with("gft_"), "{token}");
+    let (status, info) = api_json(api, Method::GET, "/api/feed", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info["configured"], true);
+    assert_eq!(info["token_hint"], issued["token_hint"]);
+
+    // A wrong token is refused.
+    let (status, _, _) = api_raw(api, Method::GET, "/api/bans/feed?token=gft_deadbeef", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Plain list: one address per line, like every firewall feed of this kind.
+    let feed = format!("/api/bans/feed?token={token}");
+    let (status, headers, text) = api_raw(api, Method::GET, &feed, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(text, "203.0.113.77\n");
+    assert_eq!(
+        headers
+            .get("x-guaita-bans")
+            .and_then(|value| value.to_str().ok()),
+        Some("1")
+    );
+    assert_eq!(
+        headers
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let etag = headers
+        .get("etag")
+        .and_then(|value| value.to_str().ok())
+        .expect("etag")
+        .to_string();
+
+    // A poll with the same validator costs a 304 and no body.
+    let (status, _, text) = api_raw(
+        api,
+        Method::GET,
+        &feed,
+        Some(("if-none-match", etag.as_str())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(text, "");
+
+    // ipset and nft carry the timeout, so the blocking device expires the entry by itself.
+    let (_, _, text) = api_raw(api, Method::GET, &format!("{feed}&format=ipset"), None).await;
+    assert!(
+        text.contains("add guaita_banned 203.0.113.77 timeout"),
+        "{text}"
+    );
+    let (_, _, text) = api_raw(
+        api,
+        Method::GET,
+        &format!("{feed}&format=nft&set=blocked"),
+        None,
+    )
+    .await;
+    assert!(text.contains("add set inet guaita_bans blocked"), "{text}");
+    assert!(
+        text.contains("add element inet guaita_bans blocked { 203.0.113.77"),
+        "{text}"
+    );
+    let (_, _, text) = api_raw(api, Method::GET, &format!("{feed}&format=json"), None).await;
+    let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(value["bans"][0]["ip"], "203.0.113.77");
+    let (status, _, _) = api_raw(api, Method::GET, &format!("{feed}&format=yaml"), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Revoking cuts it immediately.
+    let (status, _) = api_json(api, Method::DELETE, "/api/feed", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = api_raw(api, Method::GET, &feed, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// The panel host is the operator's way back in — but only from the local networks. A banned
+/// internet address is cut there too, or the exemption would leave the sign-in open to whoever got
+/// itself blocked. The upstream is the harness' own admin port, so `serves_panel` matches.
+#[tokio::test]
+async fn el_host_del_panel_solo_abre_la_puerta_a_la_red_local() {
+    let (addr, _api, app, _dir) = start_core(vec![host(
+        "app",
+        &format!("http://127.0.0.1:{}", 18090),
+        false,
+    )])
+    .await;
+
+    let public = "203.0.113.60";
+    let local = "192.168.1.20";
+    app.rules().ban_manual(public, 60, "test").expect("ban");
+    app.rules().ban_manual(local, 60, "test").expect("ban");
+
+    // The internet address is cut on the panel host like anywhere else.
+    let (status, body) = data_request(addr, Method::GET, "/admin/", public).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("IP blocked"), "{body}");
+
+    // The local one gets through: the panel must never be closed to the LAN.
+    let (status, body) = data_request(addr, Method::GET, "/admin/", local).await;
+    assert_ne!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a local source is let in: {body}"
+    );
+}
+
+/// A two-factor sign-in always passes through a 428 (the code step). If the rules counted it, an
+/// operator signing in twice would ban himself from his own panel, which is what happened.
+#[tokio::test]
+async fn la_pantalla_del_codigo_no_cuenta_como_fallo_de_login() {
+    let upstream = upstream_status(StatusCode::PRECONDITION_REQUIRED).await;
+    let (_addr, _api, app, dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    app.watch_traffic_log(dir.path().join("logs/nginx-traffic.log"));
+    let ip = "203.0.113.52";
+
+    // Six code screens (three sign-ins) on the panel's own path: no strike, no ban.
+    append_traffic_log(
+        dir.path(),
+        &[("app.local", "/admin/api/auth/login", 428, ip); 6],
+    );
+    tokio::time::sleep(Duration::from_millis(2600)).await;
+    assert!(
+        app.rules().is_banned(ip).is_none(),
+        "the code screen is a step of the sign-in, not a failure"
+    );
+
+    // A wrong code is still a 401 and still counts: the third one bans.
+    append_traffic_log(
+        dir.path(),
+        &[("app.local", "/admin/api/auth/login", 401, ip); 3],
+    );
+    tokio::time::sleep(Duration::from_millis(2600)).await;
+    let ban = app.rules().is_banned(ip).expect("a wrong code still bans");
+    assert_eq!(ban.rule_id, "login-bruteforce");
 }
 
 #[tokio::test]

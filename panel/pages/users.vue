@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 type UserRow = {
   email: string;
-  role: "admin" | "viewer" | string;
+  role: "admin" | "operator" | "viewer" | string;
   totp: boolean;
   disabled: boolean;
   created_ms: number;
@@ -32,8 +32,15 @@ const columns = computed(() => [
 
 const roleOptions = computed(() => [
   { label: t("users.roleAdmin"), value: "admin" },
+  { label: t("users.roleOperator"), value: "operator" },
   { label: t("users.roleViewer"), value: "viewer" },
 ]);
+
+function roleLabel(role: string) {
+  if (role === "admin") return t("users.roleAdmin");
+  if (role === "operator") return t("users.roleOperator");
+  return t("users.roleViewer");
+}
 
 const query = ref("");
 const filtered = computed(() => {
@@ -184,7 +191,7 @@ onMounted(load);
         </template>
         <template #cell-role="{ row }">
           <STag size="sm" :variant="row.role === 'admin' ? 'success' : 'default'">
-            {{ row.role === "admin" ? $t("users.roleAdmin") : $t("users.roleViewer") }}
+            {{ roleLabel(row.role) }}
           </STag>
         </template>
         <template #cell-totp="{ row }">

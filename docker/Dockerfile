@@ -105,7 +105,7 @@ ARG NGINX_VERSION
 # multi-arch image (amd64, arm64, arm/v7) works out of the box.
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends curl ca-certificates; \
+    apt-get install -y --no-install-recommends curl ca-certificates nftables; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "$arch" in \
         amd64|arm64) ;; \

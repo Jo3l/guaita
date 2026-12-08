@@ -2,8 +2,10 @@ export type AuthStatus = {
   setup_required: boolean;
   authenticated: boolean;
   totp_enabled: boolean;
+  /** Some account signs in with a code: the form can show the field before the first submit. */
+  totp_hint?: boolean;
   email: string | null;
-  role: "admin" | "viewer" | null;
+  role: "admin" | "operator" | "viewer" | null;
   /** Debug builds only: the login is bypassed (GUAITA_DEV_NO_AUTH). */
   dev?: boolean;
 };
@@ -15,11 +17,21 @@ export type TotpEnrollment = {
 
 type ApiError = { error?: string; retry_after?: number; totp_required?: boolean };
 
+/** The core answers in English product text; the form speaks the panel's language. */
+const ERROR_KEYS: Record<string, string> = {
+  "wrong email or password": "auth.wrongCredentials",
+  "wrong verification code": "auth.wrongCode",
+};
+
+/** A correct password that still lacks the code is a step of the sign-in, not a failure. */
+export type LoginResult = { error?: string; notice?: string };
+
 export function useAuth() {
   const state = useState<AuthStatus>("guaita-auth", () => ({
     setup_required: false,
     authenticated: false,
     totp_enabled: false,
+    totp_hint: false,
     email: null,
     role: null,
   }));
@@ -37,6 +49,12 @@ export function useAuth() {
   }
 
   function errorText(data: ApiError, res: Response): string {
+    const { $i18n } = useNuxtApp();
+    if (typeof data.retry_after === "number") {
+      return $i18n.t("auth.tooManyAttempts", { secs: data.retry_after });
+    }
+    const known = data.error ? ERROR_KEYS[data.error] : undefined;
+    if (known) return $i18n.t(known);
     return data.error ?? `${res.status} ${res.statusText}`;
   }
 
@@ -47,7 +65,7 @@ export function useAuth() {
       : $i18n.t("auth.networkErrorGeneric");
   }
 
-  async function login(email: string, password: string, code: string): Promise<string | null> {
+  async function login(email: string, password: string, code: string): Promise<LoginResult> {
     try {
       const res = await fetch("/admin/api/auth/login", {
         method: "POST",
@@ -57,18 +75,19 @@ export function useAuth() {
       const data = (await res.json().catch(() => ({}))) as ApiError;
       if (!res.ok) {
         if (data.totp_required) {
+          // The password was right: this is the second step, not a failed attempt.
           state.value.totp_enabled = true;
           const { $i18n } = useNuxtApp();
-          return $i18n.t("auth.totpNeeded");
+          return { notice: $i18n.t("auth.totpNeeded") };
         }
-        return errorText(data, res);
+        return { error: errorText(data, res) };
       }
       state.value.authenticated = true;
       state.value.setup_required = false;
       await refresh();
-      return null;
+      return {};
     } catch (err) {
-      return networkError(err);
+      return { error: networkError(err) };
     }
   }
 

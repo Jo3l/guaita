@@ -35,5 +35,22 @@ export function useTunnel() {
     return state.value;
   }
 
-  return { state, loading, load, save };
+  /** Kills the child and starts it again with the saved token (the way back after a fatal error). */
+  async function restart() {
+    const res = await apiFetch("/admin/api/system/tunnel/restart", {
+      method: "POST",
+      headers: { accept: "application/json" },
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      tunnel?: TunnelStatus;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || `${res.status} ${res.statusText}`);
+    }
+    if (data.tunnel) state.value = data.tunnel;
+    return state.value;
+  }
+
+  return { state, loading, load, save, restart };
 }

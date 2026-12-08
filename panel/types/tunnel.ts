@@ -12,6 +12,8 @@ export type TunnelStatus = {
   pid: number | null;
   restarts: number;
   last_error: string | null;
+  /** cloudflared said something retrying cannot fix (a rejected token, an unknown tunnel). */
+  fatal: boolean;
   /** Last characters of the token, enough to tell two tunnels apart. */
   token_hint: string;
   /** Last lines of cloudflared's output. */

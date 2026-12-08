@@ -16,6 +16,7 @@ const withTotp = ref(true);
 const enrollment = ref<TotpEnrollment | null>(null);
 const error = ref<string | null>(null);
 const notice = ref<string | null>(null);
+const noticeKind = ref<"success" | "info">("success");
 const busy = ref(false);
 
 // Passkeys: the browser talks to the authenticator, the core checks the answer.
@@ -36,7 +37,11 @@ onMounted(() => {
 function clearMessages() {
   error.value = null;
   notice.value = null;
+  noticeKind.value = "success";
 }
+
+/** The code field is already on screen when the status says a code is part of the sign-in. */
+const codeVisible = computed(() => state.value.totp_enabled || Boolean(state.value.totp_hint));
 
 function go(target: Step) {
   clearMessages();
@@ -47,9 +52,17 @@ async function submitLogin() {
   clearMessages();
   busy.value = true;
   try {
-    const message = await login(email.value, password.value, code.value);
-    if (message) {
-      error.value = message;
+    const result = await login(email.value, password.value, code.value);
+    if (result.error) {
+      error.value = result.error;
+      return;
+    }
+    if (result.notice) {
+      // A step of the sign-in, not a failure: keep the password and move the focus to the code.
+      notice.value = result.notice;
+      noticeKind.value = "info";
+      await nextTick();
+      document.querySelector<HTMLInputElement>(".auth input[inputmode='numeric']")?.focus();
       return;
     }
     password.value = "";
@@ -190,17 +203,11 @@ async function copySecret() {
             autocomplete="current-password"
           />
         </SFormItem>
-        <SFormItem v-if="state.totp_enabled" :label="$t('auth.totpCode')">
-          <SInput
-            v-model="code"
-            placeholder="123456"
-            inputmode="numeric"
-            autocomplete="one-time-code"
-            autofocus
-          />
+        <SFormItem v-if="codeVisible" :label="$t('auth.totpCode')">
+          <SInput v-model="code" placeholder="123456" inputmode="numeric" autocomplete="one-time-code" />
         </SFormItem>
         <SAlert v-if="error" variant="error">{{ error }}</SAlert>
-        <SAlert v-if="notice" variant="success">{{ notice }}</SAlert>
+        <SAlert v-if="notice" :variant="noticeKind">{{ notice }}</SAlert>
         <SButton :label="$t('auth.signIn')" variant="primary" native-type="submit" :loading="busy" />
         <button type="button" class="link" @click="go('recover')">{{ $t("auth.forgot") }}</button>
         <template v-if="passkeySupported">

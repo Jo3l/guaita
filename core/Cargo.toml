@@ -1,6 +1,6 @@
 [package]
 name = "guaita"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
@@ -27,6 +27,8 @@ lettre = { version = "0.11.24", default-features = false, features = ["smtp-tran
 libc = "0.2"
 rcgen = "0.14.10"
 regex = "1"
+# HMAC-SHA256 for the notification webhooks; already in the tree through rustls.
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 ruzstd = "0.9.1"
 serde = { version = "1", features = ["derive"] }

@@ -1111,6 +1111,118 @@ impl RuleStore {
     }
 
     /// Lifts a ban. Returns `false` if it did not exist.
+    /// A ban that came from a community list: not manual (a manual ban wins and is not replaced),
+    /// tagged with its source so it can be lifted as a group.
+    pub fn ban_community(
+        &self,
+        ip: &str,
+        ttl_s: u64,
+        source_id: &str,
+        source_name: &str,
+        reason: &str,
+    ) -> Result<Ban, String> {
+        let ip = ip.trim();
+        if ip.parse::<IpAddr>().is_err() {
+            return Err("invalid IP".to_string());
+        }
+        if is_allowlisted(ip) {
+            return Err("that address is in the allowlist".to_string());
+        }
+        let mut inner = self.inner.lock().unwrap();
+        // A manual ban is the operator's decision: never overwrite it with an imported one.
+        if let Some(existing) = inner.bans.get(ip)
+            && (existing.manual || !existing.rule_id.starts_with("community:"))
+        {
+            return Err("already banned".to_string());
+        }
+        let strikes = inner.strikes.entry(ip.to_string()).or_default();
+        strikes.count = strikes.count.saturating_add(1);
+        let ban = Ban {
+            ip: ip.to_string(),
+            host_id: String::new(),
+            rule_id: format!("community:{source_id}"),
+            rule_name: source_name.to_string(),
+            reason: reason.trim().to_string(),
+            manual: false,
+            created_at_ms: now_ms(),
+            until_ms: now_ms() + ttl_s.clamp(60, 31_536_000) * 1000,
+            strikes: strikes.count,
+            evidence: Vec::new(),
+        };
+        inner.bans.insert(ip.to_string(), ban.clone());
+        self.persist_bans_locked(&inner);
+        Ok(ban)
+    }
+
+    /// The same as `ban_community` for a whole list, with one write instead of one per address:
+    /// a feed can bring thousands and each save rewrites the file.
+    pub fn ban_community_batch(
+        &self,
+        ips: &[String],
+        ttl_s: u64,
+        source_id: &str,
+        source_name: &str,
+        reason: &str,
+    ) -> (usize, usize) {
+        let mut applied = 0;
+        let mut skipped = 0;
+        let mut inner = self.inner.lock().unwrap();
+        let now = now_ms();
+        let until = now + ttl_s.clamp(60, 31_536_000) * 1000;
+        for ip in ips {
+            let ip = ip.trim();
+            if ip.parse::<IpAddr>().is_err() || is_allowlisted(ip) {
+                skipped += 1;
+                continue;
+            }
+            if let Some(existing) = inner.bans.get(ip)
+                && (existing.manual || !existing.rule_id.starts_with("community:"))
+            {
+                skipped += 1;
+                continue;
+            }
+            let strikes = {
+                let entry = inner.strikes.entry(ip.to_string()).or_default();
+                entry.count = entry.count.saturating_add(1);
+                entry.count
+            };
+            inner.bans.insert(
+                ip.to_string(),
+                Ban {
+                    ip: ip.to_string(),
+                    host_id: String::new(),
+                    rule_id: format!("community:{source_id}"),
+                    rule_name: source_name.to_string(),
+                    reason: reason.trim().to_string(),
+                    manual: false,
+                    created_at_ms: now,
+                    until_ms: until,
+                    strikes,
+                    evidence: Vec::new(),
+                },
+            );
+            applied += 1;
+        }
+        if applied > 0 {
+            self.persist_bans_locked(&inner);
+        }
+        (applied, skipped)
+    }
+
+    /// Lifts every ban that a community list brought in, and nothing else.
+    pub fn unban_community(&self) -> usize {
+        let mut inner = self.inner.lock().unwrap();
+        let before = inner.bans.len();
+        inner
+            .bans
+            .retain(|_, ban| !ban.rule_id.starts_with("community:"));
+        let removed = before - inner.bans.len();
+        if removed > 0 {
+            self.persist_bans_locked(&inner);
+        }
+        removed
+    }
+
     pub fn unban(&self, ip: &str) -> bool {
         let mut inner = self.inner.lock().unwrap();
         let removed = inner.bans.remove(ip).is_some();

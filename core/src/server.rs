@@ -119,6 +119,16 @@ pub struct App {
     network: Arc<crate::net::NetworkStore>,
     /// Cloudflare Tunnel: preferences, token and the supervised child.
     tunnel: Arc<crate::tunnel::TunnelStore>,
+    /// Ban feed: the read-only token other firewalls use to pull the blocked addresses.
+    feed: Arc<crate::feed::FeedStore>,
+    /// Notifications: where a ban, an expiring certificate or a broken configuration is told.
+    notify: Arc<crate::notify::NotifyStore>,
+    /// Kernel enforcement (nftables), opt-in and refused when a proxy is in front.
+    firewall: Arc<crate::firewall::FirewallStore>,
+    /// Cloudflare Lists: the block happens at the edge when the site sits behind Cloudflare.
+    cloudflare: Arc<crate::cloudflare::CloudflareStore>,
+    /// Community lists coming in, dry run by default.
+    lists: Arc<crate::lists::ListsStore>,
     /// Which logs nginx writes to disk, and the free-space threshold.
     logging: Arc<crate::logging::LogStore>,
     rules: Arc<crate::rules::RuleStore>,
@@ -208,6 +218,24 @@ impl App {
         let audit = Arc::new(crate::audit::AuditLog::load(
             &config.data_dir.join("audit.jsonl"),
         ));
+        let feed = Arc::new(crate::feed::FeedStore::load(
+            &config.data_dir.join("feed.json"),
+        ));
+        let notify = Arc::new(crate::notify::NotifyStore::load(
+            &config.data_dir.join("notify.json"),
+        ));
+        let firewall = Arc::new(crate::firewall::FirewallStore::load(
+            &config.data_dir.join("firewall.json"),
+            &std::env::var("GUAITA_NFT").unwrap_or_else(|_| "nft".to_string()),
+        ));
+        let lists = Arc::new(crate::lists::ListsStore::load(
+            &config.data_dir.join("lists.json"),
+        ));
+        let cloudflare = Arc::new(crate::cloudflare::CloudflareStore::load(
+            &config.data_dir.join("cloudflare.json"),
+            &std::env::var("GUAITA_CLOUDFLARE_API")
+                .unwrap_or_else(|_| "https://api.cloudflare.com/client/v4".to_string()),
+        ));
         Arc::new(App {
             started: Instant::now(),
             admin_port: config.admin_port,
@@ -231,6 +259,11 @@ impl App {
             certs: Arc::clone(&certs),
             network: Arc::new(network),
             tunnel: Arc::new(tunnel),
+            feed,
+            notify,
+            firewall,
+            cloudflare,
+            lists,
             logging,
             rules,
             access,
@@ -300,6 +333,34 @@ impl App {
         let prefs = self.logging.get();
         let disk = crate::logging::disk_usage(&self.nginx.log_dir(), &prefs);
         json!({ "prefs": prefs, "disk": disk })
+    }
+
+    /// Mirrors one ban into the kernel when the firewall sink is on. Never blocks the request.
+    fn kernel_ban(&self, ban: &crate::rules::Ban) {
+        if !self.firewall.enabled() {
+            return;
+        }
+        let firewall = Arc::clone(&self.firewall);
+        let ip = ban.ip.clone();
+        let ttl = ban.until_ms.saturating_sub(crate::feed::now_ms()) / 1000;
+        tokio::task::spawn_blocking(move || {
+            if let Err(err) = firewall.ban(&ip, ttl as i64) {
+                tracing::warn!(ip = %ip, error = %err, "the kernel set did not take the ban");
+            }
+        });
+    }
+
+    fn kernel_unban(&self, ip: &str) {
+        if !self.firewall.enabled() {
+            return;
+        }
+        let firewall = Arc::clone(&self.firewall);
+        let ip = ip.to_string();
+        tokio::task::spawn_blocking(move || {
+            if let Err(err) = firewall.unban(&ip) {
+                tracing::warn!(ip = %ip, error = %err, "the kernel set did not drop the ban");
+            }
+        });
     }
 
     /// Re-applies the configuration with the current host state. The nginx binary is synchronous:
@@ -414,6 +475,30 @@ fn json_response(status: StatusCode, value: Value) -> Resp {
         .header("cache-control", "no-store")
         .body(Full::new(Bytes::from(body)).boxed())
         .expect("JSON response")
+}
+
+/// A header as a string, whatever the case it was sent with.
+fn header_str(headers: &hyper::HeaderMap, name: &str) -> Option<String> {
+    headers.get(name)?.to_str().ok().map(str::to_string)
+}
+
+/// The feed's own body: the content type the format declares, plus the validators a polling client
+/// uses (`ETag`, and the count for a quick glance at a shell).
+fn feed_response(
+    status: StatusCode,
+    format: crate::feed::Format,
+    etag: &str,
+    count: usize,
+    body: String,
+) -> Resp {
+    Response::builder()
+        .status(status)
+        .header("content-type", format.content_type())
+        .header("cache-control", "no-store")
+        .header("etag", etag)
+        .header("x-guaita-bans", count.to_string())
+        .body(Full::new(Bytes::from(body)).boxed())
+        .expect("feed response")
 }
 
 /// Plain text from the API (Prometheus metrics): same body type as the JSON arms.
@@ -597,8 +682,11 @@ fn ensure_certificate(app: &App, host: &crate::hosts::Host) -> Result<(), String
 
 fn auth_error(err: AuthError) -> Resp {
     match err {
+        // 428, not 401: the password was right and the account is only missing the code. A 401
+        // is logged as a failed sign-in, so the fail2ban-style rules (401/403/429) counted every
+        // legitimate two-factor login as a brute-force attempt.
         AuthError::TotpRequired => json_response(
-            StatusCode::UNAUTHORIZED,
+            StatusCode::PRECONDITION_REQUIRED,
             json!({
                 "error": "verification code required",
                 "totp_required": true,
@@ -650,6 +738,7 @@ fn is_public(path: &str) -> bool {
             | "/api/auth/logout"
             | "/api/auth/recover"
             | "/api/auth/reset"
+            | "/api/bans/feed"
             | "/api/auth/passkey/login/start"
             | "/api/auth/passkey/login/finish"
     )
@@ -687,27 +776,43 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
         ));
     }
 
-    // Roles: viewers can read everything except accounts; only admins mutate.
+    // Roles, from most to least power:
+    // - `admin`: everything, including accounts and the tokens other systems authenticate with.
+    // - `operator`: runs the server — hosts, streams, rules, bans, the kernel and the edge sinks —
+    //   but cannot create accounts or hand out a feed/notification token.
+    // - `viewer`: reads everything except accounts.
     let role = if dev_user.is_some() {
         Some("admin".to_string())
     } else {
         session_token.and_then(|token| app.auth.session_role(token))
     };
     if path.starts_with("/api/") && !is_public(&path) {
-        if path.starts_with("/api/users") && role.as_deref() != Some("admin") {
+        let is_admin = role.as_deref() == Some("admin");
+        let can_write = is_admin || role.as_deref() == Some("operator");
+        let mutating = method == Method::POST
+            || method == Method::PUT
+            || method == Method::PATCH
+            || method == Method::DELETE;
+        // Accounts are an administrator's business even to read.
+        if path.starts_with("/api/users") && !is_admin {
             return Ok(json_response(
                 StatusCode::FORBIDDEN,
                 json!({ "error": "only an administrator can manage accounts" }),
             ));
         }
-        let mutating = method == Method::POST
-            || method == Method::PUT
-            || method == Method::PATCH
-            || method == Method::DELETE;
-        // Every account manages its own second factor; the rest of mutations stay admin-only.
+        // A token is a credential: reading its state is fine, minting or revoking it is not.
+        const ADMIN_WRITES: [&str; 4] =
+            ["/api/feed", "/api/notify", "/api/cloudflare", "/api/lists"];
+        if mutating && ADMIN_WRITES.iter().any(|area| path.starts_with(area)) && !is_admin {
+            return Ok(json_response(
+                StatusCode::FORBIDDEN,
+                json!({ "error": "only an administrator can change this" }),
+            ));
+        }
+        // Every account manages its own second factor; the rest depends on the role.
         let self_service =
             path.starts_with("/api/auth/totp/") || path.starts_with("/api/auth/passkey/");
-        if mutating && role.as_deref() != Some("admin") && !self_service {
+        if mutating && !can_write && !self_service {
             return Ok(json_response(
                 StatusCode::FORBIDDEN,
                 json!({ "error": "this account is read-only" }),
@@ -724,6 +829,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                         "authenticated": true,
                         "setup_required": false,
                         "totp_enabled": false,
+                        "totp_hint": false,
                         "email": user,
                         "role": "admin",
                         "dev": true,
@@ -780,6 +886,18 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                                 json_response(StatusCode::OK, json!({ "ok": true })),
                                 session_cookie(&session, secure_cookie),
                             )
+                        }
+                        // The challenge is not a failed sign-in: the password already passed
+                        // and only the code is missing.
+                        Err(err @ AuthError::TotpRequired) => {
+                            app.audit.record(
+                                Some(email),
+                                "login.challenge",
+                                email,
+                                "verification code requested",
+                                &ip,
+                            );
+                            auth_error(err)
                         }
                         Err(err) => {
                             app.audit.record(
@@ -1426,6 +1544,22 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             StatusCode::OK,
             serde_json::to_value(app.tunnel.status()).unwrap_or_default(),
         ),
+        // Stop/resume is the `enabled` preference; this is the nudge for a child that died with
+        // something retrying cannot fix (a network that came back, a token fixed out of band).
+        (&Method::POST, "/api/system/tunnel/restart") => {
+            app.tunnel.restart();
+            app.audit.record(
+                author.as_deref(),
+                "tunnel.restart",
+                "tunnel",
+                "cloudflared restarted",
+                &client_ip,
+            );
+            json_response(
+                StatusCode::OK,
+                json!({ "ok": true, "tunnel": app.tunnel.status() }),
+            )
+        }
         (&Method::PUT, "/api/system/tunnel") => match body_json(req).await {
             Ok(value) => {
                 let current = app.tunnel.get();
@@ -2366,6 +2500,380 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
             }
         }
+        // The feed other firewalls pull. No session: a router cannot log in, so it carries the
+        // token issued below (read-only, revocable, only opens this path).
+        (&Method::GET, "/api/bans/feed") => {
+            let token = query_arg(&query, "token").map(str::to_string).or_else(|| {
+                header_str(req.headers(), "authorization")
+                    .and_then(|value| value.strip_prefix("Bearer ").map(|t| t.trim().to_string()))
+            });
+            match token {
+                Some(token) if app.feed.authorized(&token) => {
+                    match crate::feed::Format::parse(query_arg(&query, "format")) {
+                        Ok(format) => {
+                            let set = crate::feed::set_name(query_arg(&query, "set"));
+                            let bans = app.rules.bans();
+                            let etag = crate::feed::etag(&bans);
+                            // A router polling every minute costs nothing unless a ban changed.
+                            if header_str(req.headers(), "if-none-match")
+                                .is_some_and(|value| value.trim() == etag)
+                            {
+                                feed_response(
+                                    StatusCode::NOT_MODIFIED,
+                                    format,
+                                    &etag,
+                                    0,
+                                    String::new(),
+                                )
+                            } else {
+                                let body =
+                                    crate::feed::render(&bans, format, &set, crate::feed::now_ms());
+                                feed_response(StatusCode::OK, format, &etag, bans.len(), body)
+                            }
+                        }
+                        Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+                    }
+                }
+                _ => json_response(
+                    StatusCode::UNAUTHORIZED,
+                    json!({ "error": "the feed needs its token: ?token=… or Authorization: Bearer …" }),
+                ),
+            }
+        }
+        (&Method::GET, "/api/feed") => json_response(
+            StatusCode::OK,
+            json!({
+                "configured": app.feed.configured(),
+                "token_hint": app.feed.hint(),
+                "formats": ["text", "ipset", "nft", "json"],
+            }),
+        ),
+        // The token is shown once, as the tunnel's: the panel keeps a hint only.
+        (&Method::POST, "/api/feed") => match app.feed.issue() {
+            Ok(token) => {
+                app.audit.record(
+                    author.as_deref(),
+                    "feed.token",
+                    "feed",
+                    "ban feed token issued",
+                    &client_ip,
+                );
+                json_response(
+                    StatusCode::CREATED,
+                    json!({ "token": token, "token_hint": app.feed.hint() }),
+                )
+            }
+            Err(err) => json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err })),
+        },
+        (&Method::DELETE, "/api/feed") => match app.feed.revoke() {
+            Ok(()) => {
+                app.audit.record(
+                    author.as_deref(),
+                    "feed.revoke",
+                    "feed",
+                    "ban feed token revoked",
+                    &client_ip,
+                );
+                json_response(StatusCode::OK, json!({ "ok": true }))
+            }
+            Err(err) => json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err })),
+        },
+        (&Method::GET, "/api/lists") => json_response(
+            StatusCode::OK,
+            json!({
+                "sources": app.lists.view(),
+                "presets": crate::lists::PRESETS,
+            }),
+        ),
+        (&Method::PUT, "/api/lists") => match body_json(req).await {
+            Ok(value) => match serde_json::from_value::<Vec<crate::lists::Source>>(
+                value.get("sources").cloned().unwrap_or_else(|| json!([])),
+            ) {
+                Ok(sources) => match app.lists.set(sources) {
+                    Ok(view) => {
+                        app.audit.record(
+                            author.as_deref(),
+                            "lists.save",
+                            "lists",
+                            &format!("{} sources", view.len()),
+                            &client_ip,
+                        );
+                        json_response(StatusCode::OK, json!({ "sources": view }))
+                    }
+                    Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+                },
+                Err(err) => json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "error": format!("sources: {err}") }),
+                ),
+            },
+            Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+        },
+        // One source, now: the answer carries the report so the panel can show what it found.
+        (&Method::POST, p) if p.starts_with("/api/lists/") && p.ends_with("/refresh") => {
+            let id = decode_component(
+                p.trim_start_matches("/api/lists/")
+                    .trim_end_matches("/refresh"),
+            );
+            match app.lists.refresh(&id, &app.rules).await {
+                Ok(report) => {
+                    app.audit.record(
+                        author.as_deref(),
+                        "lists.refresh",
+                        "lists",
+                        &format!("{id}: {} banned", report.banned),
+                        &client_ip,
+                    );
+                    json_response(
+                        StatusCode::OK,
+                        json!({ "report": report, "sources": app.lists.view() }),
+                    )
+                }
+                Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+            }
+        }
+        (&Method::POST, "/api/lists/refresh") => {
+            let done = app.lists.refresh_enabled(&app.rules).await;
+            app.audit.record(
+                author.as_deref(),
+                "lists.refresh",
+                "lists",
+                &format!("{done} sources"),
+                &client_ip,
+            );
+            json_response(
+                StatusCode::OK,
+                json!({ "ok": true, "refreshed": done, "sources": app.lists.view() }),
+            )
+        }
+        // Lifts every ban a community list brought in, and only those.
+        (&Method::POST, "/api/lists/clear") => {
+            let removed = app.rules.unban_community();
+            app.audit.record(
+                author.as_deref(),
+                "lists.clear",
+                "lists",
+                &format!("{removed} bans lifted"),
+                &client_ip,
+            );
+            json_response(
+                StatusCode::OK,
+                json!({ "ok": true, "removed": removed, "bans": app.rules.bans() }),
+            )
+        }
+        (&Method::GET, "/api/cloudflare") => json_response(
+            StatusCode::OK,
+            json!({ "cloudflare": app.cloudflare.view() }),
+        ),
+        (&Method::PUT, "/api/cloudflare") => match body_json(req).await {
+            Ok(value) => {
+                let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+                let enabled = value.get("enabled").and_then(Value::as_bool);
+                let forget = value
+                    .get("forget")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                match app
+                    .cloudflare
+                    .save(
+                        enabled,
+                        text("account_id"),
+                        text("list_id"),
+                        text("token"),
+                        forget,
+                    )
+                    .await
+                {
+                    Ok(view) => {
+                        app.audit.record(
+                            author.as_deref(),
+                            if forget {
+                                "cloudflare.forget"
+                            } else {
+                                "cloudflare.save"
+                            },
+                            "cloudflare",
+                            if view.enabled { "enabled" } else { "disabled" },
+                            &client_ip,
+                        );
+                        json_response(StatusCode::OK, json!({ "cloudflare": view }))
+                    }
+                    Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+                }
+            }
+            Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+        },
+        // The panel's button: it waits for the answer, so a failure is seen right there.
+        (&Method::POST, "/api/cloudflare/sync") => {
+            let bans = app.rules.bans();
+            match app.cloudflare.sync(&bans).await {
+                Ok(count) => {
+                    app.audit.record(
+                        author.as_deref(),
+                        "cloudflare.sync",
+                        "cloudflare",
+                        &format!("{count} addresses"),
+                        &client_ip,
+                    );
+                    json_response(
+                        StatusCode::OK,
+                        json!({ "ok": true, "count": count, "cloudflare": app.cloudflare.view() }),
+                    )
+                }
+                Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+            }
+        }
+        (&Method::GET, "/api/firewall") => {
+            let tunnel = app.tunnel.get();
+            let tunnel_hosts = app
+                .hosts
+                .list()
+                .into_iter()
+                .filter(|host| host.enabled && host.tunnel)
+                .count();
+            let guard = app.firewall.guard(tunnel.enabled, tunnel_hosts);
+            json_response(
+                StatusCode::OK,
+                json!({
+                    "enabled": app.firewall.enabled(),
+                    "available": app.firewall.available(),
+                    "last_error": app.firewall.last_error(),
+                    "banned": app.rules.bans().len(),
+                    "ports": [app.hosts_port.load(Ordering::Relaxed), app.https_port.load(Ordering::Relaxed)],
+                    "guard": guard,
+                }),
+            )
+        }
+        (&Method::PUT, "/api/firewall") => match body_json(req).await {
+            Ok(value) => {
+                let enabled = value
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let tunnel = app.tunnel.get();
+                let tunnel_hosts = app
+                    .hosts
+                    .list()
+                    .into_iter()
+                    .filter(|host| host.enabled && host.tunnel)
+                    .count();
+                if enabled {
+                    let guard = app.firewall.guard(tunnel.enabled, tunnel_hosts);
+                    if guard.blocked {
+                        return Ok(json_response(
+                            StatusCode::CONFLICT,
+                            json!({ "error": guard.reason }),
+                        ));
+                    }
+                }
+                let firewall = Arc::clone(&app.firewall);
+                let bans = app.rules.bans();
+                let ports = vec![
+                    app.hosts_port.load(Ordering::Relaxed),
+                    app.https_port.load(Ordering::Relaxed),
+                ];
+                let applied = tokio::task::spawn_blocking(move || {
+                    if enabled {
+                        firewall.set_enabled(true)?;
+                        firewall.apply(&bans, &ports)
+                    } else {
+                        firewall.flush()?;
+                        firewall.remove_table()?;
+                        firewall.set_enabled(false)?;
+                        Ok(0)
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| Err("the firewall task panicked".to_string()));
+                match applied {
+                    Ok(count) => {
+                        app.audit.record(
+                            author.as_deref(),
+                            if enabled {
+                                "firewall.on"
+                            } else {
+                                "firewall.off"
+                            },
+                            "firewall",
+                            &format!("{count} addresses in the kernel set"),
+                            &client_ip,
+                        );
+                        json_response(
+                            StatusCode::OK,
+                            json!({ "ok": true, "enabled": enabled, "banned": count }),
+                        )
+                    }
+                    Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+                }
+            }
+            Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+        },
+        // The panic button: the kernel forgets every ban now, whatever the expiry says.
+        (&Method::POST, "/api/firewall/flush") => {
+            let firewall = Arc::clone(&app.firewall);
+            let result = tokio::task::spawn_blocking(move || firewall.flush())
+                .await
+                .unwrap_or_else(|_| Err("the firewall task panicked".to_string()));
+            match result {
+                Ok(()) => {
+                    app.audit.record(
+                        author.as_deref(),
+                        "firewall.flush",
+                        "firewall",
+                        "kernel set emptied",
+                        &client_ip,
+                    );
+                    json_response(StatusCode::OK, json!({ "ok": true }))
+                }
+                Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+            }
+        }
+        (&Method::GET, "/api/notify") => json_response(
+            StatusCode::OK,
+            json!({
+                "channels": app.notify.view(),
+                "events": crate::notify::EVENTS,
+            }),
+        ),
+        (&Method::PUT, "/api/notify") => match body_json(req).await {
+            Ok(value) => match serde_json::from_value::<Vec<crate::notify::Channel>>(
+                value.get("channels").cloned().unwrap_or_else(|| json!([])),
+            ) {
+                Ok(channels) => match app.notify.set(channels) {
+                    Ok(view) => {
+                        app.audit.record(
+                            author.as_deref(),
+                            "notify.save",
+                            "notify",
+                            &format!("{} channels", view.len()),
+                            &client_ip,
+                        );
+                        json_response(StatusCode::OK, json!({ "channels": view }))
+                    }
+                    Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+                },
+                Err(err) => json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "error": format!("channels: {err}") }),
+                ),
+            },
+            Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+        },
+        // The panel's button: it waits for the answer, so a wrong URL is reported right there.
+        (&Method::POST, "/api/notify/test") => match body_json(req).await {
+            Ok(value) => {
+                let id = value
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                match app.notify.send_test(&id).await {
+                    Ok(()) => json_response(StatusCode::OK, json!({ "ok": true })),
+                    Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+                }
+            }
+            Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+        },
         (&Method::GET, "/api/bans") => {
             let bans = app.rules.bans();
             json_response(StatusCode::OK, json!({ "bans": bans, "count": bans.len() }))
@@ -2378,7 +2886,12 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     .as_str()
                     .unwrap_or("manual ban from the panel");
                 match app.rules.ban_manual(ip, ttl_s, reason) {
-                    Ok(ban) => json_response(StatusCode::CREATED, json!({ "ban": ban })),
+                    Ok(ban) => {
+                        app.notify.dispatch(crate::notify::Event::ban(&ban));
+                        app.kernel_ban(&ban);
+                        app.cloudflare.mark_dirty();
+                        json_response(StatusCode::CREATED, json!({ "ban": ban }))
+                    }
                     Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
                 }
             }
@@ -2387,6 +2900,8 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
         (&Method::DELETE, p) if p.starts_with("/api/bans/") => {
             let ip = decode_component(p.trim_start_matches("/api/bans/"));
             if app.rules.unban(&ip) {
+                app.kernel_unban(&ip);
+                app.cloudflare.mark_dirty();
                 json_response(StatusCode::OK, json!({ "ok": true }))
             } else {
                 json_response(
@@ -2731,8 +3246,17 @@ async fn data_plane(
         user_agent: &user_agent,
     };
 
-    // A ban cuts in before rules are evaluated: that IP has nothing to do here anymore.
-    if let Some(ban) = app.rules.is_banned(&ip) {
+    // A ban cuts in before rules are evaluated: that IP has nothing to do here anymore. The one
+    // exception is the host that serves the panel itself — the operator's way back in — and only
+    // for the local networks: a banned internet address stays out there too, or the exemption
+    // would leave the sign-in open to whoever got blocked (the render does the same).
+    let panel_host = host.serves_panel(app.admin_port);
+    let local_source = crate::rules::is_allowlisted(&ip);
+    if let Some(ban) = app
+        .rules
+        .is_banned(&ip)
+        .filter(|_| !panel_host || !local_source)
+    {
         let body = format!("IP blocked until {} ({})", ban.until_ms, ban.rule_name);
         record_rule_flow(&app, &host, &method, &path_query, &ip, "ban", 403);
         return Ok(plain_response(StatusCode::FORBIDDEN, &body));
@@ -2837,6 +3361,9 @@ fn rules_from_log(app: &Arc<App>, sample: &crate::stats::Sample<'_>) {
             until_ms = ban.until_ms,
             "IP banned by the rules (from the log)"
         );
+        app.notify.dispatch(crate::notify::Event::ban(&ban));
+        app.kernel_ban(&ban);
+        app.cloudflare.mark_dirty();
     }
 }
 
@@ -2969,6 +3496,115 @@ async fn serve_data_plane(listener: UnixListener, app: Arc<App>) {
     }
 }
 
+/// Conditions worth a notification, checked once a minute. A condition is announced when it
+/// appears and forgotten when it clears: the same broken tunnel does not ring every minute.
+fn spawn_watchdog(app: Arc<App>) {
+    tokio::spawn(async move {
+        let mut announced: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut ticks: u64 = 0;
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            ticks += 1;
+            let mut events: Vec<crate::notify::Event> = Vec::new();
+
+            let tunnel = app.tunnel.status();
+            if tunnel.enabled
+                && !tunnel.running
+                && let Some(detail) = tunnel.last_error.clone().or_else(|| {
+                    tunnel
+                        .fatal
+                        .then(|| "cloudflared is not running".to_string())
+                })
+            {
+                events.push(crate::notify::Event::new(
+                    "tunnel",
+                    "error",
+                    "Cloudflare Tunnel is down",
+                    detail,
+                ));
+            }
+
+            if let Some(error) = app.nginx.status().last_error {
+                events.push(crate::notify::Event::new(
+                    "nginx",
+                    "error",
+                    "nginx rejected the configuration",
+                    error,
+                ));
+            }
+
+            // The disk Guaita writes its logs and data to, once it reaches the alert percentage.
+            let prefs = app.logging.get();
+            if let Some(storage) = crate::logging::disk_usage(&app.nginx.log_dir(), &prefs)
+                && storage.level != "ok"
+            {
+                events.push(crate::notify::Event::new(
+                    "disk",
+                    if storage.level == "critical" {
+                        "error"
+                    } else {
+                        "warning"
+                    },
+                    format!("Disk {}% full on {}", storage.used_percent, storage.path),
+                    format!(
+                        "{} MB left for logs and data: lower the retention or free space.",
+                        storage.avail_bytes / (1024 * 1024)
+                    ),
+                ));
+            }
+
+            // A certificate that expires within a week, while the host still serves TLS.
+            let now_s = crate::feed::now_ms() / 1000;
+            for host in app.hosts.list() {
+                if !host.enabled || !host.tls {
+                    continue;
+                }
+                let Some(info) = app.certs.info(&host.id) else {
+                    continue;
+                };
+                let days = info.not_after.saturating_sub(now_s) / 86_400;
+                if days < 7 {
+                    events.push(crate::notify::Event::new(
+                        &format!("cert:{}", host.id),
+                        "warning",
+                        format!("Certificate for {} expires in {} days", host.hostname, days),
+                        "Renew it, or turn ACME on and let Guaita do it.",
+                    ));
+                }
+            }
+
+            // Community lists: every six hours at most, and never in a tight loop.
+            if ticks.is_multiple_of(360) {
+                let done = app.lists.refresh_enabled(&app.rules).await;
+                if done > 0 {
+                    info!(sources = done, "community lists refreshed");
+                }
+            }
+
+            // Cloudflare: one write per burst. A 429 means a write is still in flight, so the
+            // flag stays set and this tries again on the next tick.
+            if app.cloudflare.pending() {
+                let bans = app.rules.bans();
+                match app.cloudflare.sync(&bans).await {
+                    Ok(count) => tracing::info!(addresses = count, "ban list pushed to Cloudflare"),
+                    Err(err) => {
+                        tracing::warn!(error = %err, "the Cloudflare list could not be updated")
+                    }
+                }
+            }
+
+            let active: std::collections::HashSet<String> =
+                events.iter().map(|event| event.key.clone()).collect();
+            for event in events {
+                if !announced.contains(&event.key) {
+                    app.notify.dispatch(event);
+                }
+            }
+            announced = active;
+        }
+    });
+}
+
 /// Starts the API and the data plane, writes the nginx configuration and waits for a signal.
 pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let app = App::create(&config);
@@ -3003,6 +3639,21 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     crate::publicip::spawn(&app.public_ip);
     // Cloudflare Tunnel: starts the child if a token is saved and restarts it with backoff.
     app.tunnel.supervise();
+    // Bans, expiring certificates, a broken tunnel or configuration: told once, then forgotten.
+    spawn_watchdog(Arc::clone(&app));
+    // A reboot empties the kernel sets: put back what the edge already has, when the sink is on.
+    if app.firewall.enabled() {
+        let firewall = Arc::clone(&app.firewall);
+        let bans = app.rules.bans();
+        let ports = vec![
+            app.hosts_port.load(Ordering::Relaxed),
+            app.https_port.load(Ordering::Relaxed),
+        ];
+        tokio::task::spawn_blocking(move || match firewall.apply(&bans, &ports) {
+            Ok(count) => info!(addresses = count, "kernel ban set restored"),
+            Err(err) => warn!(error = %err, "the kernel ban set could not be restored"),
+        });
+    }
     // Traffic history and rules: nginx appends one line per request to this file.
     app.watch_traffic_log(config.data_dir.join("logs/nginx-traffic.log"));
     // nginx's own counters (connections) over its Unix socket; never blocks anything.
