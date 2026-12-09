@@ -351,12 +351,27 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   cropped at the top edge. Where two pins collide the busiest is painted last, on top. The lookup
   runs **in the browser** with
   ipwho.is — the same service as the flags in Flows — cached in `guaita-geo-v2`, so each IP is
-  asked once. Private addresses never leave the panel and are counted as LAN; a failed lookup
-  drops the marker, never the page. The map is the body of its card and behaves like
-  `background-size: cover`: the world is scaled until it fills the frame and the edges are
-  cropped, never letterboxed, and the visible window slides — zooming out only when it must —
-  until every marker is inside the area the floating ranking leaves free: a cropped dot is a
-  bug, a cropped coastline is not. Country names come from `Intl.DisplayNames`, so the ranking
+  asked once. The entry keeps the whole answer (country, region, city, continent, connection
+  org/ISP/domain, timezone id and UTC offset) and a `detail` mark: a cached entry written before
+  those fields existed — or one whose lookup failed — is asked again, a settled one never is, and
+  a failure is not retried before 6 h (`at`), so a flaky network neither hammers the endpoint nor
+  leaves the IP blank forever. Private addresses never leave the panel and are counted as LAN; a
+  failed lookup drops the marker, never the page. Every IP that is **client traffic** goes through
+  `IpDetails`: the flag before the address and a card on hover with the located data and a copy
+  button, teleported to the body and positioned fixed because the panel clips its own overflow,
+  drawn to the left of the address when the right edge would leave the viewport. It is used in
+  Monitoring (Busiest IPs), the dashboard, Flows (the panel subtitle and the inspector), Firewall
+  (bans and rule hits), the action simulator and Activity. It is **not** used for host addresses —
+  upstream targets, the Tailscale CGNAT list, the public IP on the diagram — because those are
+  known machines, not visitors, and geolocating them says nothing. The lookup is **lazy**: it
+  starts when the card is opened, so a table with hundreds of banned IPs asks for nothing until
+  one is looked at; pages that already resolve for the map or the flags show the flag at once.
+  Fixed-width IP columns carry room for the flag (150 px) because `table-layout: fixed` would clip
+  the last digits. The map is the body of its card
+  and behaves like `background-size: cover`: the world is scaled until it fills the frame and the
+  edges are cropped, never letterboxed, and the visible window slides — zooming out only when it
+  must — until every marker is inside the area the floating ranking leaves free: a cropped dot is
+  a bug, a cropped coastline is not. Country names come from `Intl.DisplayNames`, so the ranking
   follows the panel language. The 1/6/24 h selector does not extend it: below the tops there are
   only per-host series, no IPs.
 

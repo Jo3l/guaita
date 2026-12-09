@@ -1135,6 +1135,21 @@
     "status5xx": "5xx",
     "worst": "Worst"
   },
+  "ip": {
+    "region": "Region",
+    "city": "City",
+    "continent": "Continent",
+    "org": "Organization",
+    "isp": "ISP",
+    "domain": "Domain",
+    "timezone": "Timezone",
+    "utc": "UTC",
+    "copy": "Copy IP",
+    "copied": "IP copied",
+    "lan": "Private address: it never leaves the panel.",
+    "loading": "Looking up…",
+    "unknown": "No location data for this address."
+  },
   "logs": {
     "title": "Logs",
     "subtitle": "Live tail of nginx's access, error and stream logs.",

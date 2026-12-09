@@ -20,7 +20,7 @@ const columns = computed(() => [
   { key: "user", label: t("activity.colUser"), width: "18%" },
   { key: "action", label: t("activity.colAction"), width: 130 },
   { key: "target", label: t("activity.colTarget"), width: "34%" },
-  { key: "ip", label: t("activity.colIp"), width: 130 },
+  { key: "ip", label: t("activity.colIp"), width: 150 },
 ]);
 
 const visible = computed(() => {
@@ -93,7 +93,10 @@ onMounted(load);
           <span class="target">{{ row.target }}</span>
           <span v-if="row.detail && !row.detail.includes(row.target)" class="muted small"> · {{ row.detail }}</span>
         </template>
-        <template #cell-ip="{ row }"><span class="mono muted">{{ row.ip }}</span></template>
+        <template #cell-ip="{ row }">
+          <IpDetails v-if="row.ip" class="mono muted" :ip="row.ip" />
+          <span v-else class="mono muted">—</span>
+        </template>
         <template #empty><span class="muted">{{ $t("activity.empty") }}</span></template>
       </STable>
     </AppPanel>

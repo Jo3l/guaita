@@ -7,18 +7,38 @@ export type GeoInfo = {
   country: string;
   /// ISO 3166-1 alpha-2 code, so the name can be localised with `Intl.DisplayNames`.
   code: string;
+  /// "Comunidad de Madrid": the first-level division, when the endpoint knows it.
+  region: string;
+  /// "Europe", as the endpoint writes it (not translated).
+  continent: string;
   city: string;
+  /// connection.* of the answer: who announces the address.
+  org: string;
+  isp: string;
+  domain: string;
+  /// timezone.id ("Europe/Madrid") and timezone.utc ("+01:00").
+  tz: string;
+  utc: string;
   lat: number | null;
   lon: number | null;
   /// A private or loopback address: it has no public location.
   lan: boolean;
   /// The lookup answered with usable coordinates.
   located: boolean;
+  /// The entry carries the whole answer. An entry written before these fields existed
+  /// lacks the mark and is asked once more.
+  detail: boolean;
+  /// When the lookup was answered (epoch ms): a failed one is retried after a while
+  /// instead of either hammering the endpoint or staying blank forever.
+  at: number;
 };
 
 // v2: coordinates joined the cache. A v1 entry has no location and would keep the map
-// empty forever, so the old table is simply abandoned.
+// empty forever, so the old table is simply abandoned. The `detail` mark does the same
+// job for the connection and timezone fields without throwing away what is already
+// cached: only the IPs shown again are asked once more.
 const STORAGE_KEY = "guaita-geo-v2";
+const RETRY_MS = 6 * 60 * 60 * 1000;
 const PRIVATE =
   /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.|0\.|::1$|f[cd][0-9a-f]{2}:|fe80:)/i;
 
@@ -26,8 +46,26 @@ export function isPrivateIp(ip: string): boolean {
   return PRIVATE.test(ip);
 }
 
-function blank(flag: string, country: string): GeoInfo {
-  return { flag, country, code: "", city: "", lat: null, lon: null, lan: false, located: false };
+function blank(flag: string, country: string, at = 0): GeoInfo {
+  return {
+    flag,
+    country,
+    code: "",
+    region: "",
+    continent: "",
+    city: "",
+    org: "",
+    isp: "",
+    domain: "",
+    tz: "",
+    utc: "",
+    lat: null,
+    lon: null,
+    lan: false,
+    located: false,
+    detail: false,
+    at,
+  };
 }
 
 export function useGeo() {
@@ -52,12 +90,19 @@ export function useGeo() {
 
   async function resolve(ip: string) {
     if (!import.meta.client || !ip || !/^[0-9a-f:.]/i.test(ip)) return;
-    if (table.value[ip] || pending.has(ip)) return;
+    if (pending.has(ip)) return;
+    // A settled answer is final; one that failed is tried again after RETRY_MS.
+    const known = table.value[ip];
+    if (known && (known.detail || Date.now() - known.at < RETRY_MS)) return;
     if (isPrivateIp(ip)) {
-      table.value = { ...table.value, [ip]: { ...blank("🏠", "LAN"), lan: true } };
+      table.value = {
+        ...table.value,
+        [ip]: { ...blank("🏠", "LAN", Date.now()), lan: true, detail: true },
+      };
       return;
     }
     pending.add(ip);
+    const at = Date.now();
     try {
       const res = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}`);
       if (!res.ok) throw new Error(String(res.status));
@@ -65,10 +110,14 @@ export function useGeo() {
         success?: boolean;
         country?: string;
         country_code?: string;
+        region?: string;
+        continent?: string;
         city?: string;
         latitude?: number;
         longitude?: number;
         flag?: { emoji?: string };
+        connection?: { org?: string; isp?: string; domain?: string };
+        timezone?: { id?: string; utc?: string };
       };
       const located =
         data.success !== false && Number.isFinite(data.latitude) && Number.isFinite(data.longitude);
@@ -78,15 +127,25 @@ export function useGeo() {
           flag: data.success === false ? "🌐" : (data.flag?.emoji ?? "🌐"),
           country: data.country ?? "",
           code: data.country_code ?? "",
+          region: data.region ?? "",
+          continent: data.continent ?? "",
           city: data.city ?? "",
+          org: data.connection?.org ?? "",
+          isp: data.connection?.isp ?? "",
+          domain: data.connection?.domain ?? "",
+          tz: data.timezone?.id ?? "",
+          utc: data.timezone?.utc ?? "",
           lat: located ? (data.latitude as number) : null,
           lon: located ? (data.longitude as number) : null,
           lan: false,
           located,
+          detail: true,
+          at,
         },
       };
     } catch {
-      table.value = { ...table.value, [ip]: blank("🌐", "") };
+      // `detail` stays false: the next visit retries, but not before RETRY_MS.
+      table.value = { ...table.value, [ip]: blank("🌐", "", at) };
     } finally {
       pending.delete(ip);
       save();

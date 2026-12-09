@@ -483,7 +483,7 @@ function updated(): string {
       <AppPanel :title="$t('monitor.panelIps')" :subtitle="$t('monitor.topSub', { minutes: data?.top_minutes ?? 60 })">
         <ul v-if="topIps.length" class="rank plain">
           <li v-for="item in topIps" :key="item.name">
-            <span class="rank-name mono">{{ item.name }}</span>
+            <IpDetails class="rank-name mono" :ip="item.name" />
             <span class="rank-bar"><span :style="{ width: `${barWidth(item.count)}%` }" /></span>
             <span class="rank-count">{{ item.count }}</span>
           </li>

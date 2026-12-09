@@ -297,11 +297,10 @@ onBeforeUnmount(disconnect);
       </section>
 
       <div class="flow-grid">
-        <AppPanel
-          :title="$t('flows.requests')"
-          :subtitle="selectedIp ? `${flag(selectedIp)} ${selectedIp}` : ''"
-          flush
-        >
+        <AppPanel :title="$t('flows.requests')" flush>
+          <template v-if="selectedIp" #subtitle>
+            <IpDetails :ip="selectedIp" />
+          </template>
           <STable
             :data="requests"
             :columns="requestColumns"
@@ -348,7 +347,8 @@ onBeforeUnmount(disconnect);
               </span>
             </div>
             <p class="muted small meta-line">
-              <span>{{ ipOf(selected) }}</span>
+              <IpDetails v-if="selected.client_ip?.trim()" :ip="selected.client_ip ?? ''" />
+              <span v-else>{{ ipOf(selected) }}</span>
               <span>·</span>
               <span>{{ selected.host_id }}</span>
               <span>→</span>

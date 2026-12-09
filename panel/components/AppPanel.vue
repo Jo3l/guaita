@@ -13,10 +13,11 @@ withDefaults(
 
 <template>
   <section class="panel">
-    <header v-if="title || $slots.actions" class="panel-head">
+    <header v-if="title || subtitle || $slots.subtitle || $slots.actions" class="panel-head">
       <div class="panel-titles">
         <h2 v-if="title">{{ title }}</h2>
-        <p v-if="subtitle" class="panel-sub">{{ subtitle }}</p>
+        <p v-if="$slots.subtitle" class="panel-sub"><slot name="subtitle" /></p>
+        <p v-else-if="subtitle" class="panel-sub">{{ subtitle }}</p>
       </div>
       <div v-if="$slots.actions" class="panel-actions">
         <slot name="actions" />

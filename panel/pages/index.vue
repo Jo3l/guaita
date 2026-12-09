@@ -41,7 +41,7 @@ type IpEntry = {
 };
 
 const { t } = useI18n();
-const { resolve, flag } = useGeo();
+const { resolve } = useGeo();
 const { state: auth } = useAuth();
 
 const health = ref<Health | null>(null);
@@ -336,10 +336,7 @@ onBeforeUnmount(() => {
         :loading="loading && ipRows.length === 0"
       >
         <template #cell-ip="{ row }">
-          <span class="ip-cell">
-            <span class="flag">{{ flag(row.ip) }}</span>
-            <span class="mono">{{ row.ip }}</span>
-          </span>
+          <IpDetails class="mono" :ip="row.ip" />
         </template>
         <template #cell-count="{ row }">
           <span class="count">{{ row.count }}</span>
@@ -383,8 +380,6 @@ onBeforeUnmount(() => {
 .history-numbers { display: flex; flex-wrap: wrap; gap: 24px; }
 .number { display: grid; gap: 2px; }
 .number strong { font-size: 20px; font-variant-numeric: tabular-nums; }
-.ip-cell { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
-.flag { font-size: 15px; line-height: 1; width: 18px; text-align: center; }
 .count { font-weight: 600; font-variant-numeric: tabular-nums; }
 .share { display: flex; align-items: center; width: 100%; }
 .share-bar {

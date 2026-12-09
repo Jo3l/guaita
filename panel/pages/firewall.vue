@@ -30,7 +30,7 @@ const ttls = computed(() =>
 const ttlOptions = computed(() => ttls.value);
 
 const banColumns = computed(() => [
-  { key: "ip", label: t("actions.colIp"), width: 138 },
+  { key: "ip", label: t("actions.colIp"), width: 150 },
   { key: "host", label: t("actions.colHost"), width: 150 },
   { key: "rule_name", label: t("actions.colRule"), width: "26%" },
   { key: "created_at_ms", label: t("actions.colSince"), width: 118 },
@@ -43,7 +43,7 @@ const hitColumns = computed(() => [
   { key: "ts_ms", label: t("actions.colTime"), width: 96 },
   { key: "rule_name", label: t("actions.colRule"), minWidth: 180 },
   { key: "host_id", label: t("actions.colHost"), width: 120 },
-  { key: "ip", label: t("actions.colIp"), width: 140 },
+  { key: "ip", label: t("actions.colIp"), width: 150 },
   { key: "request", label: t("actions.colRequest"), minWidth: 220 },
   { key: "status", label: t("actions.colStatus"), width: 70 },
   { key: "action", label: t("actions.colEffect"), width: 100 },
@@ -802,7 +802,7 @@ curl -s "{{ feedUrl || "https://guaita.example/admin/api/bans/feed?token=…" }}
       </div>
 
       <STable :data="bans" :columns="banColumns" row-key="ip" :max-height="380" :loading="loading">
-        <template #cell-ip="{ row }"><span class="mono">{{ row.ip }}</span><STag v-if="row.manual" size="sm" variant="danger">{{ $t("actions.manual") }}</STag></template>
+        <template #cell-ip="{ row }"><IpDetails class="mono" :ip="row.ip" /><STag v-if="row.manual" size="sm" variant="danger">{{ $t("actions.manual") }}</STag></template>
         <template #cell-host="{ row }"><span class="mono">{{ hostLabel(row.host_id) }}</span></template>
         <template #cell-rule_name="{ row }"><span>{{ row.rule_name }}</span><span class="muted block small">{{ row.reason }}</span></template>
         <template #cell-created_at_ms="{ row }"><span class="mono muted">{{ formatDateTime(row.created_at_ms) }}</span></template>
@@ -818,7 +818,7 @@ curl -s "{{ feedUrl || "https://guaita.example/admin/api/bans/feed?token=…" }}
         <template #cell-ts_ms="{ row }"><span class="mono muted">{{ formatTime(row.ts_ms) }}</span></template>
         <template #cell-rule_name="{ row }"><span class="hit-rule">{{ row.rule_name }}</span><STag v-if="row.simulated" size="sm" variant="warning">{{ $t("actions.dryRun") }}</STag></template>
         <template #cell-host_id="{ row }"><span class="mono">{{ hostLabel(row.host_id) }}</span></template>
-        <template #cell-ip="{ row }"><span class="mono">{{ row.ip || "—" }}</span></template>
+        <template #cell-ip="{ row }"><IpDetails v-if="row.ip" class="mono" :ip="row.ip" /><span v-else class="mono">—</span></template>
         <template #cell-request="{ row }"><span class="mono ellipsis">{{ row.method }} {{ row.path }}</span></template>
         <template #cell-status="{ row }"><span class="mono">{{ row.status ?? "—" }}</span></template>
         <template #cell-action="{ row }"><STag size="sm" :variant="row.simulated ? 'warning' : 'default'">{{ $t(actionLabelKey(row.action)) }}</STag></template>

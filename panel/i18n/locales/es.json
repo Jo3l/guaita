@@ -1135,6 +1135,21 @@
     "status5xx": "5xx",
     "worst": "Peor"
   },
+  "ip": {
+    "region": "Región",
+    "city": "Ciudad",
+    "continent": "Continente",
+    "org": "Organización",
+    "isp": "ISP",
+    "domain": "Dominio",
+    "timezone": "Zona horaria",
+    "utc": "UTC",
+    "copy": "Copiar IP",
+    "copied": "IP copiada",
+    "lan": "Dirección privada: no sale del panel.",
+    "loading": "Buscando…",
+    "unknown": "Sin datos de localización para esta dirección."
+  },
   "logs": {
     "title": "Registros",
     "subtitle": "Últimas líneas de acceso, error y stream de nginx.",
