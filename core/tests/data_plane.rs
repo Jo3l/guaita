@@ -2956,6 +2956,117 @@ async fn la_api_de_almacenamiento_apaga_logs_y_persiste() {
 }
 
 #[tokio::test]
+async fn el_historial_de_bans_sobrevive_y_se_apaga_con_el_almacenamiento() {
+    let (_addr, api, _app, dir) = start_core(vec![]).await;
+    let cookie = setup_session(api, "clave-de-prueba-1234").await;
+
+    // A ban is remembered beyond its own life.
+    let (status, body) = api_json(
+        api,
+        Method::POST,
+        "/api/bans",
+        &cookie,
+        Some(serde_json::json!({
+            "ip": "203.0.113.205",
+            "ttl_s": 900,
+            "reason": "prueba de historial"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = api_json(api, Method::GET, "/api/bans/history", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["count"], 1, "{body}");
+    assert_eq!(body["entries"][0]["ip"], "203.0.113.205");
+    assert_eq!(body["entries"][0]["rule_name"], "manual");
+    assert_eq!(body["on_disk"], true, "{body}");
+    assert!(dir.path().join("ban-history.json").exists());
+
+    let (status, _) = api_json(
+        api,
+        Method::DELETE,
+        "/api/bans/203.0.113.205",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = api_json(api, Method::GET, "/api/bans/history", &cookie, None).await;
+    assert_eq!(
+        body["count"], 1,
+        "lifting a ban does not erase it from the history: {body}"
+    );
+
+    // The switch that saves disk space deletes it. It goes through the nginx pipeline, so it
+    // needs nginx to validate the render.
+    if std::process::Command::new("nginx")
+        .arg("-v")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let (status, body) = api_json(
+        api,
+        Method::PUT,
+        "/api/system/storage",
+        &cookie,
+        Some(serde_json::json!({ "history": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["prefs"]["history"], false);
+    assert_eq!(body["history"]["enabled"], false, "{body}");
+    assert!(
+        !dir.path().join("ban-history.json").exists(),
+        "the file goes"
+    );
+    assert!(
+        !dir.path().join("stats.json").exists(),
+        "and the traffic one"
+    );
+
+    // The bans themselves are live state: they are not the history file.
+    assert!(dir.path().join("bans.json").exists());
+
+    let (_, body) = api_json(api, Method::GET, "/api/bans/history", &cookie, None).await;
+    assert_eq!(body["on_disk"], false, "{body}");
+
+    // A new ban with the history off leaves no file behind…
+    let (status, _) = api_json(
+        api,
+        Method::POST,
+        "/api/bans",
+        &cookie,
+        Some(serde_json::json!({ "ip": "203.0.113.206", "ttl_s": 900 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(!dir.path().join("ban-history.json").exists());
+
+    // …and turning it back on writes again, from that point.
+    let (status, _) = api_json(
+        api,
+        Method::PUT,
+        "/api/system/storage",
+        &cookie,
+        Some(serde_json::json!({ "history": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = api_json(
+        api,
+        Method::POST,
+        "/api/bans",
+        &cookie,
+        Some(serde_json::json!({ "ip": "203.0.113.207", "ttl_s": 900 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(dir.path().join("ban-history.json").exists());
+}
+
+#[tokio::test]
 async fn el_modo_desarrollo_entra_sin_sesion() {
     let (_addr, api, _app, _dir) = start_core_as(vec![], Some("dev@guaita.local")).await;
 

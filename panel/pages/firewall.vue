@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
 // Firewall: automatic bans from the rules, manual blocks and the feed other firewalls pull.
-import type { Ban, RulesOverview } from "~/types/rules";
+import type { Ban, BanHistory, BanRecord, RulesOverview } from "~/types/rules";
 import type { ListMode, ListPayload, ListSource } from "~/composables/useLists";
 import { actionLabelKey, formatDuration } from "~/utils/rules";
 
@@ -49,6 +49,28 @@ const hitColumns = computed(() => [
   { key: "action", label: t("actions.colEffect"), width: 100 },
 ]);
 
+// The bans that already happened: a ban expiring (or being lifted) does not erase the answer
+// to "what blocked that address?".
+const banHistory = ref<BanRecord[]>([]);
+const historyOnDisk = ref(true);
+
+const historyColumns = computed(() => [
+  { key: "ip", label: t("actions.colIp"), width: 150 },
+  { key: "host_id", label: t("actions.colHost"), width: 130 },
+  { key: "rule_name", label: t("actions.colRule"), width: "26%" },
+  { key: "created_at_ms", label: t("actions.colTime"), width: 118 },
+  { key: "duration", label: t("actions.colDuration"), width: 96 },
+  { key: "strikes", label: t("actions.colStrikes"), width: 84 },
+]);
+
+const historyRows = computed(() =>
+  banHistory.value.map((row, index) => ({
+    ...row,
+    key: `${row.ip}-${row.created_at_ms}-${index}`,
+    duration: formatDuration(Math.max(1, Math.round((row.until_ms - row.created_at_ms) / 1000))),
+  })),
+);
+
 function message(err: unknown) {
   return err instanceof Error ? err.message : String(err);
 }
@@ -61,12 +83,15 @@ function hostLabel(id: string) {
 async function load(quiet = false) {
   if (!quiet) loading.value = true;
   try {
-    const [data, hostData] = await Promise.all([
+    const [data, hostData, history] = await Promise.all([
       apiJson<RulesOverview>("/admin/api/rules"),
       apiJson<{ hosts: { id: string; hostname: string }[] }>("/admin/api/hosts"),
+      apiJson<BanHistory>("/admin/api/bans/history"),
     ]);
     overview.value = data;
     hosts.value = hostData.hosts;
+    banHistory.value = history.entries;
+    historyOnDisk.value = history.on_disk;
     error.value = null;
   } catch (err) {
     error.value = message(err);
@@ -813,6 +838,27 @@ curl -s "{{ feedUrl || "https://guaita.example/admin/api/bans/feed?token=…" }}
       </STable>
     </AppPanel>
 
+    <AppPanel :title="$t('actions.historyTitle')" :subtitle="$t('actions.historySub')">
+      <p v-if="!historyOnDisk" class="muted small block history-note">
+        {{ $t("actions.historyOff") }}
+      </p>
+      <STable
+        :data="historyRows"
+        :columns="historyColumns"
+        row-key="key"
+        :max-height="380"
+        :loading="loading && !historyRows.length"
+      >
+        <template #cell-ip="{ row }"><IpDetails class="mono" :ip="row.ip" /><STag v-if="row.manual" size="sm" variant="danger">{{ $t("actions.manual") }}</STag></template>
+        <template #cell-host_id="{ row }"><span class="mono">{{ hostLabel(row.host_id) }}</span></template>
+        <template #cell-rule_name="{ row }"><span>{{ row.rule_name }}</span><span class="muted block small">{{ row.reason }}</span></template>
+        <template #cell-created_at_ms="{ row }"><span class="mono muted">{{ formatDateTime(row.created_at_ms) }}</span></template>
+        <template #cell-duration="{ row }"><span class="mono">{{ row.duration }}</span></template>
+        <template #cell-strikes="{ row }"><span class="mono">{{ row.strikes }}</span></template>
+        <template #empty>{{ $t("actions.emptyHistory") }}</template>
+      </STable>
+    </AppPanel>
+
     <AppPanel :title="$t('actions.activityTitle')" :subtitle="$t('actions.activitySub')" flush>
       <STable :data="recent" :columns="hitColumns" :max-height="380" :loading="loading && !recent.length">
         <template #cell-ts_ms="{ row }"><span class="mono muted">{{ formatTime(row.ts_ms) }}</span></template>
@@ -837,6 +883,7 @@ curl -s "{{ feedUrl || "https://guaita.example/admin/api/bans/feed?token=…" }}
 .block { display: block; }
 .mono { font-family: var(--s-font-mono, ui-monospace, monospace); }
 .hit-rule { margin-right: 6px; }
+.history-note { margin-bottom: 8px; }
 .ellipsis { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .manual { display: grid; grid-template-columns: minmax(160px, 1fr) 110px minmax(160px, 1.4fr) auto; gap: 8px; margin-bottom: 12px; align-items: center; }
 .feed { display: grid; gap: 10px; }

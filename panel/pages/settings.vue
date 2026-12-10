@@ -25,6 +25,8 @@ type LogPrefs = {
   stream: boolean;
   error: boolean;
   alert_percent: number;
+  /** Keeps stats.json and ban-history.json on disk so a restart does not lose them. */
+  history: boolean;
 };
 
 type LogFileUsage = {
@@ -45,7 +47,12 @@ type DiskInfo = {
   files: LogFileUsage[];
 };
 
-type StorageResponse = { prefs: LogPrefs; disk: DiskInfo | null };
+type StorageResponse = {
+  prefs: LogPrefs;
+  disk: DiskInfo | null;
+  /** What the history files weigh and whether they are being written. */
+  history: { enabled: boolean; bytes: number };
+};
 
 const { currentTheme, setTheme, themes, THEME_META } = useTheme();
 const { locale, apply, locales } = useAppLocale();
@@ -356,7 +363,7 @@ function fileSize(key: string) {
   return formatBytes(disk.value?.files.find((file) => file.key === key)?.bytes ?? 0);
 }
 
-function setPref(key: "access" | "traffic" | "stream" | "error", value: boolean) {
+function setPref(key: "access" | "traffic" | "stream" | "error" | "history", value: boolean) {
   if (!draft.value) return;
   draft.value[key] = value;
   void saveStorage();
@@ -493,6 +500,18 @@ function setAlertPercent(value: number) {
                 :disabled="!canEdit || saving"
                 @update:model-value="setPref('error', $event)"
               />
+
+              <HostOptionRow
+                :label="$t('settings.storageHistory')"
+                :note="formatBytes(storage?.history.bytes ?? 0)"
+                :description="$t('settings.storageHistoryHint')"
+                :model-value="draft.history"
+                :disabled="!canEdit || saving"
+                @update:model-value="setPref('history', $event)"
+              />
+              <p v-if="!draft.history" class="muted small history-off">
+                {{ $t("settings.storageHistoryOff") }}
+              </p>
 
               <p class="muted small">{{ $t("settings.storageHint") }}</p>
             </template>

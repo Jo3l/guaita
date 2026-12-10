@@ -189,6 +189,8 @@ impl App {
         ));
         let rules = {
             let store = crate::rules::RuleStore::load(&config.rules_path, &config.bans_path);
+            // The traffic history and the ban log are the same kind of data: optional on disk.
+            store.set_history(logging.get().history);
             // Hosts that already existed adopt the built-in rules as explicit bindings.
             store.sync_hosts(&hosts.list());
             Arc::new(store)
@@ -216,6 +218,7 @@ impl App {
         ));
         let stats = Arc::new(crate::stats::TrafficStats::load(
             &config.data_dir.join("stats.json"),
+            logging.get().history,
         ));
         let audit = Arc::new(crate::audit::AuditLog::load(
             &config.data_dir.join("audit.jsonl"),
@@ -335,7 +338,12 @@ impl App {
     fn storage_snapshot(&self) -> Value {
         let prefs = self.logging.get();
         let disk = crate::logging::disk_usage(&self.nginx.log_dir(), &prefs);
-        json!({ "prefs": prefs, "disk": disk })
+        let history_bytes = self.stats.disk_bytes() + self.rules.history_bytes();
+        json!({
+            "prefs": prefs,
+            "disk": disk,
+            "history": { "enabled": prefs.history, "bytes": history_bytes },
+        })
     }
 
     /// Mirrors one ban into the kernel when the firewall sink is on. Never blocks the request.
@@ -1602,6 +1610,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     stream: flag("stream", current.stream),
                     error: flag("error", current.error),
                     alert_percent,
+                    history: flag("history", current.history),
                 }
                 .normalize();
                 if prefs == current {
@@ -1637,9 +1646,18 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 }
 
                 let detail = format!(
-                    "access={} traffic={} stream={} error={} alert={}%",
-                    prefs.access, prefs.traffic, prefs.stream, prefs.error, prefs.alert_percent
+                    "access={} traffic={} stream={} error={} alert={}% history={}",
+                    prefs.access,
+                    prefs.traffic,
+                    prefs.stream,
+                    prefs.error,
+                    prefs.alert_percent,
+                    prefs.history
                 );
+                // The history files answer to the same switch: off means stop writing and
+                // remove what is there, because the point is the disk.
+                app.stats.set_persist(prefs.history);
+                app.rules.set_history(prefs.history);
                 app.audit.record(
                     author.as_deref(),
                     "storage.save",
@@ -3081,6 +3099,17 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
         (&Method::GET, "/api/bans") => {
             let bans = app.rules.bans();
             json_response(StatusCode::OK, json!({ "bans": bans, "count": bans.len() }))
+        }
+        (&Method::GET, "/api/bans/history") => {
+            let entries = app.rules.ban_history();
+            json_response(
+                StatusCode::OK,
+                json!({
+                    "entries": entries,
+                    "count": entries.len(),
+                    "on_disk": app.rules.history_on_disk(),
+                }),
+            )
         }
         (&Method::POST, "/api/bans") => match body_json(req).await {
             Ok(value) => {

@@ -94,6 +94,9 @@ The public ports are also changed at runtime from **Networking** (they are store
 ├── streams.json    TCP/UDP proxies
 ├── network.json    public ports and interfaces
 ├── auth.json       panel account (argon2)
+├── bans.json       active bans and their strike counters
+├── stats.json      per-minute traffic, per host (and the last hour's busiest)
+├── ban-history.json the bans that already happened, expired or not
 ├── certs/<id>/     fullchain.pem + privkey.pem
 ├── acme/           ACME account and http-01 challenges
 ├── nginx/          generated nginx.conf, bans.map, access htpasswd
@@ -102,6 +105,18 @@ The public ports are also changed at runtime from **Networking** (they are store
 ```
 
 None of this is edited by hand: the core is the only writer of `nginx/`.
+
+**What survives a restart**: `stats.json` carries the 24 h of minutes *and* the busiest paths and
+addresses of the last hour, so Monitoring, the dashboard and the origins map come back exactly
+where they were, and `ban-history.json` carries the bans already served or lifted (the last 500,
+30 days) with the rule that placed them, which is what the Firewall page shows under *Ban
+history*. Both files answer to **Settings → Storage → History on disk** (on by default): turning it
+off stops the writes and deletes what was there, for a disk you cannot spare. The traffic series is
+still rebuilt from `nginx-traffic.log` on the next boot only while that log keeps the lines; the
+ranking and the ban log are gone.
+
+`hosts.json` and `logging.json` are written atomically; a corrupt `stats.json` is dropped and the
+core starts with an empty series instead of refusing to boot.
 
 ## Updating
 

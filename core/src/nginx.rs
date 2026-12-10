@@ -1862,6 +1862,7 @@ mod tests {
             stream: false,
             error: false,
             alert_percent: 90,
+            history: false,
         };
         let text = config()
             .render_with(

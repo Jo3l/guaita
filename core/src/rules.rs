@@ -24,6 +24,7 @@ use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
@@ -552,6 +553,41 @@ struct BanFile {
     strikes: HashMap<String, Strike>,
 }
 
+/// How many bans stay in the log, and for how long. A ban that expired yesterday is still the
+/// answer to "why did that address stop working?", but the file must not grow without bound.
+const BAN_HISTORY: usize = 500;
+const BAN_HISTORY_DAYS: u64 = 30;
+const BAN_HISTORY_VERSION: u8 = 1;
+
+/// A ban as it happened, kept after it expires. Automatic and manual bans land here; a ban
+/// imported from a community list does not (it is the list's decision, and it arrives in
+/// thousands).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BanRecord {
+    pub ip: String,
+    #[serde(default)]
+    pub host_id: String,
+    #[serde(default)]
+    pub rule_id: String,
+    pub rule_name: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub manual: bool,
+    pub created_at_ms: u64,
+    pub until_ms: u64,
+    #[serde(default)]
+    pub strikes: u32,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct BanHistoryFile {
+    #[serde(default)]
+    version: u8,
+    #[serde(default)]
+    entries: Vec<BanRecord>,
+}
+
 // ---------------------------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------------------------
@@ -565,6 +601,8 @@ struct Inner {
     strikes: HashMap<String, Strike>,
     activity: HashMap<String, RuleActivity>,
     recent: VecDeque<Hit>,
+    /// Bans already placed, newest last. Bounded by count and age, written next to `bans.json`.
+    history: VecDeque<BanRecord>,
     /// host_id -> active library rules (and their parameters) on that host.
     bindings: HashMap<String, Vec<Binding>>,
     /// Compiled regexes of the DOM rules; invalidated when rules or bindings are edited.
@@ -585,6 +623,11 @@ struct Compiled {
 pub struct RuleStore {
     rules_path: PathBuf,
     bans_path: PathBuf,
+    /// `/data/ban-history.json`: the bans that already happened, expired or not.
+    history_path: PathBuf,
+    /// Off when the operator turned the on-disk history off: nothing is written and the file
+    /// is removed. The bans themselves are live state and keep being persisted either way.
+    persist_history: AtomicBool,
     inner: Mutex<Inner>,
 }
 
@@ -648,6 +691,18 @@ impl RuleStore {
                 .collect();
             inner.strikes = file.strikes;
         }
+        let history_path = bans_path.with_file_name("ban-history.json");
+        if let Ok(raw) = std::fs::read_to_string(&history_path)
+            && let Ok(file) = serde_json::from_str::<BanHistoryFile>(&raw)
+            && file.version == BAN_HISTORY_VERSION
+        {
+            let cutoff = now_ms().saturating_sub(BAN_HISTORY_DAYS * 86_400_000);
+            inner.history = file
+                .entries
+                .into_iter()
+                .filter(|record| record.created_at_ms >= cutoff)
+                .collect();
+        }
         // A host that still carries the whole builtin set never curated it: the rules that arrive
         // in this version are bound there too, or an existing installation would never see them.
         // A host with a hand-picked list is left alone; the panel offers the new rule in its
@@ -656,6 +711,8 @@ impl RuleStore {
         let store = RuleStore {
             rules_path: rules_path.to_path_buf(),
             bans_path: bans_path.to_path_buf(),
+            history_path,
+            persist_history: AtomicBool::new(true),
             inner: Mutex::new(inner),
         };
         if seeded || refreshed || adopted || !rules_path.exists() {
@@ -1171,7 +1228,7 @@ impl RuleStore {
                     };
                 }
                 ActionKind::Ban => {
-                    if place_ban(&mut inner, &rule, req).is_some() {
+                    if place_ban(self, &mut inner, &rule, req).is_some() {
                         decision = Decision::Respond {
                             status: 403,
                             body: String::new(),
@@ -1252,7 +1309,7 @@ impl RuleStore {
                 continue;
             }
             if rule.action.kind == ActionKind::Ban {
-                placed = place_ban(&mut inner, &rule, req);
+                placed = place_ban(self, &mut inner, &rule, req);
             }
         }
         placed
@@ -1412,6 +1469,7 @@ impl RuleStore {
         };
         inner.bans.insert(ip.to_string(), ban.clone());
         self.persist_bans_locked(&inner);
+        self.remember_ban(&mut inner, &ban);
         Ok(ban)
     }
 
@@ -1577,6 +1635,66 @@ impl RuleStore {
             let _ = write_atomic(&self.bans_path, &raw);
         }
     }
+
+    /// Notes a ban in the history that outlives it. Bounded by count and age, and written
+    /// unless the operator turned the on-disk history off.
+    fn remember_ban(&self, inner: &mut Inner, ban: &Ban) {
+        inner.history.push_back(BanRecord {
+            ip: ban.ip.clone(),
+            host_id: ban.host_id.clone(),
+            rule_id: ban.rule_id.clone(),
+            rule_name: ban.rule_name.clone(),
+            reason: ban.reason.clone(),
+            manual: ban.manual,
+            created_at_ms: ban.created_at_ms,
+            until_ms: ban.until_ms,
+            strikes: ban.strikes,
+        });
+        while inner.history.len() > BAN_HISTORY {
+            inner.history.pop_front();
+        }
+        self.persist_history_locked(inner);
+    }
+
+    fn persist_history_locked(&self, inner: &Inner) {
+        if !self.persist_history.load(Ordering::Relaxed) {
+            return;
+        }
+        let file = BanHistoryFile {
+            version: BAN_HISTORY_VERSION,
+            entries: inner.history.iter().cloned().collect(),
+        };
+        if let Ok(raw) = serde_json::to_vec_pretty(&file) {
+            let _ = write_atomic(&self.history_path, &raw);
+        }
+    }
+
+    /// Bans that already happened, newest first, expired or not: what the panel shows as the
+    /// history of the firewall instead of only what is blocked right now.
+    pub fn ban_history(&self) -> Vec<BanRecord> {
+        let inner = self.inner.lock().unwrap();
+        inner.history.iter().rev().cloned().collect()
+    }
+
+    /// On-disk history on or off. Off deletes the file: the switch exists to save disk space,
+    /// so leaving what was already written behind would defeat it.
+    pub fn set_history(&self, on: bool) {
+        self.persist_history.store(on, Ordering::Relaxed);
+        if !on {
+            let _ = std::fs::remove_file(&self.history_path);
+            let _ = std::fs::remove_file(self.history_path.with_extension("json.tmp"));
+        }
+    }
+
+    pub fn history_on_disk(&self) -> bool {
+        self.persist_history.load(Ordering::Relaxed)
+    }
+
+    pub fn history_bytes(&self) -> u64 {
+        std::fs::metadata(&self.history_path)
+            .map(|meta| meta.len())
+            .unwrap_or(0)
+    }
 }
 
 impl Compiled {
@@ -1695,7 +1813,12 @@ fn record_hit(
     });
 }
 
-fn place_ban(inner: &mut Inner, rule: &Rule, req: &RequestInfo<'_>) -> Option<Ban> {
+fn place_ban(
+    store: &RuleStore,
+    inner: &mut Inner,
+    rule: &Rule,
+    req: &RequestInfo<'_>,
+) -> Option<Ban> {
     let ip = req.client_ip.to_string();
     // If it is already banned, no extra strike is added: the current ban rules until it expires.
     if let Some(existing) = inner.bans.get(&ip)
@@ -1758,7 +1881,8 @@ fn place_ban(inner: &mut Inner, rule: &Rule, req: &RequestInfo<'_>) -> Option<Ba
     inner
         .counters
         .retain(|(_, key_ip), _| key_ip.as_str() != ip.as_str());
-    inner.bans.insert(ip, ban.clone());
+    inner.bans.insert(ban.ip.clone(), ban.clone());
+    store.remember_ban(inner, &ban);
     Some(ban)
 }
 
@@ -3375,5 +3499,68 @@ mod tests {
             .find(|binding| binding.rule_id == created.id)
             .expect("binding");
         assert!(!binding.enabled, "the host's decision survives a reimport");
+    }
+
+    #[test]
+    fn a_ban_that_expired_is_still_in_the_history() {
+        let (store, dir) = temp_store();
+        let ban = store
+            .ban_manual("203.0.113.42", 60, "a probe")
+            .expect("manual ban");
+        assert_eq!(store.ban_history().len(), 1);
+
+        // Lifted and expired, but still the answer to "who was that address?".
+        assert!(store.unban(&ban.ip));
+        assert!(store.bans().is_empty());
+        let history = store.ban_history();
+        assert_eq!(history[0].ip, "203.0.113.42");
+        assert!(history[0].manual);
+        assert_eq!(history[0].reason, "a probe");
+
+        // And it crosses the restart with the bans.
+        let restarted = RuleStore::load(
+            &dir.path().join("rules.json"),
+            &dir.path().join("bans.json"),
+        );
+        let history = restarted.ban_history();
+        assert_eq!(history.len(), 1, "the log survived");
+        assert_eq!(history[0].until_ms, ban.until_ms);
+        assert!(dir.path().join("ban-history.json").exists());
+    }
+
+    #[test]
+    fn the_ban_history_keeps_the_last_five_hundred() {
+        let (store, _dir) = temp_store();
+        let mut last = String::new();
+        for index in 0..(BAN_HISTORY + 5) {
+            last = format!("10.0.{}.{}", index / 250, index % 250);
+            store.ban_manual(&last, 60, "filler").expect("ban");
+        }
+        let history = store.ban_history();
+        assert_eq!(history.len(), BAN_HISTORY, "the log is bounded");
+        assert_eq!(history[0].ip, last, "newest first");
+    }
+
+    #[test]
+    fn with_the_history_off_no_file_is_written() {
+        let (store, dir) = temp_store();
+        store.set_history(false);
+        assert!(!store.history_on_disk());
+        store
+            .ban_manual("203.0.113.77", 60, "no disk")
+            .expect("ban");
+        assert!(!dir.path().join("ban-history.json").exists());
+
+        // The bans themselves are live state: they keep being written either way.
+        assert_eq!(store.bans().len(), 1);
+        assert!(dir.path().join("bans.json").exists());
+
+        // Back on: from then on the log is written again.
+        store.set_history(true);
+        store
+            .ban_manual("203.0.113.78", 60, "disk again")
+            .expect("ban");
+        assert!(dir.path().join("ban-history.json").exists());
+        assert_eq!(store.ban_history().len(), 2);
     }
 }

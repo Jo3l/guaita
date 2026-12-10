@@ -329,7 +329,8 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   refreshes itself cannot chart itself.
 - `stats.rs` folds the log into **dense minutes**: a minute without traffic is a `0`, never a
   straight line between the previous sample and the next, and the series ends at the current minute.
-  The "tops" (paths and IPs) live only in memory, 60 minutes and 20 keys per minute.
+  The "tops" (paths and IPs) are 60 minutes and 20 keys per minute and host, and they travel **in
+  `stats.json`** with the minutes: a restart leaves the ranking and the origins map where they were.
 - Latencies use fixed buckets (1 ms … 10 s): `p50`/`p95` are the bucket's upper bound (approximate)
   and the maximum is measured. Upstream time is added when nginx retries.
 - Connections: nginx publishes `stub_status` on `nginx/status.sock` (Unix, no port, only the core
@@ -504,6 +505,13 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   to nginx. It **refuses to turn on** when the tunnel is active or a host is published through it:
   there the client's address is the proxy's, and blocking it blocks everybody.
 - `dry_run` per rule and global; evidence per block (rule, score, 5 requests).
+- **A ban outlives itself in `ban-history.json`** (last 500, 30 days): `bans.json` is live state, so
+  a ban that expires or is lifted disappears from it, and the Firewall page could not answer "what
+  blocked that address yesterday". Automatic and manual bans land in the history; a community
+  import does not (it arrives in thousands and the decision is the list's). `GET /api/bans/history`.
+- `stats.json` and `ban-history.json` answer to **Settings → Storage → History on disk**
+  (`LogPrefs.history`, on by default). Off stops the writes **and deletes the files**, at boot too,
+  because the switch exists for small disks; `bans.json` is never deleted by it.
 - The allowlist always wins. A manual ban cancels the automatic one.
 - Bounded retries; never infinite blocking loops.
 

@@ -81,6 +81,26 @@ export interface Hit {
   simulated: boolean;
 }
 
+/** A ban as it happened, kept after it expires (`ban-history.json`). */
+export interface BanRecord {
+  ip: string;
+  host_id: string;
+  rule_id: string;
+  rule_name: string;
+  reason: string;
+  manual: boolean;
+  created_at_ms: number;
+  until_ms: number;
+  strikes: number;
+}
+
+export interface BanHistory {
+  entries: BanRecord[];
+  count: number;
+  /** `false` when the on-disk history is off: what the panel shows dies on restart. */
+  on_disk: boolean;
+}
+
 export interface RuleStats {
   rules: number;
   enabled: number;

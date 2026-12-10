@@ -45,6 +45,11 @@ pub struct LogPrefs {
     /// Warn in the panel once the log partition is this used (percent).
     #[serde(default = "default_alert")]
     pub alert_percent: u8,
+    /// `stats.json` and `ban-history.json`: the per-minute traffic series, the busiest paths
+    /// and addresses of the last hour, and the bans that already happened. Default on, because
+    /// a restart without it loses the dashboard; turning it off deletes what was written.
+    #[serde(default = "yes")]
+    pub history: bool,
 }
 
 impl Default for LogPrefs {
@@ -55,6 +60,7 @@ impl Default for LogPrefs {
             stream: true,
             error: true,
             alert_percent: default_alert(),
+            history: true,
         }
     }
 }
@@ -252,6 +258,7 @@ mod tests {
             stream: true,
             error: false,
             alert_percent: 90,
+            history: true,
         };
         assert!(prefs.enabled("access"));
         assert!(!prefs.enabled("traffic"));

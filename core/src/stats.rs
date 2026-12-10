@@ -240,9 +240,12 @@ struct Minute {
     hosts: BTreeMap<String, HostMinute>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct Tops {
+    /// `"GET /panel"` → how many times.
+    #[serde(default)]
     paths: BTreeMap<String, u32>,
+    #[serde(default)]
     ips: BTreeMap<String, u32>,
 }
 
@@ -252,6 +255,11 @@ struct Snapshot {
     version: u8,
     #[serde(default)]
     minutes: BTreeMap<i64, Minute>,
+    /// The live view of the busiest paths and addresses, per minute and host. It travels with
+    /// the minutes so a restart does not leave the ranking (and the origins map) empty for an
+    /// hour; it is still capped to `TOP_MINUTES`, so the file stays small.
+    #[serde(default)]
+    tops: BTreeMap<i64, BTreeMap<String, Tops>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -373,10 +381,11 @@ struct Dense {
 pub struct TrafficStats {
     path: PathBuf,
     inner: Mutex<Snapshot>,
-    /// Live only: per minute and host, the busiest paths and addresses.
-    tops: Mutex<BTreeMap<i64, BTreeMap<String, Tops>>>,
     connections: Mutex<Connections>,
     dirty: AtomicBool,
+    /// `false` when the operator turned the on-disk history off: nothing is written and the
+    /// file is removed, so a small disk is not filled by traffic nobody asked to keep.
+    persist: AtomicBool,
 }
 
 fn now_second() -> i64 {
@@ -652,25 +661,61 @@ fn bump(map: &mut BTreeMap<String, u32>, key: &str) {
 }
 
 impl TrafficStats {
-    pub fn load(path: &Path) -> Self {
-        let mut snapshot = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Snapshot>(&raw).ok())
-            .filter(|snapshot| snapshot.version == SNAPSHOT_VERSION)
-            .unwrap_or_default();
+    /// Restores the snapshot. With `persist` off nothing is read (and the file is not touched
+    /// here: the caller removes it), so the panel starts from an empty series on purpose.
+    pub fn load(path: &Path, persist: bool) -> Self {
+        let mut snapshot = if persist {
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Snapshot>(&raw).ok())
+                .filter(|snapshot| snapshot.version == SNAPSHOT_VERSION)
+                .unwrap_or_default()
+        } else {
+            Snapshot::default()
+        };
         snapshot.version = SNAPSHOT_VERSION;
         for minute in snapshot.minutes.values_mut() {
             for host in minute.hosts.values_mut() {
                 host.grow();
             }
         }
+        // The ranking is a live window: after a long downtime it is older than the window itself.
+        let oldest = now_second() / 60 - TOP_MINUTES;
+        snapshot.tops.retain(|minute, _| *minute >= oldest);
         Self {
             path: path.to_path_buf(),
             inner: Mutex::new(snapshot),
-            tops: Mutex::new(BTreeMap::new()),
             connections: Mutex::new(Connections::default()),
             dirty: AtomicBool::new(false),
+            persist: AtomicBool::new(persist),
         }
+    }
+
+    /// Turns the on-disk history on or off. Off also deletes what was already written: the
+    /// preference is about disk space, so leaving the old file behind would defeat it.
+    pub fn set_persist(&self, on: bool) {
+        self.persist.store(on, Ordering::Relaxed);
+        if !on {
+            self.forget_disk();
+        }
+    }
+
+    pub fn persists(&self) -> bool {
+        self.persist.load(Ordering::Relaxed)
+    }
+
+    /// Removes the snapshot from disk. The series in memory stays: it is RAM, and the panel
+    /// keeps showing the current window until the next restart.
+    pub fn forget_disk(&self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(self.path.with_extension("json.tmp"));
+    }
+
+    /// Bytes the snapshot takes on disk, for the storage panel.
+    pub fn disk_bytes(&self) -> u64 {
+        std::fs::metadata(&self.path)
+            .map(|meta| meta.len())
+            .unwrap_or(0)
     }
 
     fn prune(minutes: &mut BTreeMap<i64, Minute>, current: i64) {
@@ -680,22 +725,21 @@ impl TrafficStats {
 
     fn record(&self, sample: &Sample<'_>, second: i64) {
         let minute = second / 60;
-        if let Ok(mut data) = self.inner.lock() {
-            Self::prune(&mut data.minutes, minute);
-            let entry = data.minutes.entry(minute).or_default();
-            // A scan that invents host names would otherwise fill the snapshot; everything
-            // past the cap shares the overflow bucket instead of being dropped.
-            let key = if entry.hosts.contains_key(sample.host) || entry.hosts.len() < MAX_HOSTS {
-                sample.host.to_string()
-            } else {
-                OTHER_HOST.to_string()
-            };
-            entry.hosts.entry(key).or_default().add(sample);
-            self.dirty.store(true, Ordering::Relaxed);
-        }
-        if let (Some(method), Some(uri)) = (sample.method, sample.uri)
-            && let Ok(mut tops) = self.tops.lock()
-        {
+        let Ok(mut data) = self.inner.lock() else {
+            return;
+        };
+        Self::prune(&mut data.minutes, minute);
+        let entry = data.minutes.entry(minute).or_default();
+        // A scan that invents host names would otherwise fill the snapshot; everything
+        // past the cap shares the overflow bucket instead of being dropped.
+        let key = if entry.hosts.contains_key(sample.host) || entry.hosts.len() < MAX_HOSTS {
+            sample.host.to_string()
+        } else {
+            OTHER_HOST.to_string()
+        };
+        entry.hosts.entry(key).or_default().add(sample);
+        if let (Some(method), Some(uri)) = (sample.method, sample.uri) {
+            let tops = &mut data.tops;
             tops.retain(|minute_key, _| *minute_key > minute - TOP_MINUTES);
             let by_host = tops.entry(minute).or_default();
             if by_host.contains_key(sample.host) || by_host.len() < MAX_HOSTS {
@@ -706,9 +750,13 @@ impl TrafficStats {
                 }
             }
         }
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
     fn snapshot(&self) {
+        if !self.persists() {
+            return;
+        }
         if !self.dirty.swap(false, Ordering::Relaxed) {
             return;
         }
@@ -916,12 +964,12 @@ impl TrafficStats {
     }
 
     fn tops(&self, host: Option<&str>) -> (Vec<NamedCount>, Vec<NamedCount>) {
-        let Ok(tops) = self.tops.lock() else {
+        let Ok(data) = self.inner.lock() else {
             return (Vec::new(), Vec::new());
         };
         let mut paths: BTreeMap<String, u64> = BTreeMap::new();
         let mut ips: BTreeMap<String, u64> = BTreeMap::new();
-        for by_host in tops.values() {
+        for by_host in data.tops.values() {
             for (name, entry) in by_host {
                 if host.is_some_and(|wanted| wanted != name) {
                     continue;
@@ -1178,7 +1226,7 @@ mod tests {
 
     #[test]
     fn aggregates_per_minute_and_builds_history() {
-        let stats = TrafficStats::load(&temp("hist"));
+        let stats = TrafficStats::load(&temp("hist"), true);
         // Align to a minute boundary so the three samples fall in known minutes.
         let second = now_second() - (now_second() % 60);
         stats.record(&line("app.local", 200, 100), second);
@@ -1197,7 +1245,7 @@ mod tests {
 
     #[test]
     fn minutes_without_traffic_are_zero() {
-        let stats = TrafficStats::load(&temp("gaps"));
+        let stats = TrafficStats::load(&temp("gaps"), true);
         let second = now_second() - (now_second() % 60);
         stats.record(&line("app.local", 200, 10), second);
         stats.record(&line("app.local", 200, 30), second + 180);
@@ -1213,7 +1261,7 @@ mod tests {
 
     #[test]
     fn the_monitor_reports_latencies_and_top_requests() {
-        let stats = TrafficStats::load(&temp("monitor"));
+        let stats = TrafficStats::load(&temp("monitor"), true);
         let second = now_second() - (now_second() % 60);
         for _ in 0..4 {
             let sample = Sample {
@@ -1268,7 +1316,7 @@ mod tests {
 
     #[test]
     fn tops_do_not_grow_without_a_limit() {
-        let stats = TrafficStats::load(&temp("tops"));
+        let stats = TrafficStats::load(&temp("tops"), true);
         let second = now_second() - (now_second() % 60);
         for index in 0..(TOP_KEYS + 30) {
             let sample = Sample {
@@ -1297,7 +1345,7 @@ mod tests {
 
     #[test]
     fn discards_anything_older_than_a_day() {
-        let stats = TrafficStats::load(&temp("prune"));
+        let stats = TrafficStats::load(&temp("prune"), true);
         let now = now_second();
         stats.record(&line("app.local", 200, 1), now - 25 * 3600);
         stats.record(&line("app.local", 200, 1), now);
@@ -1352,7 +1400,7 @@ mod tests {
 
     #[test]
     fn the_exact_split_of_codes_protocol_and_tls() {
-        let stats = TrafficStats::load(&temp("breakdown"));
+        let stats = TrafficStats::load(&temp("breakdown"), true);
         let second = now_second() - (now_second() % 60);
         stats.record(
             &full(
@@ -1415,7 +1463,7 @@ mod tests {
 
     #[test]
     fn a_502_without_a_response_is_not_a_backend_500() {
-        let stats = TrafficStats::load(&temp("upstream"));
+        let stats = TrafficStats::load(&temp("upstream"), true);
         let second = now_second() - (now_second() % 60);
         stats.record(
             &full(
@@ -1465,7 +1513,7 @@ mod tests {
 
     #[test]
     fn the_host_filter_isolates_the_series_and_tops() {
-        let stats = TrafficStats::load(&temp("filter"));
+        let stats = TrafficStats::load(&temp("filter"), true);
         let second = now_second() - (now_second() % 60);
         stats.record(
             &full(
@@ -1524,7 +1572,7 @@ mod tests {
 
     #[test]
     fn a_host_scan_does_not_inflate_the_snapshot() {
-        let stats = TrafficStats::load(&temp("hosts-cap"));
+        let stats = TrafficStats::load(&temp("hosts-cap"), true);
         let second = now_second() - (now_second() % 60);
         for index in 0..(MAX_HOSTS + 5) {
             let host = format!("scan-{index}.local");
@@ -1535,5 +1583,63 @@ mod tests {
         // The overflow shares one bucket instead of growing the map without limit.
         assert!(monitor.hosts.len() <= MAX_HOSTS + 1);
         assert!(monitor.hosts.iter().any(|row| row.host == OTHER_HOST));
+    }
+
+    #[test]
+    fn the_busiest_paths_and_addresses_survive_a_restart() {
+        let path = temp("tops-restart");
+        let stats = TrafficStats::load(&path, true);
+        let mut sample = line("web.local", 200, 10);
+        sample.method = Some("GET");
+        sample.uri = Some("/panel");
+        sample.ip = Some("198.51.100.4");
+        stats.record(&sample, now_second());
+        stats.snapshot();
+        assert!(path.exists(), "the snapshot reached the disk");
+
+        // The ranking used to be live only: after a restart the panel had an empty list for an
+        // hour even though the minutes came back.
+        let restarted = TrafficStats::load(&path, true);
+        let monitor = restarted.monitor(1, None);
+        assert_eq!(monitor.top_paths[0].name, "GET /panel");
+        assert_eq!(monitor.top_ips[0].name, "198.51.100.4");
+        assert!(!restarted.history(1).minutes.is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_snapshot_written_before_the_ranking_existed_still_loads() {
+        let path = temp("old-snapshot");
+        std::fs::write(&path, r#"{"version":2,"minutes":{}}"#).expect("write");
+        let stats = TrafficStats::load(&path, true);
+        assert_eq!(stats.monitor(1, None).totals.requests, 0);
+        assert!(stats.monitor(1, None).top_ips.is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn with_the_history_off_nothing_is_written_and_the_file_goes() {
+        let path = temp("history-off");
+        let stats = TrafficStats::load(&path, true);
+        stats.record(&line("web.local", 200, 5), now_second());
+        stats.snapshot();
+        assert!(path.exists());
+
+        stats.set_persist(false);
+        assert!(!stats.persists());
+        assert!(!path.exists(), "turning it off removes what was written");
+
+        // Counting keeps working in memory; the disk stays empty.
+        stats.record(&line("web.local", 200, 5), now_second());
+        stats.snapshot();
+        assert!(!path.exists());
+        assert!(stats.monitor(1, None).totals.requests > 0);
+
+        // And a boot with the preference off does not restore what is already there.
+        std::fs::write(&path, r#"{"version":2,"minutes":{}}"#).expect("write");
+        let off = TrafficStats::load(&path, false);
+        assert_eq!(off.monitor(1, None).totals.requests, 0);
+        assert!(!off.persists());
+        let _ = std::fs::remove_file(&path);
     }
 }
