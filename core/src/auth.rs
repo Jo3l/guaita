@@ -24,8 +24,15 @@ use webauthn_rs::prelude::{
 };
 
 pub const SESSION_COOKIE: &str = "guaita_session";
+/// A browser that proved its code once and asked to be remembered.
+pub const DEVICE_COOKIE: &str = "guaita_device";
 /// Twelve hours; restarting the core loses every session anyway.
 pub const SESSION_TTL_SECS: u64 = 12 * 60 * 60;
+/// Thirty days: the code is asked again when the device expires or is revoked.
+pub const DEVICE_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+const DEVICE_TTL_MS: u64 = DEVICE_TTL_SECS * 1000;
+/// A forgotten device must not pile up forever: the oldest is dropped past this.
+const MAX_DEVICES: usize = 20;
 /// The recovery link expires after 30 minutes and only works once.
 pub const RESET_TTL_SECS: u64 = 30 * 60;
 const MAX_ATTEMPTS: usize = 5;
@@ -51,6 +58,9 @@ pub struct Status {
     pub email: Option<String>,
     /// `admin`, `operator` or `viewer`; `None` without a valid session.
     pub role: Option<String>,
+    /// Anonymous only: this browser is remembered, so the form needs the password alone.
+    /// Possession of the cookie is the proof; it says nothing about which account.
+    pub device_trusted: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -79,6 +89,41 @@ pub struct PasskeyView {
     pub id: String,
     pub name: String,
     pub created_ms: u64,
+}
+
+/// One remembered browser as the panel sees it. The cookie's token is never here: the file
+/// keeps its SHA-256 and the panel shows the hash as the id to revoke.
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceView {
+    pub id: String,
+    pub name: String,
+    pub created_ms: u64,
+    pub last_used_ms: u64,
+    pub expires_ms: u64,
+    pub ip: String,
+    /// The browser asking for the list: its own cookie.
+    pub current: bool,
+}
+
+/// What the sign-in form sends. The device cookie is a browser that already proved its code;
+/// `remember` is the label to store when the form asked to be remembered this time.
+#[derive(Debug, Clone, Copy)]
+pub struct LoginRequest<'a> {
+    pub ip: &'a str,
+    pub email: &'a str,
+    pub password: &'a str,
+    pub code: Option<&'a str>,
+    pub device: Option<&'a str>,
+    pub remember: Option<&'a str>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoginOutcome {
+    pub session: String,
+    /// A fresh cookie value when this browser was just remembered; the caller sets it.
+    pub device: Option<String>,
+    /// The code was skipped because the browser is remembered.
+    pub trusted: bool,
 }
 
 #[derive(Debug)]
@@ -156,6 +201,27 @@ struct UserRecord {
     passkey_id: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     passkeys: Vec<StoredPasskey>,
+    /// Browsers allowed to skip the code for [`DEVICE_TTL_SECS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    devices: Vec<StoredDevice>,
+}
+
+/// A remembered browser as it is written to `auth.json`: the SHA-256 of its cookie, never the
+/// cookie. A copy of the file does not sign anybody in.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredDevice {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    created_ms: u64,
+    #[serde(default)]
+    last_used_ms: u64,
+    #[serde(default)]
+    expires_ms: u64,
+    #[serde(default)]
+    ip: String,
 }
 
 /// A passkey as it is written to `auth.json`: the library keeps the public key and the
@@ -260,7 +326,7 @@ impl Auth {
         }
     }
 
-    pub fn status(&self, token: Option<&str>) -> Status {
+    pub fn status(&self, token: Option<&str>, device: Option<&str>) -> Status {
         let mut state = self.state.lock().unwrap();
         let authenticated = token
             .filter(|token| !token.is_empty())
@@ -273,6 +339,18 @@ impl Auth {
         } else {
             None
         };
+        // The device cookie names no account: it is checked against every enabled one.
+        let device_trusted = !authenticated
+            && device
+                .filter(|device| !device.is_empty())
+                .map(hash_token)
+                .is_some_and(|hash| {
+                    let now = now_ms();
+                    state
+                        .users
+                        .iter()
+                        .any(|user| !user.disabled && device_matches(&user.devices, &hash, now))
+                });
         Status {
             setup_required: state.users.is_empty(),
             authenticated,
@@ -286,6 +364,7 @@ impl Auth {
                     .any(|user| !user.disabled && user.totp_secret.is_some()),
             email: user.as_ref().map(|user| user.email.clone()),
             role: user.as_ref().map(|user| user.role.as_str().to_string()),
+            device_trusted,
         }
     }
 
@@ -332,6 +411,7 @@ impl Auth {
             created_ms: now_ms(),
             passkey_id: String::new(),
             passkeys: Vec::new(),
+            devices: Vec::new(),
         };
 
         let session = random_token();
@@ -354,13 +434,15 @@ impl Auth {
         Ok((session, enrollment))
     }
 
-    pub fn login(
-        &self,
-        ip: &str,
-        email: &str,
-        password: &str,
-        code: Option<&str>,
-    ) -> Result<String, AuthError> {
+    pub fn login(&self, req: &LoginRequest<'_>) -> Result<LoginOutcome, AuthError> {
+        let LoginRequest {
+            ip,
+            email,
+            password,
+            code,
+            device,
+            remember,
+        } = *req;
         self.check_attempts(ip)?;
 
         let wanted = email.trim().to_lowercase();
@@ -384,7 +466,15 @@ impl Auth {
         let totp_enabled = record
             .as_ref()
             .is_some_and(|user| user.totp_secret.is_some());
-        let code_ok = if totp_enabled {
+        // A remembered browser only replaces the code: the password was checked above.
+        let device_hash = device.filter(|token| !token.is_empty()).map(hash_token);
+        let trusted = totp_enabled
+            && record.as_ref().is_some_and(|user| {
+                device_hash
+                    .as_deref()
+                    .is_some_and(|hash| device_matches(&user.devices, hash, now_ms()))
+            });
+        let code_ok = if totp_enabled && !trusted {
             match (record.as_ref().and_then(|u| u.totp_secret.as_deref()), code) {
                 (Some(secret), Some(code)) => verify_totp(secret, code),
                 _ => false,
@@ -399,7 +489,7 @@ impl Auth {
         // "wrong code" so the form can reveal the code field. This is not a failed
         // attempt: the password was already verified.
         let code_missing =
-            totp_enabled && code.map(|value| value.trim().is_empty()).unwrap_or(true);
+            totp_enabled && !trusted && code.map(|value| value.trim().is_empty()).unwrap_or(true);
         if password_ok && email_ok && enabled && code_missing {
             return Err(AuthError::TotpRequired);
         }
@@ -416,9 +506,47 @@ impl Auth {
 
         let user = record.expect("checked above");
         let session = random_token();
+        let mut remembered: Option<String> = None;
         {
             let mut state = self.state.lock().unwrap();
             state.attempts.remove(ip);
+            if let Some(index) = state.users.iter().position(|held| held.email == user.email) {
+                let now = now_ms();
+                // Only a host that has a code has something for a device to skip.
+                let remember = remember.filter(|_| totp_enabled);
+                let mut changed = remember.is_some();
+                {
+                    let user = &mut state.users[index];
+                    user.devices.retain(|held| held.expires_ms > now);
+                    if let Some(hash) = device_hash.as_deref()
+                        && let Some(held) = user.devices.iter_mut().find(|held| held.id == *hash)
+                    {
+                        held.last_used_ms = now;
+                        held.ip = ip.to_string();
+                        changed = true;
+                    }
+                    if let Some(label) = remember {
+                        let token = random_token();
+                        user.devices.push(StoredDevice {
+                            id: hash_token(&token),
+                            name: device_name(label),
+                            created_ms: now,
+                            last_used_ms: now,
+                            expires_ms: now + DEVICE_TTL_MS,
+                            ip: ip.to_string(),
+                        });
+                        // The oldest is dropped first: a forgotten browser is a stale one.
+                        if user.devices.len() > MAX_DEVICES {
+                            let extra = user.devices.len() - MAX_DEVICES;
+                            user.devices.drain(..extra);
+                        }
+                        remembered = Some(token);
+                    }
+                }
+                if changed {
+                    self.save(&state.users)?;
+                }
+            }
             state.sessions.insert(
                 session.clone(),
                 Session {
@@ -427,7 +555,11 @@ impl Auth {
                 },
             );
         }
-        Ok(session)
+        Ok(LoginOutcome {
+            session,
+            device: remembered,
+            trusted,
+        })
     }
 
     /// Starts TOTP enrollment for an existing account. The secret is kept pending until
@@ -527,6 +659,9 @@ impl Auth {
             return Err(AuthError::Unauthorized("wrong verification code".into()));
         }
         state.users[index].totp_secret = None;
+        // Nothing left for a device to skip, and it must not come back if the code is
+        // enabled again later.
+        state.users[index].devices.clear();
         self.save(&state.users)?;
         state.pending_totp.remove(&email);
         Ok(())
@@ -796,6 +931,56 @@ impl Auth {
         self.save(&guard.users)
     }
 
+    /// Remembered browsers of the session account, newest use first. Expired ones are hidden
+    /// (the record itself goes on the next sign-in or enrolment).
+    pub fn devices(&self, session: &str, device: Option<&str>) -> Vec<DeviceView> {
+        let Some(email) = self.session_email(session) else {
+            return Vec::new();
+        };
+        let current = device.filter(|token| !token.is_empty()).map(hash_token);
+        let now = now_ms();
+        let state = self.state.lock().unwrap();
+        let Some(user) = state.users.iter().find(|user| user.email == email) else {
+            return Vec::new();
+        };
+        let mut list: Vec<DeviceView> = user
+            .devices
+            .iter()
+            .filter(|held| held.expires_ms > now)
+            .map(|held| DeviceView {
+                id: held.id.clone(),
+                name: held.name.clone(),
+                created_ms: held.created_ms,
+                last_used_ms: held.last_used_ms,
+                expires_ms: held.expires_ms,
+                ip: held.ip.clone(),
+                current: current.as_deref() == Some(held.id.as_str()),
+            })
+            .collect();
+        list.sort_by_key(|a| std::cmp::Reverse(a.last_used_ms));
+        list
+    }
+
+    /// Forgets a browser. It goes back to typing the code on its next sign-in.
+    pub fn revoke_device(&self, session: &str, id: &str) -> Result<(), AuthError> {
+        let email = self
+            .session_email(session)
+            .ok_or_else(|| AuthError::Unauthorized("not authenticated".into()))?;
+        let wanted = id.trim().to_lowercase();
+        let mut state = self.state.lock().unwrap();
+        let index = state
+            .users
+            .iter()
+            .position(|user| user.email == email)
+            .ok_or_else(|| AuthError::Unauthorized("not authenticated".into()))?;
+        let before = state.users[index].devices.len();
+        state.users[index].devices.retain(|held| held.id != wanted);
+        if state.users[index].devices.len() == before {
+            return Err(AuthError::BadRequest("there is no such device".into()));
+        }
+        self.save(&state.users)
+    }
+
     pub fn valid(&self, token: &str) -> bool {
         if token.is_empty() {
             return false;
@@ -877,6 +1062,7 @@ impl Auth {
             created_ms: now_ms(),
             passkey_id: String::new(),
             passkeys: Vec::new(),
+            devices: Vec::new(),
         });
         self.save(&state.users)
     }
@@ -909,6 +1095,9 @@ impl Auth {
         }
         if let Some(password) = password {
             candidate.password_hash = hash_password(password)?;
+            // A new password is a new trust decision: every remembered browser proves itself
+            // again with a code.
+            candidate.devices.clear();
         }
         let mut next = state.users.clone();
         next[index] = candidate.clone();
@@ -1011,6 +1200,7 @@ impl Auth {
             return Err(AuthError::Unauthorized("the link is invalid".into()));
         };
         state.users[index].password_hash = hash_password(password)?;
+        state.users[index].devices.clear();
         self.save(&state.users)?;
         state.sessions.clear();
         state.attempts.remove("reset");
@@ -1095,6 +1285,32 @@ fn passkey_name(name: &str) -> String {
     } else {
         name
     }
+}
+
+/// A device label is whatever the browser said it is: bounded, printable and never empty.
+fn device_name(label: &str) -> String {
+    let name: String = label
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(60)
+        .collect();
+    if name.is_empty() {
+        "browser".to_string()
+    } else {
+        name
+    }
+}
+
+/// The cookie is the token; the file keeps its SHA-256, so a leaked `auth.json` signs nobody in.
+fn hash_token(token: &str) -> String {
+    hex(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref())
+}
+
+fn device_matches(devices: &[StoredDevice], hash: &str, now: u64) -> bool {
+    devices
+        .iter()
+        .any(|held| held.expires_ms > now && constant_time_eq(held.id.as_bytes(), hash.as_bytes()))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1233,13 +1449,32 @@ mod tests {
         (auth, dir)
     }
 
+    /// A plain sign-in: no remembered browser and no request to be remembered.
+    fn sign_in(
+        auth: &Auth,
+        ip: &str,
+        email: &str,
+        password: &str,
+        code: Option<&str>,
+    ) -> Result<LoginOutcome, AuthError> {
+        auth.login(&LoginRequest {
+            ip,
+            email,
+            password,
+            code,
+            device: None,
+            remember: None,
+        })
+    }
+
     #[test]
     fn without_a_user_it_asks_for_setup() {
         let (auth, _dir) = temp_auth();
-        let status = auth.status(None);
+        let status = auth.status(None, None);
         assert!(status.setup_required && !status.authenticated);
         assert!(status.email.is_none());
         assert!(status.role.is_none());
+        assert!(!status.device_trusted);
     }
 
     #[test]
@@ -1248,7 +1483,7 @@ mod tests {
         let (session, totp) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         assert!(totp.is_none());
         assert!(auth.valid(&session));
-        let status = auth.status(Some(&session));
+        let status = auth.status(Some(&session), None);
         assert!(!status.setup_required && status.authenticated);
         assert_eq!(status.email.as_deref(), Some(EMAIL));
         assert_eq!(status.role.as_deref(), Some("admin"));
@@ -1288,8 +1523,10 @@ mod tests {
     fn login_and_logout() {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
-        assert!(auth.login("1.1.1.1", EMAIL, "otra-cosa", None).is_err());
-        let session = auth.login("1.1.1.1", EMAIL, PASSWORD, None).unwrap();
+        assert!(sign_in(&auth, "1.1.1.1", EMAIL, "otra-cosa", None).is_err());
+        let session = sign_in(&auth, "1.1.1.1", EMAIL, PASSWORD, None)
+            .unwrap()
+            .session;
         assert!(auth.valid(&session));
         auth.logout(&session);
         assert!(!auth.valid(&session));
@@ -1299,15 +1536,9 @@ mod tests {
     fn the_email_is_part_of_the_login() {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
-        assert!(
-            auth.login("4.4.4.4", "otro@ejemplo.com", PASSWORD, None)
-                .is_err()
-        );
-        assert!(auth.login("4.4.4.4", "", PASSWORD, None).is_err());
-        assert!(
-            auth.login("4.4.4.4", "  JO3L@EJEMPLO.COM ", PASSWORD, None)
-                .is_ok()
-        );
+        assert!(sign_in(&auth, "4.4.4.4", "otro@ejemplo.com", PASSWORD, None).is_err());
+        assert!(sign_in(&auth, "4.4.4.4", "", PASSWORD, None).is_err());
+        assert!(sign_in(&auth, "4.4.4.4", "  JO3L@EJEMPLO.COM ", PASSWORD, None).is_ok());
     }
 
     #[test]
@@ -1315,16 +1546,13 @@ mod tests {
         let (auth, _dir) = temp_auth();
         auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         for _ in 0..MAX_ATTEMPTS {
-            assert!(
-                auth.login("2.2.2.2", EMAIL, "nope-nope-nope", None)
-                    .is_err()
-            );
+            assert!(sign_in(&auth, "2.2.2.2", EMAIL, "nope-nope-nope", None).is_err());
         }
-        match auth.login("2.2.2.2", EMAIL, PASSWORD, None) {
+        match sign_in(&auth, "2.2.2.2", EMAIL, PASSWORD, None) {
             Err(AuthError::RateLimited(secs)) => assert!(secs > 0),
             other => panic!("it should have rate limited, {other:?}"),
         }
-        assert!(auth.login("3.3.3.3", EMAIL, PASSWORD, None).is_ok());
+        assert!(sign_in(&auth, "3.3.3.3", EMAIL, PASSWORD, None).is_ok());
     }
 
     #[test]
@@ -1333,9 +1561,15 @@ mod tests {
         let (admin, _) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         auth.add_user("visor@ejemplo.com", "visor-largo-123", "viewer")
             .unwrap();
-        let viewer = auth
-            .login("2.2.2.2", "visor@ejemplo.com", "visor-largo-123", None)
-            .unwrap();
+        let viewer = sign_in(
+            &auth,
+            "2.2.2.2",
+            "visor@ejemplo.com",
+            "visor-largo-123",
+            None,
+        )
+        .unwrap()
+        .session;
         assert_eq!(auth.session_role(&viewer).as_deref(), Some("viewer"));
         assert_eq!(auth.session_role(&admin).as_deref(), Some("admin"));
         assert_eq!(auth.users(None).len(), 2);
@@ -1355,16 +1589,28 @@ mod tests {
         let (admin, _) = auth.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         auth.add_user("dos@ejemplo.com", "segunda-larga-123", "viewer")
             .unwrap();
-        let session = auth
-            .login("2.2.2.2", "dos@ejemplo.com", "segunda-larga-123", None)
-            .unwrap();
+        let session = sign_in(
+            &auth,
+            "2.2.2.2",
+            "dos@ejemplo.com",
+            "segunda-larga-123",
+            None,
+        )
+        .unwrap()
+        .session;
         auth.update_user("dos@ejemplo.com", None, Some(true), None)
             .unwrap();
         assert!(!auth.valid(&session));
         assert!(auth.valid(&admin));
         assert!(
-            auth.login("2.2.2.2", "dos@ejemplo.com", "segunda-larga-123", None)
-                .is_err()
+            sign_in(
+                &auth,
+                "2.2.2.2",
+                "dos@ejemplo.com",
+                "segunda-larga-123",
+                None
+            )
+            .is_err()
         );
     }
 
@@ -1373,18 +1619,18 @@ mod tests {
         let (plain, _dir) = temp_auth();
         plain.setup("1.1.1.1", EMAIL, PASSWORD, false).unwrap();
         assert!(
-            !plain.status(None).totp_hint,
+            !plain.status(None, None).totp_hint,
             "no account uses a code, so the field is not offered"
         );
 
         let (with_totp, _dir) = temp_auth();
         let (session, _) = with_totp.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
         assert!(
-            with_totp.status(None).totp_hint,
+            with_totp.status(None, None).totp_hint,
             "anonymous: the form has to know before the first submit"
         );
         assert!(
-            !with_totp.status(Some(&session)).totp_hint,
+            !with_totp.status(Some(&session), None).totp_hint,
             "authenticated: the session answers for itself"
         );
     }
@@ -1395,23 +1641,20 @@ mod tests {
         let (session, enrollment) = auth.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
         let enrollment = enrollment.expect("enrollment");
         assert!(auth.valid(&session));
-        assert!(auth.status(Some(&session)).totp_enabled);
+        assert!(auth.status(Some(&session), None).totp_enabled);
 
         assert!(
             matches!(
-                auth.login("1.1.1.1", EMAIL, PASSWORD, None),
+                sign_in(&auth, "1.1.1.1", EMAIL, PASSWORD, None),
                 Err(AuthError::TotpRequired)
             ),
             "a correct password without a code asks for the second factor"
         );
-        assert!(
-            auth.login("1.1.1.1", EMAIL, PASSWORD, Some("000000"))
-                .is_err()
-        );
+        assert!(sign_in(&auth, "1.1.1.1", EMAIL, PASSWORD, Some("000000")).is_err());
 
         let totp = build_totp(&enrollment.secret).unwrap();
         let code = totp.generate_current().to_string();
-        assert!(auth.login("1.1.1.1", EMAIL, PASSWORD, Some(&code)).is_ok());
+        assert!(sign_in(&auth, "1.1.1.1", EMAIL, PASSWORD, Some(&code)).is_ok());
         assert!(
             enrollment.url.starts_with("otpauth://totp/"),
             "{}",
@@ -1430,9 +1673,9 @@ mod tests {
         let code = totp.generate_current().to_string();
         assert!(auth.confirm_totp(EMAIL, "000000").is_err());
         auth.confirm_totp(EMAIL, &code).unwrap();
-        assert!(auth.status(Some(&session)).totp_enabled);
+        assert!(auth.status(Some(&session), None).totp_enabled);
         assert!(matches!(
-            auth.login("2.2.2.2", EMAIL, PASSWORD, None),
+            sign_in(&auth, "2.2.2.2", EMAIL, PASSWORD, None),
             Err(AuthError::TotpRequired)
         ));
 
@@ -1442,8 +1685,8 @@ mod tests {
         );
         let code = totp.generate_current().to_string();
         auth.disable_totp(EMAIL, PASSWORD, Some(&code)).unwrap();
-        assert!(!auth.status(Some(&session)).totp_enabled);
-        assert!(auth.login("2.2.2.2", EMAIL, PASSWORD, None).is_ok());
+        assert!(!auth.status(Some(&session), None).totp_enabled);
+        assert!(sign_in(&auth, "2.2.2.2", EMAIL, PASSWORD, None).is_ok());
     }
 
     #[test]
@@ -1509,11 +1752,8 @@ mod tests {
 
         assert!(auth.reset_password(&token, "otra-contraseña-456").is_ok());
         assert!(!auth.valid(&session), "sessions must drop");
-        assert!(auth.login("1.1.1.1", EMAIL, PASSWORD, None).is_err());
-        assert!(
-            auth.login("1.1.1.1", EMAIL, "otra-contraseña-456", None)
-                .is_ok()
-        );
+        assert!(sign_in(&auth, "1.1.1.1", EMAIL, PASSWORD, None).is_err());
+        assert!(sign_in(&auth, "1.1.1.1", EMAIL, "otra-contraseña-456", None).is_ok());
         assert!(
             auth.reset_password(&token, "tercera-contraseña-789")
                 .is_err()
@@ -1565,10 +1805,207 @@ mod tests {
         )
         .unwrap();
         let auth = Auth::load(&path);
-        assert!(!auth.status(None).setup_required);
-        let session = auth
-            .login("1.1.1.1", EMAIL, PASSWORD, None)
-            .expect("old record still logs in");
-        assert_eq!(auth.status(Some(&session)).role.as_deref(), Some("admin"));
+        assert!(!auth.status(None, None).setup_required);
+        let session = sign_in(&auth, "1.1.1.1", EMAIL, PASSWORD, None)
+            .expect("old record still logs in")
+            .session;
+        assert_eq!(
+            auth.status(Some(&session), None).role.as_deref(),
+            Some("admin")
+        );
+    }
+
+    /// Signs in with a TOTP account and asks to remember this browser.
+    fn remember_this_browser(auth: &Auth, enrollment: &TotpEnrollment) -> (String, String) {
+        let code = build_totp(&enrollment.secret)
+            .unwrap()
+            .generate_current()
+            .to_string();
+        let outcome = auth
+            .login(&LoginRequest {
+                ip: "1.1.1.1",
+                email: EMAIL,
+                password: PASSWORD,
+                code: Some(&code),
+                device: None,
+                remember: Some("Firefox en Linux"),
+            })
+            .unwrap();
+        let device = outcome.device.expect("a remembered browser gets a cookie");
+        (outcome.session, device)
+    }
+
+    fn with_device(device: Option<&str>) -> LoginRequest<'_> {
+        LoginRequest {
+            ip: "1.1.1.1",
+            email: EMAIL,
+            password: PASSWORD,
+            code: None,
+            device,
+            remember: None,
+        }
+    }
+
+    #[test]
+    fn a_remembered_browser_skips_the_code() {
+        let (auth, _dir) = temp_auth();
+        let (_session, enrollment) = auth.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
+        let enrollment = enrollment.expect("enrollment");
+        let (session, device) = remember_this_browser(&auth, &enrollment);
+        assert!(auth.valid(&session));
+
+        // The anonymous form knows this browser already proved its code.
+        let status = auth.status(None, Some(&device));
+        assert!(status.device_trusted);
+        assert!(status.totp_hint, "the panel still uses codes");
+        assert!(!auth.status(None, None).device_trusted);
+        assert!(!auth.status(None, Some("basura")).device_trusted);
+
+        let again = auth.login(&with_device(Some(&device))).unwrap();
+        assert!(again.trusted, "the code was skipped");
+        assert!(auth.valid(&again.session));
+
+        // The device replaces the code, never the password.
+        let mut wrong = with_device(Some(&device));
+        wrong.password = "otra-cosa-larga";
+        assert!(auth.login(&wrong).is_err());
+        // An unknown cookie asks for the code like any other browser.
+        assert!(matches!(
+            auth.login(&with_device(Some("00ff"))),
+            Err(AuthError::TotpRequired)
+        ));
+    }
+
+    #[test]
+    fn the_device_list_names_the_browser_and_marks_it() {
+        let (auth, _dir) = temp_auth();
+        let (_session, enrollment) = auth.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
+        let enrollment = enrollment.expect("enrollment");
+        let (session, device) = remember_this_browser(&auth, &enrollment);
+
+        let list = auth.devices(&session, Some(&device));
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "Firefox en Linux");
+        assert_eq!(list[0].ip, "1.1.1.1");
+        assert!(list[0].current);
+        assert_eq!(list[0].expires_ms - list[0].created_ms, DEVICE_TTL_MS);
+        assert!(!auth.devices(&session, None)[0].current);
+        assert!(auth.devices("", None).is_empty());
+    }
+
+    #[test]
+    fn the_file_keeps_the_hash_not_the_cookie() {
+        let (auth, dir) = temp_auth();
+        let (_session, enrollment) = auth.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
+        let enrollment = enrollment.expect("enrollment");
+        let (_session, device) = remember_this_browser(&auth, &enrollment);
+
+        let raw = std::fs::read_to_string(dir.path().join("auth.json")).unwrap();
+        assert!(raw.contains("\"devices\""), "{raw}");
+        assert!(raw.contains(&hash_token(&device)), "{raw}");
+        assert!(
+            !raw.contains(&device),
+            "a copy of auth.json must sign nobody in"
+        );
+    }
+
+    #[test]
+    fn a_device_belongs_to_one_account() {
+        let (auth, _dir) = temp_auth();
+        let (_session, enrollment) = auth.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
+        let enrollment = enrollment.expect("enrollment");
+        let (_session, device) = remember_this_browser(&auth, &enrollment);
+
+        auth.add_user("otro@ejemplo.com", "otra-larga-123", "viewer")
+            .unwrap();
+        let other = auth.begin_totp("otro@ejemplo.com").unwrap();
+        let code = build_totp(&other.secret)
+            .unwrap()
+            .generate_current()
+            .to_string();
+        auth.confirm_totp("otro@ejemplo.com", &code).unwrap();
+
+        // The cookie of one account is nothing to the other one.
+        assert!(matches!(
+            auth.login(&LoginRequest {
+                ip: "1.1.1.1",
+                email: "otro@ejemplo.com",
+                password: "otra-larga-123",
+                code: None,
+                device: Some(&device),
+                remember: None,
+            }),
+            Err(AuthError::TotpRequired)
+        ));
+    }
+
+    #[test]
+    fn an_expired_device_asks_for_the_code() {
+        let (auth, _dir) = temp_auth();
+        let (_session, enrollment) = auth.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
+        let enrollment = enrollment.expect("enrollment");
+        let (session, device) = remember_this_browser(&auth, &enrollment);
+        {
+            let mut state = auth.state.lock().unwrap();
+            state.users[0].devices[0].expires_ms = now_ms() - 1;
+        }
+        assert!(matches!(
+            auth.login(&with_device(Some(&device))),
+            Err(AuthError::TotpRequired)
+        ));
+        assert!(!auth.status(None, Some(&device)).device_trusted);
+        assert!(
+            auth.devices(&session, Some(&device)).is_empty(),
+            "an expired device is not listed"
+        );
+    }
+
+    #[test]
+    fn revoking_a_device_asks_for_the_code_again() {
+        let (auth, _dir) = temp_auth();
+        let (_session, enrollment) = auth.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
+        let enrollment = enrollment.expect("enrollment");
+        let (session, device) = remember_this_browser(&auth, &enrollment);
+
+        let id = auth.devices(&session, Some(&device))[0].id.clone();
+        assert!(auth.revoke_device("", &id).is_err());
+        assert!(auth.revoke_device(&session, "00").is_err());
+        auth.revoke_device(&session, &id).unwrap();
+        assert!(auth.devices(&session, None).is_empty());
+        assert!(matches!(
+            auth.login(&with_device(Some(&device))),
+            Err(AuthError::TotpRequired)
+        ));
+    }
+
+    #[test]
+    fn a_new_password_forgets_every_device() {
+        let (auth, _dir) = temp_auth();
+        let (_session, enrollment) = auth.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
+        let enrollment = enrollment.expect("enrollment");
+        let (session, device) = remember_this_browser(&auth, &enrollment);
+
+        auth.update_user(EMAIL, None, None, Some("nueva-larga-456"))
+            .unwrap();
+        assert!(auth.devices(&session, None).is_empty());
+        assert!(matches!(
+            auth.login(&with_device(Some(&device))),
+            Err(AuthError::TotpRequired) | Err(AuthError::Unauthorized(_))
+        ));
+    }
+
+    #[test]
+    fn turning_the_code_off_forgets_every_device() {
+        let (auth, _dir) = temp_auth();
+        let (_session, enrollment) = auth.setup("1.1.1.1", EMAIL, PASSWORD, true).unwrap();
+        let enrollment = enrollment.expect("enrollment");
+        let (session, device) = remember_this_browser(&auth, &enrollment);
+        let code = build_totp(&enrollment.secret)
+            .unwrap()
+            .generate_current()
+            .to_string();
+        auth.disable_totp(EMAIL, PASSWORD, Some(&code)).unwrap();
+        assert!(auth.devices(&session, None).is_empty());
+        assert!(!auth.status(None, Some(&device)).device_trusted);
     }
 }

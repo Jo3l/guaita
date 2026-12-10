@@ -140,6 +140,26 @@ panel's own (`Host::serves_panel`) and **a ban never cuts it for the local netwo
 always be able to get back in. An internet address that got itself banned is cut there like anywhere
 else, so the exemption is not a hole — the sign-in keeps its own attempt limiter and argon2 besides.
 
+## Sign-in
+
+The panel account is email + password (argon2id) with a TOTP code on top, and **the code can be
+dropped for thirty days on a browser you trust**: the sign-in form carries *Remember this device*
+(unchecked by default). It appears only where there is a code to skip, and what it stores is a
+cookie — `guaita_device`, `HttpOnly`, `SameSite=Strict`, `Secure` over TLS — whose token
+`/data/auth.json` keeps only as a SHA-256, so a copy of that file signs nobody in.
+
+A remembered browser still needs the password: the code is the second factor, the cookie replaces
+it, not the first one. The devices are listed and revoked in **Settings → Account**, with their
+last use and expiry; changing the password (including through the recovery link), turning the code
+off or disabling the account forgets all of them. Expiry is fixed at thirty days from the first
+sign-in: the code comes back and the browser is remembered again if you tick the box.
+
+The form hides the code field while the cookie is valid (`device_trusted` in `/api/auth/status`),
+and the 428 challenge brings it back if the cookie was revoked or expired in the meantime.
+
+A passkey goes further — password *and* code replaced by the device — and needs HTTPS with a
+domain name, never an IP. Both can coexist: password + code stays as the way back in.
+
 ## Cloudflare Tunnel
 
 When the router sits behind CGNAT or there is no port to open, the core supervises `cloudflared`

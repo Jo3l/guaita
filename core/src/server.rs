@@ -633,9 +633,30 @@ fn clear_cookie(secure: bool) -> String {
     )
 }
 
+/// The remembered browser: thirty days, and it only replaces the verification code.
+fn device_cookie(token: &str, secure: bool) -> String {
+    format!(
+        "{}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
+        auth::DEVICE_COOKIE,
+        auth::DEVICE_TTL_SECS,
+        if secure { "; Secure" } else { "" }
+    )
+}
+
 fn with_cookie(mut resp: Resp, cookie: String) -> Resp {
     if let Ok(value) = HeaderValue::from_str(&cookie) {
         resp.headers_mut().insert(SET_COOKIE, value);
+    }
+    resp
+}
+
+/// Two `Set-Cookie` lines in one response (the session and the remembered browser): `insert`
+/// would replace the first one.
+fn with_cookies(mut resp: Resp, cookies: &[String]) -> Resp {
+    for cookie in cookies {
+        if let Ok(value) = HeaderValue::from_str(cookie) {
+            resp.headers_mut().append(SET_COOKIE, value);
+        }
     }
     resp
 }
@@ -819,9 +840,11 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 json!({ "error": "only an administrator can change this" }),
             ));
         }
-        // Every account manages its own second factor; the rest depends on the role.
-        let self_service =
-            path.starts_with("/api/auth/totp/") || path.starts_with("/api/auth/passkey/");
+        // Every account manages its own second factor and its trusted devices; the rest
+        // depends on the role.
+        let self_service = path.starts_with("/api/auth/totp/")
+            || path.starts_with("/api/auth/passkey/")
+            || path.starts_with("/api/auth/devices");
         if mutating && !can_write && !self_service {
             return Ok(json_response(
                 StatusCode::FORBIDDEN,
@@ -843,11 +866,13 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                         "email": user,
                         "role": "admin",
                         "dev": true,
+                        "device_trusted": false,
                     }),
                 )
             } else {
                 let token = cookie_value(req.headers(), auth::SESSION_COOKIE);
-                json_response(StatusCode::OK, json!(app.auth.status(token)))
+                let device = cookie_value(req.headers(), auth::DEVICE_COOKIE);
+                json_response(StatusCode::OK, json!(app.auth.status(token, device)))
             }
         }
         (&Method::POST, "/api/auth/setup") => {
@@ -883,18 +908,58 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
         }
         (&Method::POST, "/api/auth/login") => {
             let ip = client_ip_from(req.headers());
+            let device = cookie_value(req.headers(), auth::DEVICE_COOKIE).map(str::to_string);
             match body_json(req).await {
                 Ok(value) => {
                     let email = value["email"].as_str().unwrap_or_default();
                     let password = value["password"].as_str().unwrap_or_default();
                     let code = value["code"].as_str();
-                    match app.auth.login(&ip, email, password, code) {
-                        Ok(session) => {
-                            app.audit
-                                .record(Some(email), "login", email, "signed in", &ip);
-                            with_cookie(
-                                json_response(StatusCode::OK, json!({ "ok": true })),
-                                session_cookie(&session, secure_cookie),
+                    // The form offers "remember this browser" only where a code is typed.
+                    let remember = value["remember"]
+                        .as_bool()
+                        .unwrap_or(false)
+                        .then(|| value["device_name"].as_str().unwrap_or_default());
+                    let request = auth::LoginRequest {
+                        ip: &ip,
+                        email,
+                        password,
+                        code,
+                        device: device.as_deref(),
+                        remember,
+                    };
+                    match app.auth.login(&request) {
+                        Ok(outcome) => {
+                            // A remembered browser is not a failure to report: it is the same
+                            // sign-in with the code replaced by possession.
+                            let (action, detail) = if outcome.trusted {
+                                (
+                                    "login.trusted_device",
+                                    "signed in from a remembered browser",
+                                )
+                            } else {
+                                ("login", "signed in")
+                            };
+                            app.audit.record(Some(email), action, email, detail, &ip);
+                            let mut cookies = vec![session_cookie(&outcome.session, secure_cookie)];
+                            if let Some(token) = &outcome.device {
+                                app.audit.record(
+                                    Some(email),
+                                    "device.remembered",
+                                    email,
+                                    "remembered this browser for 30 days",
+                                    &ip,
+                                );
+                                cookies.push(device_cookie(token, secure_cookie));
+                            }
+                            with_cookies(
+                                json_response(
+                                    StatusCode::OK,
+                                    json!({
+                                        "ok": true,
+                                        "device_trusted": outcome.trusted,
+                                    }),
+                                ),
+                                &cookies,
                             )
                         }
                         // The challenge is not a failed sign-in: the password already passed
@@ -1088,6 +1153,39 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                                 "passkey.removed",
                                 author.as_deref().unwrap_or("-"),
                                 "removed a passkey",
+                                &ip,
+                            );
+                            json_response(StatusCode::OK, json!({ "ok": true }))
+                        }
+                        Err(err) => auth_error(err),
+                    }
+                }
+                Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+            }
+        }
+        (&Method::GET, "/api/auth/devices") => {
+            let token = cookie_value(req.headers(), auth::SESSION_COOKIE).unwrap_or_default();
+            let device = cookie_value(req.headers(), auth::DEVICE_COOKIE);
+            json_response(
+                StatusCode::OK,
+                json!({ "devices": app.auth.devices(token, device) }),
+            )
+        }
+        (&Method::POST, "/api/auth/devices/revoke") => {
+            let token = cookie_value(req.headers(), auth::SESSION_COOKIE)
+                .unwrap_or_default()
+                .to_string();
+            let ip = client_ip_from(req.headers());
+            match body_json(req).await {
+                Ok(value) => {
+                    let id = value["id"].as_str().unwrap_or_default();
+                    match app.auth.revoke_device(&token, id) {
+                        Ok(()) => {
+                            app.audit.record(
+                                author.as_deref(),
+                                "device.revoked",
+                                author.as_deref().unwrap_or("-"),
+                                "revoked a remembered browser",
                                 &ip,
                             );
                             json_response(StatusCode::OK, json!({ "ok": true }))

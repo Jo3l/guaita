@@ -586,6 +586,8 @@ POST   /api/auth/passkey/register/finish verifies it and stores the public key
 POST   /api/auth/passkey/login/start     challenge for the account's passkeys
 POST   /api/auth/passkey/login/finish    verifies the assertion and opens the session
 POST   /api/auth/passkey/remove          forgets a passkey
+GET    /api/auth/devices                 remembered browsers of the session account
+POST   /api/auth/devices/revoke          the code is asked again on that browser
 GET|POST|PATCH|DELETE /api/hosts[/:id]  + /enable /disable /validate
 GET    /api/hosts/:id/history           host versions (metadata)
 GET    /api/hosts/:id/history/:v        full host at that version

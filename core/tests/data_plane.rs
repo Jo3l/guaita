@@ -1341,6 +1341,179 @@ async fn el_segundo_factor_es_un_paso_y_no_un_login_fallido() {
     );
 }
 
+/// POST that carries a cookie and returns every `Set-Cookie` line: the sign-in sets two (the
+/// session and the remembered browser).
+async fn post_with_cookies(
+    api: SocketAddr,
+    path: &str,
+    body: serde_json::Value,
+    cookie: Option<&str>,
+) -> (StatusCode, serde_json::Value, Vec<String>) {
+    let stream = TcpStream::connect(api).await.expect("api");
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .expect("handshake api");
+    tokio::spawn(conn);
+    let mut builder = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{api}{path}"))
+        .header("content-type", "application/json");
+    if let Some(cookie) = cookie {
+        builder = builder.header("cookie", cookie);
+    }
+    let request = builder
+        .body(Full::new(Bytes::from(body.to_string())))
+        .expect("request");
+    let resp = sender.send_request(request).await.expect("response");
+    let status = resp.status();
+    let cookies: Vec<String> = resp
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .map(|value| value.split(';').next().unwrap_or(value).to_string())
+        .collect();
+    let bytes = resp.into_body().collect().await.expect("body").to_bytes();
+    let value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, value, cookies)
+}
+
+fn current_code(secret_b32: &str) -> String {
+    let secret = totp_rs::Secret::try_from_base32(secret_b32).expect("secret");
+    totp_rs::Builder::new()
+        .with_secret(secret)
+        .with_algorithm(totp_rs::Algorithm::SHA1)
+        .with_digits(6)
+        .with_skew(1)
+        .with_step_duration(30)
+        .with_issuer(Some("Guaita"))
+        .with_account_name("test@ejemplo.com")
+        .build()
+        .expect("totp")
+        .generate_current()
+        .to_string()
+}
+
+/// A browser remembered once types the code no more: the cookie replaces it, the password does
+/// not move, and revoking it brings the code back.
+#[tokio::test]
+async fn a_remembered_browser_signs_in_without_the_code() {
+    let (_addr, api, _app, _dir) = start_core(vec![]).await;
+    let (status, body, _cookie) = post_json_full(
+        api,
+        "/api/auth/setup",
+        serde_json::json!({
+            "email": "test@ejemplo.com",
+            "password": "contraseña-larga-123",
+            "totp": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "setup: {body}");
+    let secret = body["totp"]["secret"]
+        .as_str()
+        .expect("setup returns the enrollment secret")
+        .to_string();
+
+    let (status, body, cookies) = post_with_cookies(
+        api,
+        "/api/auth/login",
+        serde_json::json!({
+            "email": "test@ejemplo.com",
+            "password": "contraseña-larga-123",
+            "code": current_code(&secret),
+            "remember": true,
+            "device_name": "Firefox en Linux"
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the code opens the session: {body}");
+    assert_eq!(cookies.len(), 2, "session and device: {cookies:?}");
+    let session = cookies
+        .iter()
+        .find(|cookie| cookie.starts_with("guaita_session="))
+        .expect("session cookie")
+        .clone();
+    let device = cookies
+        .iter()
+        .find(|cookie| cookie.starts_with("guaita_device="))
+        .expect("device cookie")
+        .clone();
+
+    // The anonymous form knows this browser needs no code.
+    let (status, body) = api_json(api, Method::GET, "/api/auth/status", &device, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["device_trusted"], serde_json::json!(true), "{body}");
+    assert_eq!(body["authenticated"], serde_json::json!(false), "{body}");
+
+    // The next sign-in: the password and the cookie, no code at all.
+    let (status, body, cookies) = post_with_cookies(
+        api,
+        "/api/auth/login",
+        serde_json::json!({
+            "email": "test@ejemplo.com",
+            "password": "contraseña-larga-123",
+            "code": null
+        }),
+        Some(&device),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the device opens the session: {body}"
+    );
+    assert_eq!(body["device_trusted"], serde_json::json!(true), "{body}");
+    assert_eq!(cookies.len(), 1, "a known browser gets no new device");
+
+    // The password is still the first factor.
+    let (status, body, _cookies) = post_with_cookies(
+        api,
+        "/api/auth/login",
+        serde_json::json!({
+            "email": "test@ejemplo.com",
+            "password": "no-es-la-buena",
+            "code": null
+        }),
+        Some(&device),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+    // The list is for the account, with the label the form sent.
+    let (status, body) = api_json(api, Method::GET, "/api/auth/devices", &session, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let listed = body["devices"].as_array().expect("devices");
+    assert_eq!(listed.len(), 1, "{body}");
+    assert_eq!(listed[0]["name"], serde_json::json!("Firefox en Linux"));
+    let id = listed[0]["id"].as_str().expect("id").to_string();
+
+    // Revoked: the code comes back.
+    let (status, body) = api_json(
+        api,
+        Method::POST,
+        "/api/auth/devices/revoke",
+        &session,
+        Some(serde_json::json!({ "id": id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body, _cookies) = post_with_cookies(
+        api,
+        "/api/auth/login",
+        serde_json::json!({
+            "email": "test@ejemplo.com",
+            "password": "contraseña-larga-123",
+            "code": null
+        }),
+        Some(&device),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+    assert_eq!(body["totp_required"], serde_json::json!(true), "{body}");
+}
+
 #[tokio::test]
 async fn el_cuerpo_de_peticion_llega_al_upstream_y_al_detalle() {
     let count = Arc::new(AtomicUsize::new(0));

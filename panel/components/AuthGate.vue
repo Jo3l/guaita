@@ -18,6 +18,9 @@ const error = ref<string | null>(null);
 const notice = ref<string | null>(null);
 const noticeKind = ref<"success" | "info">("success");
 const busy = ref(false);
+// Remembered browser: the code is asked once and the cookie replaces it for 30 days. Off by
+// default — skipping the second factor is a decision, not something to inherit by clicking.
+const remember = ref(false);
 
 // Passkeys: the browser talks to the authenticator, the core checks the answer.
 const { supported: passkeySupported, signIn: passkeySignIn } = usePasskey();
@@ -40,8 +43,11 @@ function clearMessages() {
   noticeKind.value = "success";
 }
 
-/** The code field is already on screen when the status says a code is part of the sign-in. */
-const codeVisible = computed(() => state.value.totp_enabled || Boolean(state.value.totp_hint));
+/** The code field is already on screen when the status says a code is part of the sign-in, and
+ * it is not shown at all in a browser that is remembered. */
+const codeVisible = computed(
+  () => !state.value.device_trusted && (state.value.totp_enabled || Boolean(state.value.totp_hint)),
+);
 
 function go(target: Step) {
   clearMessages();
@@ -52,7 +58,7 @@ async function submitLogin() {
   clearMessages();
   busy.value = true;
   try {
-    const result = await login(email.value, password.value, code.value);
+    const result = await login(email.value, password.value, code.value, remember.value);
     if (result.error) {
       error.value = result.error;
       return;
@@ -206,6 +212,11 @@ async function copySecret() {
         <SFormItem v-if="codeVisible" :label="$t('auth.totpCode')">
           <SInput v-model="code" placeholder="123456" inputmode="numeric" autocomplete="one-time-code" />
         </SFormItem>
+        <template v-if="codeVisible">
+          <SCheckbox v-model="remember" :label="$t('auth.rememberDevice')" />
+          <p class="muted small">{{ $t("auth.rememberHint") }}</p>
+        </template>
+        <p v-else-if="state.device_trusted" class="muted small">{{ $t("auth.deviceTrusted") }}</p>
         <SAlert v-if="error" variant="error">{{ error }}</SAlert>
         <SAlert v-if="notice" :variant="noticeKind">{{ notice }}</SAlert>
         <SButton :label="$t('auth.signIn')" variant="primary" native-type="submit" :loading="busy" />

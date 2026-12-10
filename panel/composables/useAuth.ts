@@ -1,9 +1,13 @@
+import { deviceLabel } from "~/composables/useDevices";
+
 export type AuthStatus = {
   setup_required: boolean;
   authenticated: boolean;
   totp_enabled: boolean;
   /** Some account signs in with a code: the form can show the field before the first submit. */
   totp_hint?: boolean;
+  /** This browser is remembered: the password alone signs in, no code. */
+  device_trusted?: boolean;
   email: string | null;
   role: "admin" | "operator" | "viewer" | null;
   /** Debug builds only: the login is bypassed (GUAITA_DEV_NO_AUTH). */
@@ -65,18 +69,32 @@ export function useAuth() {
       : $i18n.t("auth.networkErrorGeneric");
   }
 
-  async function login(email: string, password: string, code: string): Promise<LoginResult> {
+  async function login(
+    email: string,
+    password: string,
+    code: string,
+    remember = false,
+  ): Promise<LoginResult> {
     try {
       const res = await fetch("/admin/api/auth/login", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: email.trim(), password, code: code.trim() || null }),
+        body: JSON.stringify({
+          email: email.trim(),
+          password,
+          code: code.trim() || null,
+          // Only meaningful where a code is typed: the core ignores it otherwise.
+          remember,
+          device_name: deviceLabel(),
+        }),
       });
       const data = (await res.json().catch(() => ({}))) as ApiError;
       if (!res.ok) {
         if (data.totp_required) {
-          // The password was right: this is the second step, not a failed attempt.
+          // The password was right: this is the second step, not a failed attempt. The
+          // remembered cookie did not count (it expired or was revoked), so the field appears.
           state.value.totp_enabled = true;
+          state.value.device_trusted = false;
           const { $i18n } = useNuxtApp();
           return { notice: $i18n.t("auth.totpNeeded") };
         }

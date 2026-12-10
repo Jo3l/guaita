@@ -123,6 +123,34 @@ const passkeyColumns = computed(() => [
   { key: "row-actions", label: "", width: 64, align: "right" as const },
 ]);
 
+// ─── Account: remembered browsers (the code is replaced by a cookie for 30 days) ───
+const { keys: devices, reload: reloadDevices, revoke: forgetDeviceId } = useDevices();
+const deviceError = ref<string | null>(null);
+const deviceNotice = ref<string | null>(null);
+
+async function forgetDevice(id: string) {
+  deviceError.value = null;
+  deviceNotice.value = null;
+  const error = await forgetDeviceId(id);
+  if (error) {
+    deviceError.value = error;
+    return;
+  }
+  deviceNotice.value = t("settings.deviceRevokedNow");
+}
+
+function deviceDate(ms: number) {
+  return ms ? new Date(ms).toLocaleDateString() : "—";
+}
+
+const deviceColumns = computed(() => [
+  { key: "name", label: t("settings.deviceName") },
+  { key: "lastUsed", label: t("settings.deviceLastUsed"), width: 120 },
+  { key: "expires", label: t("settings.deviceExpires"), width: 120 },
+  { key: "ip", label: t("settings.deviceIp"), width: 150 },
+  { key: "row-actions", label: "", width: 64, align: "right" as const },
+]);
+
 function resetTotpDialog() {
   totpEnrollment.value = null;
   totpCode.value = "";
@@ -264,6 +292,7 @@ onMounted(() => {
   void load();
   void loadStorage();
   void reloadPasskeys();
+  void reloadDevices();
 });
 
 // ─── Storage: which logs nginx writes to disk, and free space on that partition ───
@@ -543,6 +572,40 @@ function setAlertPercent(value: number) {
             </STable>
 
             <p v-if="!passkeySupported" class="muted small">{{ $t("settings.passkeyUnsupported") }}</p>
+          </AppPanel>
+
+          <AppPanel :title="$t('settings.devicesTitle')" :subtitle="$t('settings.devicesHint')">
+            <SAlert v-if="deviceNotice" variant="success">{{ deviceNotice }}</SAlert>
+            <SAlert v-if="deviceError" variant="error">{{ deviceError }}</SAlert>
+
+            <STable :data="devices" :columns="deviceColumns" row-key="id">
+              <template #cell-name="{ row }">
+                <span class="inline">
+                  <span class="mdi mdi-laptop lead" />
+                  <strong>{{ row.name }}</strong>
+                  <STag v-if="row.current" variant="info">{{ $t("settings.deviceCurrent") }}</STag>
+                </span>
+              </template>
+              <template #cell-lastUsed="{ row }">
+                <span class="muted small">{{ deviceDate(row.last_used_ms) }}</span>
+              </template>
+              <template #cell-expires="{ row }">
+                <span class="muted small">{{ deviceDate(row.expires_ms) }}</span>
+              </template>
+              <template #cell-ip="{ row }">
+                <span class="mono small">{{ row.ip }}</span>
+              </template>
+              <template #cell-row-actions="{ row }">
+                <SButton
+                  size="mini"
+                  variant="danger"
+                  icon="mdi-delete-outline"
+                  :title="$t('settings.deviceRevoke')"
+                  @click="forgetDevice(row.id)"
+                />
+              </template>
+              <template #empty>{{ $t("settings.deviceNone") }}</template>
+            </STable>
           </AppPanel>
         </section>
       </STabPane>
