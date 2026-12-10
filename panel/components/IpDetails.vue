@@ -131,6 +131,7 @@ async function copy() {
   <span
     ref="anchor"
     class="ip"
+    :class="{ 'is-open': open }"
     tabindex="0"
     @mouseenter="show"
     @mouseleave="hide"
@@ -191,7 +192,27 @@ async function copy() {
 <style scoped>
 .ip {
   min-width: 0;
+  /* A grid item is blockified and fills its track: the hover would work across the whole column.
+     `justify-self: start` sizes it to the address, and `max-width` keeps the ellipsis when the
+     address is longer than the track. */
+  max-width: 100%;
+  justify-self: start;
+  border-radius: 4px;
   cursor: help;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+/* The address under the pointer (or the one the open card belongs to) is the highlighted one. */
+.ip:hover,
+.ip:focus-visible,
+.ip.is-open {
+  background: var(--s-bg-hover);
+  box-shadow: 0 0 0 3px var(--s-bg-hover);
+  color: var(--s-text);
+  text-decoration: underline dotted;
+  text-decoration-color: var(--s-accent);
+  text-underline-offset: 3px;
 }
 .ip-flag {
   margin-right: 5px;
