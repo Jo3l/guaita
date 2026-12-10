@@ -1515,6 +1515,83 @@ async fn a_remembered_browser_signs_in_without_the_code() {
 }
 
 #[tokio::test]
+async fn a_rule_pack_goes_out_and_comes_back() {
+    let (_addr, api, _app, _dir) = start_core(vec![]).await;
+    let session = setup_session(api, "contraseña-larga-123").await;
+
+    let (status, body) = api_json(
+        api,
+        Method::POST,
+        "/api/rules",
+        &session,
+        Some(serde_json::json!({
+            "name": "Mine",
+            "when": { "path": "^/zona" },
+            "action": { "kind": "block" }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (status, headers, text) = api_raw(
+        api,
+        Method::GET,
+        "/api/rules/export",
+        Some(("cookie", session.as_str())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let disposition = headers
+        .get("content-disposition")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    assert!(disposition.contains("attachment"), "{disposition}");
+    let pack: serde_json::Value = serde_json::from_str(&text).expect("the export is JSON");
+    assert_eq!(pack["format"], serde_json::json!("guaita-rules"));
+    let rules = pack["rules"].as_array().expect("rules");
+    assert_eq!(rules.len(), 1, "only the custom rule travels: {rules:?}");
+    assert_eq!(rules[0]["name"], serde_json::json!("Mine"));
+
+    // Back into the same installation: the name exists, so nothing is duplicated.
+    let (status, body) = api_json(
+        api,
+        Method::POST,
+        "/api/rules/import",
+        &session,
+        Some(pack.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["report"]["imported"].as_array().map(Vec::len),
+        Some(0),
+        "{body}"
+    );
+    assert_eq!(
+        body["report"]["skipped"].as_array().map(Vec::len),
+        Some(1),
+        "{body}"
+    );
+
+    // A file that is not a pack is refused with the reason, not silently ignored.
+    let (status, body) = api_json(
+        api,
+        Method::POST,
+        "/api/rules/import",
+        &session,
+        Some(serde_json::json!({ "format": "fail2ban" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("not a Guaita rule pack")),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn el_cuerpo_de_peticion_llega_al_upstream_y_al_detalle() {
     let count = Arc::new(AtomicUsize::new(0));
     let upstream = upstream_h1(count).await;

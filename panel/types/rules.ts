@@ -44,6 +44,18 @@ export interface Rule {
   created_at_ms: number;
 }
 
+/** `POST /api/rules/import`: what the pack did, entry by entry. */
+export interface RuleImportSkip {
+  name: string;
+  reason: string;
+}
+
+export interface RuleImportReport {
+  imported: Rule[];
+  updated: Rule[];
+  skipped: RuleImportSkip[];
+}
+
 export interface Ban {
   ip: string;
   rule_id: string;

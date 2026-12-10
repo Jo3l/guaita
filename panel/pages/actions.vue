@@ -1,7 +1,12 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
 // Action rules: they watch the traffic of inspected hosts and act on their own.
-import type { Rule, RulesOverview, SimulateResult } from "~/types/rules";
+import type {
+  Rule,
+  RuleImportReport,
+  RulesOverview,
+  SimulateResult,
+} from "~/types/rules";
 import { formatDuration, whenText } from "~/utils/rules";
 
 const { t, locale } = useI18n();
@@ -28,6 +33,104 @@ const removeOpen = computed({
 });
 
 const rules = computed(() => overview.value?.rules ?? []);
+
+// ─── Rule packs: the library as a file, and back ───
+const exporting = ref(false);
+const importing = ref(false);
+const fileInput = ref<HTMLInputElement | null>(null);
+const importNotice = ref<string | null>(null);
+const importSkipped = ref<string[]>([]);
+// The last file read, kept to offer the "update the ones that already exist" pass.
+const lastPack = ref<string | null>(null);
+const canReplace = ref(false);
+
+async function exportRules() {
+  exporting.value = true;
+  try {
+    const res = await fetch("/admin/api/rules/export", {
+      headers: { accept: "application/json" },
+    });
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `guaita-rules-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    error.value = message(err);
+  } finally {
+    exporting.value = false;
+  }
+}
+
+function pickPack() {
+  fileInput.value?.click();
+}
+
+async function onPackPicked(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  // Cleared so picking the same file again fires `change`.
+  input.value = "";
+  if (!file) return;
+  await importPack(await file.text(), false);
+}
+
+async function importPack(text: string, replace: boolean) {
+  importNotice.value = null;
+  importSkipped.value = [];
+  lastPack.value = text;
+  importing.value = true;
+  try {
+    let pack: unknown;
+    try {
+      pack = JSON.parse(text);
+    } catch {
+      error.value = t("actions.importInvalid");
+      return;
+    }
+    const res = await fetch(`/admin/api/rules/import${replace ? "?replace=1" : ""}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(pack),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      report?: RuleImportReport;
+      error?: string;
+    };
+    if (!res.ok || !data.report) {
+      error.value = data.error ?? `${res.status} ${res.statusText}`;
+      return;
+    }
+    const report = data.report;
+    const total = report.imported.length + report.updated.length;
+    importNotice.value = total
+      ? t("actions.importDone", {
+          imported: report.imported.length,
+          updated: report.updated.length,
+        })
+      : t("actions.importNothing");
+    importSkipped.value = report.skipped.map((skip) =>
+      skip.name ? `${skip.name} — ${skip.reason}` : skip.reason,
+    );
+    canReplace.value = report.skipped.some(
+      (skip) => skip.reason === "a rule with that name already exists",
+    );
+    await load();
+  } catch (err) {
+    error.value = message(err);
+  } finally {
+    importing.value = false;
+  }
+}
+
+function replaceExisting() {
+  if (lastPack.value) void importPack(lastPack.value, true);
+}
 
 const ruleColumns = computed(() => [
   { key: "enabled", label: "", width: 56 },
@@ -153,6 +256,22 @@ onBeforeUnmount(() => {
     <AppPageHeader :title="$t('actions.title')" :subtitle="$t('actions.subtitle')">
       <SButton
         size="sm"
+        icon="mdi-download-outline"
+        :label="$t('actions.export')"
+        :title="$t('actions.exportHint')"
+        :loading="exporting"
+        @click="exportRules"
+      />
+      <SButton
+        size="sm"
+        icon="mdi-upload-outline"
+        :label="$t('actions.import')"
+        :title="$t('actions.importHint')"
+        :loading="importing"
+        @click="pickPack"
+      />
+      <SButton
+        size="sm"
         variant="primary"
         icon="mdi-shield-plus-outline"
         :label="$t('actions.newRule')"
@@ -160,7 +279,32 @@ onBeforeUnmount(() => {
       />
     </AppPageHeader>
 
+    <input
+      ref="fileInput"
+      type="file"
+      accept="application/json,.json"
+      class="hidden-file"
+      @change="onPackPicked"
+    />
+
     <SAlert v-if="error" variant="error" closable class="block-alert">{{ error }}</SAlert>
+
+    <SAlert v-if="importNotice" variant="success" closable class="block-alert" @close="importNotice = null">
+      {{ importNotice }}
+      <template v-if="importSkipped.length">
+        <p class="muted small">{{ $t("actions.importSkipped") }}</p>
+        <ul class="import-list mono small">
+          <li v-for="line in importSkipped" :key="line">{{ line }}</li>
+        </ul>
+      </template>
+      <SButton
+        v-if="canReplace"
+        size="sm"
+        :label="$t('actions.importReplace')"
+        :loading="importing"
+        @click="replaceExisting"
+      />
+    </SAlert>
 
     <section class="stats">
       <AppStat
@@ -252,6 +396,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .page { display: grid; gap: 16px; }
 .block-alert { margin: 0; }
+.hidden-file { display: none; }
+.import-list { margin: 6px 0 0; padding-left: 18px; max-height: 160px; overflow-y: auto; }
+.import-list li { color: var(--s-text-secondary); }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
 .muted { color: var(--s-text-secondary); }
 .small { font-size: 12px; }

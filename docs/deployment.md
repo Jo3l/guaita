@@ -185,6 +185,47 @@ Three steps, all of them needed:
 The `CF-Connecting-IP` header is trusted only from the tunnel's own source (127.0.0.1 when
 cloudflared runs in the container), so rules, bans and the panel keep seeing real addresses.
 
+## Rules
+
+**Actions** is the rule library: nothing runs until a host links it from its own *Actions* tab, so
+the same rule can be tuned per host. The ones that ship cover the common attacks on a web server:
+
+| Rule | What it catches | Ships |
+| --- | --- | --- |
+| Exploits · files and sensitive paths | `.git`, `.env`, `.htaccess`, backups, database panels | blocking (404) |
+| Exploits · SQL injection in the query | `union select`, `concat(` | blocking (403) |
+| Exploits · code injection and LFI | XSS, `GLOBALS`, `_REQUEST`, `proc/self/environ`, `base64_decode(` | blocking (403) |
+| Exploits · traversal and SSRF | `../` and parameters pointing at URLs or system paths | blocking (403) |
+| Exploits · command execution and file wrappers | `php://`, `expect://`, `;cat /etc/passwd`, `\|sh`, `$(…)`, `${jndi:` | blocking (403) |
+| Probing for secrets and backups | 3 × 404 on a name only a probe asks for (10 min) | banning |
+| Login brute force | 3 × 401/403/429 on a login path (30 min) | banning |
+| Authentication failures outside the login | 20 × 401/403 anywhere (30 min) | banning |
+| Directory scanning (404 storm) | 20 × 404 (10 min) | banning |
+| Malformed requests (400) | 15 × 400 (10 min) | banning |
+| Rate limit insisted on | 5 × 429 (10 min) — the host's `limits` are the first layer | banning |
+| Refused by the vhost (444) | 3 × 444 (10 min): paths the site itself drops | banning |
+| Write flood | 50 × POST answered with 200/201/204/302/400/422/500 (10 min) | **dry run** |
+| Known scanners | User-Agent of nikto, nuclei, sqlmap… | **dry run** |
+| Libraries and empty user agents | curl, wget, python-requests, Go-http-client, no UA… | **dry run** |
+
+The three in **dry run** count and show in *Activity* without cutting: the write flood can ban an
+editor working a CMS (the engine cannot exclude `/admin` from a regex) and the User-Agent ones match
+your own monitors until you give them a name. Turn the simulation off once the hits look right.
+
+Banning and logging work on **every** host because they read nginx's traffic log; blocking,
+answering, redirecting and rewriting need the core in the path (`inspect: on`).
+
+**Export and import** (top of the Actions page) carry your own rules as a JSON pack:
+`{"format":"guaita-rules", "version":1, "rules":[…]}`. Only the rules somebody made here travel —
+the builtins ship with the product — and importing never binds anything to a host, never touches a
+builtin, and regenerates the ids. A name that already exists is skipped (the panel offers *Update the
+ones that already exist*, which rewrites the definition in place and leaves each host's on/off
+decision alone). `GET /api/rules/export?builtins=1` writes the whole set, for reading.
+
+The behaviours of the probe, flood, malformed-request, 444, 429 and user-agent rules follow the
+filters of [hexydec/fail2ban-rules](https://github.com/hexydec/fail2ban-rules) (MIT); the conditions
+are written for this engine, which sees the request and the response status instead of a log line.
+
 ## Community lists (incoming)
 
 **Firewall → Community lists** imports addresses other people already know are bad. It is the one

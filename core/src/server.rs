@@ -2543,6 +2543,54 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
             }
         }
+        // The library as a file, and back. A pack carries definitions: ids and host bindings stay
+        // local to the installation that wrote it.
+        (&Method::GET, "/api/rules/export") => {
+            let builtins = query_arg(&query, "builtins")
+                .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+            match serde_json::to_vec_pretty(&app.rules.export_pack(builtins)) {
+                Ok(body) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "application/json; charset=utf-8")
+                    .header("cache-control", "no-store")
+                    .header(
+                        "content-disposition",
+                        "attachment; filename=\"guaita-rules.json\"",
+                    )
+                    .body(Full::new(Bytes::from(body)).boxed())
+                    .expect("rules export"),
+                Err(err) => json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": format!("could not write the pack: {err}") }),
+                ),
+            }
+        }
+        (&Method::POST, "/api/rules/import") => {
+            // `?replace=1` updates the rules whose name already exists instead of skipping them.
+            let replace = query_arg(&query, "replace")
+                .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+            match body_json(req).await {
+                Ok(value) => match app.rules.import_pack(&value, replace) {
+                    Ok(report) => {
+                        app.audit.record(
+                            author.as_deref(),
+                            "rules.imported",
+                            "rules",
+                            &format!(
+                                "{} imported, {} updated, {} skipped",
+                                report.imported.len(),
+                                report.updated.len(),
+                                report.skipped.len()
+                            ),
+                            &client_ip,
+                        );
+                        json_response(StatusCode::OK, json!({ "report": report }))
+                    }
+                    Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+                },
+                Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+            }
+        }
         (&Method::GET, "/api/rules") => {
             let mut payload = app.rules.overview();
             // How many of the banned IPs are already in nginx's `geo` map.

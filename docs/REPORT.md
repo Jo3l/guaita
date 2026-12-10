@@ -601,6 +601,8 @@ GET    /api/flows?host=&status=&q=&limit=&after=
 GET    /api/flows/:id
 GET    /api/events                      SSE
 GET|POST|PATCH|DELETE /api/rules[/:id]  POST /api/rules/:id/simulate
+GET    /api/rules/export                the library as a rule pack (attachment)
+POST   /api/rules/import                reads a pack; ?replace=1 updates by name
 GET|POST|DELETE /api/bans[/:ip]
 GET    /api/stats/history?hours=        per-minute traffic (dashboard)
 GET    /api/stats/monitor?hours=        traffic + latency + live top talkers

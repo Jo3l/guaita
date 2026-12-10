@@ -416,7 +416,20 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 - Built-in rules are seeded into `/data/rules.json`: common exploits (the equivalent of Nginx Proxy
   Manager's "block common exploits"), login brute force (3 failures / 30 min → 1 h, with escalation),
   a 404 storm from directory scanning (20 in 10 min → 1 h ban, with escalation) and known scanners
-  in `dry_run`. They can be edited and disabled; built-ins cannot be deleted.
+  in `dry_run`. They can be edited and disabled; built-ins cannot be deleted. The set follows the
+  filters of `hexydec/fail2ban-rules` (MIT, so nothing to license) for what it targets — probing for
+  secrets (3 × 404 on a probe path), command execution and file wrappers, 401/403 outside the login,
+  malformed requests, 429 flood, 444 the vhost itself refuses, write flood and library/empty
+  User-Agents — always written as engine conditions, never as a translation of a log-line regex.
+  `write-flood`, `scraper-agents` and `scanner-agents` ship in `dry_run`: they can catch an editor
+  or a monitor, and a regex cannot exclude `/admin` (this engine has no lookarounds).
+- **Rules travel as packs**, not as rows of `rules.json`: `GET /api/rules/export` writes
+  `{format:"guaita-rules", version, rules}`, and `POST /api/rules/import` reads it. A pack carries
+  **definitions**: the importer regenerates the id, drops `host_id` and `builtin`, binds nothing to a
+  host and never walks on a builtin; a name that already exists is skipped unless `?replace=1`, which
+  rewrites the definition in place and leaves each host's `enabled`/`dry_run` alone. The export leaves
+  the builtins out by default (`?builtins=1` for reading the whole set) so a transfer is not a wall of
+  names that already ship with the product.
 - A builtin introduced by an update is **bound** to the hosts that carry every builtin the rules
   file already had (they never curated the list); a host with a hand-picked list is left alone and
   the rule is offered in its Actions tab. Without this an existing installation would never see it.
