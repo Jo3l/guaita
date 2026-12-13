@@ -21,7 +21,7 @@
   <meta name="twitter:description" content="nginx on the data path, a Rust core that renders and validates its configuration, per-host traffic inspection and automatic HTTPS. One container, no database.">
   <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
   <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
-  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" sizes="any">
   <link rel="stylesheet" href="assets/styles.css">
   <script type="application/ld+json">
   {
@@ -61,10 +61,7 @@
 <header class="site-header">
   <div class="wrap header-inner">
     <a class="brand" href="index.html" aria-label="Guaita — home">
-      <picture>
-        <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
-        <img src="assets/guaita-wordmark.svg" alt="Guaita" width="116" height="38">
-      </picture>
+      <img src="assets/guaita-logo-vervet.svg" alt="Guaita" width="116" height="44">
     </a>
     <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
     <nav class="site-nav" id="site-nav" aria-label="Main">
@@ -82,11 +79,12 @@
   </div>
 </header>
 <main id="main">
-  <section class="hero">
+  <section class="hero hero-canvas">
+    <canvas class="hero-bg" id="hero-canvas" aria-hidden="true"></canvas>
     <div class="wrap hero-grid">
       <div>
         <p class="eyebrow">Self-hosted reverse proxy · GPL-3.0-only</p>
-        <h1>A reverse proxy you can watch.</h1>
+        <h1 id="hero-title">A reverse proxy you can watch.</h1>
         <p class="lead">Guaita renders, validates and reloads the nginx configuration for you, then
         shows what crosses it: every flow, its latency, the rule that matched and the address it
         banned. One container, one <code>/data</code> volume, no database, and no Node at runtime.</p>
@@ -218,10 +216,7 @@
   <div class="wrap">
     <div class="footer-grid">
       <div class="footer-brand">
-        <picture>
-          <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
-          <img src="assets/guaita-wordmark.svg" alt="Guaita" width="104" height="34">
-        </picture>
+        <img src="assets/guaita-logo-vervet.svg" alt="Guaita" width="104" height="39">
         <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
         compiles to static files. One container, one <code>/data</code> volume.</p>
       </div>
@@ -263,6 +258,7 @@
     </div>
   </div>
 </footer>
+<script src="assets/hero-canvas.js" defer></script>
 <script src="assets/site.js" defer></script>
 </body>
 </html>

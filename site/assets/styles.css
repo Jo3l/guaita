@@ -1,9 +1,35 @@
 /* ==========================================================================
    Guaita — public site stylesheet.
-   One file, no framework, no build step, no web fonts.
-   Visual identity: Vervet light. Snow page, white surfaces, deep-teal ink,
-   turquoise as the brand note, coral reserved for the eye and for danger.
+   One file, no framework, no build step. Visual identity: Vervet light. Snow
+   page, white surfaces, deep-teal ink, turquoise as the brand note, coral
+   reserved for the eye and for danger. Two self-hosted variable fonts, no CDN.
    ========================================================================== */
+
+/* ---- Typefaces -------------------------------------------------------- */
+
+/* Inter for the reading text, Outfit for the headings and the large type. Outfit is
+   the closest face to the wordmark: the logo is a drawn monoline geometric with a
+   single-storey `a`, a circular bowl and a `t` with a curved foot, and Outfit repeats
+   all four — Montserrat, with its two-storey `a`, read as a different family.
+   Both are variable files, latin subset, copied from Google Fonts (SIL Open Font
+   License 1.1) into assets/fonts/. They are served from this origin: the site makes no
+   third-party request, and nothing here phones home at load. The files hold latin
+   glyphs only, so anything outside them falls back to the system stack per glyph. */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/inter-var-latin.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Outfit";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/outfit-var-latin.woff2") format("woff2");
+}
 
 :root {
   --snow: #f8fafc;
@@ -27,8 +53,10 @@
   --grid: 1120px;
   --prose: 72ch;
 
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
     "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-display: "Outfit", "Inter", -apple-system, BlinkMacSystemFont,
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
     "Liberation Mono", monospace;
   --shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
@@ -82,6 +110,11 @@ h4 {
   margin: 0 0 0.4em;
   letter-spacing: -0.015em;
   font-weight: 650;
+  /* Outfit is the display face: headings and the large type, never the
+     reading copy. It is the drawn wordmark's family — same single-storey `a`,
+     same circular bowl, same curved `t` foot — so the header and the logo read
+     as one hand. */
+  font-family: var(--font-display);
 }
 
 h1 {
@@ -262,6 +295,7 @@ section + section {
   align-items: center;
   gap: 8px;
   font: inherit;
+  font-family: var(--font-display);
   font-size: 0.92rem;
   font-weight: 600;
   color: var(--ink);
@@ -285,11 +319,20 @@ section + section {
   gap: 14px 22px;
 }
 
+/* `li + li { margin-top: 0.35em }` spaces bullet lists in the prose; here it lifted every
+   item after the first one 6 px, so "Features" sat higher than the rest of the row. */
+.site-nav li + li {
+  margin-top: 0;
+}
+
 .site-nav a {
   display: block;
   padding: 4px 0;
   color: var(--ink);
   text-decoration: none;
+  /* The header speaks in the display face: the wordmark is pure geometry and Outfit is the closest
+     match, so the menu reads as a continuation of it. */
+  font-family: var(--font-display);
   font-size: 0.94rem;
   white-space: nowrap;
 }
@@ -408,11 +451,26 @@ section + section {
   }
 }
 
+/* On a phone the chip was breaking before "ONLY", which reads like a typo. */
+@media (max-width: 520px) {
+  .eyebrow {
+    font-size: 0.7rem;
+    letter-spacing: 0.06em;
+    padding: 4px 10px;
+  }
+}
+
 .btn-row {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
   margin-top: 26px;
+}
+
+/* The line of platform notes under the buttons sits flush against them: the row has no bottom
+   margin of its own and `p` has none on top. */
+.btn-row + .small {
+  margin-top: 0.5rem;
 }
 
 .btn {
@@ -468,6 +526,176 @@ section + section {
 
 .hero-figure figcaption {
   margin-top: 10px;
+}
+
+/* ---- Hero with the halftone band ------------------------------------- */
+
+/* A dark band that carries the animated silk field and then gives way to the
+   page background. Everything below the band keeps the light Vervet surfaces,
+   so the effect never sits under a paragraph. The colour values here are fixed
+   on purpose: the band is dark in both schemes, so its text and buttons are
+   written against it, not against --ink and --surface. */
+
+.hero-canvas {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  min-height: clamp(520px, 66vh, 680px);
+  padding: clamp(56px, 7vw, 88px) 0 clamp(96px, 12vw, 140px);
+  color: #f4f8fa;
+  /* The band is dark at the top and becomes the page background at the bottom,
+     so the section below it sits on exactly the same snow as any other page.
+     This is also what the visitor sees when the script does not run. */
+  background:
+    linear-gradient(
+      to top,
+      var(--snow) 0%,
+      var(--snow) 5%,
+      color-mix(in srgb, var(--snow) 84%, transparent) 9%,
+      color-mix(in srgb, var(--snow) 42%, transparent) 14%,
+      color-mix(in srgb, var(--snow) 0%, transparent) 22%
+    ),
+    radial-gradient(120% 110% at 12% 0%, #17243c 0%, #0e1728 52%, #0a1019 100%);
+}
+
+/* The field dissolves into the page instead of being covered by a white veil:
+   the dots fade one by one, so the band has no grey wash at its foot. */
+.hero-canvas > .hero-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  -webkit-mask-image: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, 0.5) 2%,
+    rgba(0, 0, 0, 0.92) 5%,
+    #000 9%
+  );
+  mask-image: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, 0.5) 2%,
+    rgba(0, 0, 0, 0.92) 5%,
+    #000 9%
+  );
+}
+
+/* Scrim: the crests of the field can bloom to near white, so the type column
+   sits on a bed of the band's own colour. It is a gradient with alpha, not a
+   flat panel: the glow on the right of the hero survives, the headline never
+   has to compete with it. Measured, not guessed — the worst pixel under the
+   lead line was 226,232,240 before this, which is 1:1 against the lead. */
+.hero-canvas::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(
+      to right,
+      rgba(8, 13, 22, 0.9) 0%,
+      rgba(8, 13, 22, 0.86) 32%,
+      rgba(8, 13, 22, 0.66) 45%,
+      rgba(8, 13, 22, 0.36) 57%,
+      rgba(8, 13, 22, 0.1) 68%,
+      rgba(8, 13, 22, 0) 78%
+    ),
+    linear-gradient(to bottom, rgba(8, 13, 22, 0.5) 0%, rgba(8, 13, 22, 0) 38%);
+}
+
+/* Stacked, the copy runs the full width, so the bed does too. */
+@media (max-width: 879px) {
+  .hero-canvas::before {
+    background:
+      radial-gradient(
+        150% 88% at 32% 30%,
+        rgba(8, 13, 22, 0.94) 0%,
+        rgba(8, 13, 22, 0.86) 45%,
+        rgba(8, 13, 22, 0.6) 75%,
+        rgba(8, 13, 22, 0.34) 100%
+      ),
+      linear-gradient(to bottom, rgba(8, 13, 22, 0.5) 0%, rgba(8, 13, 22, 0) 40%);
+  }
+}
+
+.hero-canvas > .wrap {
+  position: relative;
+  z-index: 2;
+}
+
+.hero-canvas h1 {
+  color: #f7fbfc;
+  text-shadow: 0 2px 34px rgba(3, 8, 16, 0.6);
+}
+
+.hero-canvas .lead {
+  color: #cfdce7;
+  text-shadow: 0 1px 20px rgba(3, 8, 16, 0.55);
+}
+
+.hero-canvas .eyebrow {
+  color: #b6f2ee;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.26);
+  backdrop-filter: blur(4px);
+}
+
+.hero-canvas code {
+  background: rgba(255, 255, 255, 0.12);
+  color: #eaf6f6;
+}
+
+.hero-canvas .small.muted {
+  color: #b3c4d4;
+}
+
+.hero-canvas .btn-primary {
+  background: var(--brand);
+  color: #071018;
+  box-shadow: 0 12px 30px -16px rgba(133, 206, 209, 0.9);
+}
+
+.hero-canvas .btn-primary:hover {
+  background: #a7dde0;
+  color: #071018;
+}
+
+.hero-canvas .btn-ghost {
+  background: rgba(255, 255, 255, 0.08);
+  color: #eef6f8;
+  border-color: rgba(255, 255, 255, 0.32);
+  backdrop-filter: blur(6px);
+}
+
+.hero-canvas .btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.62);
+  color: #ffffff;
+}
+
+.hero-canvas .hero-figure img {
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 34px 80px -34px rgba(2, 8, 18, 0.9);
+}
+
+.hero-canvas .hero-figure figcaption {
+  color: #a9bbcd;
+}
+
+.hero-canvas :focus-visible {
+  outline-color: #b6f2ee;
+}
+
+@media (max-width: 879px) {
+  .hero-canvas {
+    padding-bottom: clamp(132px, 22vw, 190px);
+  }
 }
 
 /* ---- Cards and grids ------------------------------------------------- */

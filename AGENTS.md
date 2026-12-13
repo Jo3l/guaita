@@ -380,7 +380,7 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   tip is the anchor, so the frame is fitted to `x ± width/2` and `y − height`: the head is never
   cropped at the top edge. Where two pins collide the busiest is painted last, on top. The lookup
   runs **in the browser** with
-  ipwho.is — the same service as the flags in Flows — cached in `guaita-geo-v2`, so each IP is
+  ipwho.is — the same service as the flags in the Inspector — cached in `guaita-geo-v2`, so each IP is
   asked once. The entry keeps the whole answer (country, region, city, continent, connection
   org/ISP/domain, timezone id and UTC offset) and a `detail` mark: a cached entry written before
   those fields existed — or one whose lookup failed — is asked again, a settled one never is, and
@@ -390,7 +390,8 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   `IpDetails`: the flag before the address and a card on hover with the located data and a copy
   button, teleported to the body and positioned fixed because the panel clips its own overflow,
   drawn to the left of the address when the right edge would leave the viewport. It is used in
-  Monitoring (Busiest IPs), the dashboard, Flows (the panel subtitle and the inspector), Firewall
+  Monitoring (Busiest IPs), the dashboard, the Inspector (the panel subtitle and its request view),
+  Firewall
   (bans and rule hits), the action simulator and Activity. It is **not** used for host addresses —
   upstream targets, the Tailscale CGNAT list, the public IP on the diagram — because those are
   known machines, not visitors, and geolocating them says nothing. The lookup is **lazy**: it

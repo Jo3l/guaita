@@ -50,9 +50,13 @@ const panes = computed(() => {
     { name: "config", label: t("hosts.tabConfig") },
   ];
   if (!isNew.value) {
+    // Ordered as the host is configured: what it serves, then how it is capped, who gets in,
+    // what runs on it, its certificate and finally what it leaves behind.
+    list.push({ name: "limits", label: t("hosts.tabLimits") });
     list.push({ name: "access", label: t("hosts.tabAccess") });
     list.push({ name: "actions", label: t("hosts.tabActions") });
     list.push({ name: "certificate", label: t("hosts.tabCertificate") });
+    list.push({ name: "logs", label: t("hosts.tabLogs") });
     list.push({ name: "history", label: t("hosts.tabHistory") });
   }
   return list;
@@ -348,9 +352,11 @@ async function load() {
       fill(data.host);
       const tab = String(route.query.tab ?? "");
       if (
+        tab === "config" ||
         tab === "certificate" ||
         tab === "history" ||
-        tab === "config" ||
+        tab === "limits" ||
+        tab === "logs" ||
         tab === "access" ||
         tab === "actions"
       ) {
@@ -601,16 +607,7 @@ onMounted(load);
           </AppPanel>
 
           <AppPanel :title="$t('hosts.optionsTitle')" :subtitle="$t('hosts.optionsSubtitle')">
-            <div v-if="!isDefault" class="tls-banner" :class="`is-${tlsState}`">
-              <span class="mdi" :class="tlsIcon" />
-              <span>
-                {{ tlsSummary }}
-                <template v-if="form.tls && form.forceHttps">
-                  {{ $t("hosts.tlsSummaryRedirect") }}
-                </template>
-              </span>
-            </div>
-            <p v-else class="default-note">{{ $t("hosts.defaultOptionsNote") }}</p>
+            <p v-if="isDefault" class="default-note">{{ $t("hosts.defaultOptionsNote") }}</p>
 
             <div class="options">
               <section class="option-group">
@@ -629,51 +626,6 @@ onMounted(load);
               </section>
 
               <template v-if="!isDefault">
-                <section class="option-group">
-                  <h3 class="option-group-title">
-                    <span class="mdi mdi-lock-outline" />
-                    {{ $t("hosts.optionsGroupSecure") }}
-                  </h3>
-                  <p v-if="!form.tls" class="option-group-hint">
-                    {{ $t("hosts.httpsGroupHint") }}
-                  </p>
-                  <HostOptionRow
-                    :model-value="form.tls"
-                    :label="$t('hosts.https')"
-                    :description="$t('hosts.httpsHelp')"
-                    @update:model-value="setTls"
-                  />
-                  <HostOptionRow
-                    :model-value="form.acme"
-                    :label="$t('hosts.acme')"
-                    :description="$t('hosts.acmeRowHelp')"
-                    :disabled="!form.tls"
-                    @update:model-value="form.acme = $event"
-                  />
-                  <HostOptionRow
-                    :model-value="form.forceHttps"
-                    :label="$t('hosts.forceHttps')"
-                    :description="$t('hosts.forceHttpsHelp')"
-                    :disabled="!form.tls || form.tunnel"
-                    :locked="form.tunnel ? $t('hosts.tunnelHttpsOff') : ''"
-                    @update:model-value="form.forceHttps = $event"
-                  />
-                  <HostOptionRow
-                    :model-value="form.hsts"
-                    :label="$t('hosts.hsts')"
-                    :description="$t('hosts.hstsHelp')"
-                    :disabled="!form.tls"
-                    @update:model-value="form.hsts = $event"
-                  />
-                  <HostOptionRow
-                    :model-value="form.ocsp"
-                    :label="$t('hosts.ocsp')"
-                    :description="$t('hosts.ocspHelp')"
-                    :disabled="!form.tls"
-                    @update:model-value="form.ocsp = $event"
-                  />
-                </section>
-
                 <section class="option-group">
                   <h3 class="option-group-title">
                     <span class="mdi mdi-cloud-outline" />
@@ -738,63 +690,6 @@ onMounted(load);
                     </SFormItem>
                     <p class="option-group-hint">{{ $t("hosts.countryHint") }}</p>
                   </template>
-                </section>
-
-                <section class="option-group">
-                  <h3 class="option-group-title">
-                    <span class="mdi mdi-speedometer" />
-                    {{ $t("hosts.optionsGroupLimits") }}
-                  </h3>
-                  <div class="limit-grid">
-                    <SFormItem :label="$t('hosts.limitRps')">
-                      <SInputNumber v-model="form.limits.rps" :min="0" :max="100000" />
-                    </SFormItem>
-                    <SFormItem :label="$t('hosts.limitBurst')">
-                      <SInputNumber v-model="form.limits.burst" :min="0" :max="1000000" />
-                    </SFormItem>
-                    <SFormItem :label="$t('hosts.limitConn')">
-                      <SInputNumber v-model="form.limits.connections" :min="0" :max="100000" />
-                    </SFormItem>
-                  </div>
-                  <p class="option-group-hint">{{ $t("hosts.limitsHint") }}</p>
-                  <div class="limit-grid">
-                    <SFormItem :label="$t('hosts.limitProfileRps')">
-                      <SInputNumber v-model="form.limits.profile_rps" :min="0" :max="100000" />
-                    </SFormItem>
-                    <SFormItem :label="$t('hosts.limitProfileBurst')">
-                      <SInputNumber
-                        v-model="form.limits.profile_burst"
-                        :min="0"
-                        :max="1000000"
-                      />
-                    </SFormItem>
-                    <SFormItem :label="$t('hosts.limitProfileConn')">
-                      <SInputNumber
-                        v-model="form.limits.profile_connections"
-                        :min="0"
-                        :max="100000"
-                      />
-                    </SFormItem>
-                  </div>
-                  <p class="option-group-hint">{{ $t("hosts.limitProfileHint") }}</p>
-                  <p
-                    v-if="form.response === 'proxy' && !form.inspect"
-                    class="option-group-hint"
-                  >
-                    {{ $t("hosts.limitProfileNeedsInspect") }}
-                  </p>
-                  <HostOptionRow
-                    :model-value="form.limits.dry_run"
-                    :label="$t('hosts.limitDryRun')"
-                    :description="$t('hosts.limitDryRunHelp')"
-                    :disabled="
-                      form.limits.rps === 0 &&
-                      form.limits.connections === 0 &&
-                      form.limits.profile_rps === 0 &&
-                      form.limits.profile_connections === 0
-                    "
-                    @update:model-value="form.limits.dry_run = $event"
-                  />
                 </section>
 
                 <section v-if="form.response === 'proxy'" class="option-group">
@@ -901,6 +796,70 @@ onMounted(load);
         </div>
       </STabPane>
 
+      <STabPane name="limits" :active="activeTab === 'limits'">
+        <AppPanel :title="$t('hosts.limitsTitle')" :subtitle="$t('hosts.limitsSubtitle')">
+          <div class="options">
+            <section class="option-group">
+              <h3 class="option-group-title">
+                <span class="mdi mdi-account-multiple-outline" />
+                {{ $t("hosts.limitPerAddress") }}
+              </h3>
+              <div class="limit-grid">
+                <SFormItem :label="$t('hosts.limitRps')">
+                  <SInputNumber v-model="form.limits.rps" :min="0" :max="100000" />
+                </SFormItem>
+                <SFormItem :label="$t('hosts.limitBurst')">
+                  <SInputNumber v-model="form.limits.burst" :min="0" :max="1000000" />
+                </SFormItem>
+                <SFormItem :label="$t('hosts.limitConn')">
+                  <SInputNumber v-model="form.limits.connections" :min="0" :max="100000" />
+                </SFormItem>
+              </div>
+              <p class="option-group-hint">{{ $t("hosts.limitsHint") }}</p>
+            </section>
+
+            <section class="option-group">
+              <h3 class="option-group-title">
+                <span class="mdi mdi-account-outline" />
+                {{ $t("hosts.limitPerVisitor") }}
+              </h3>
+              <div class="limit-grid">
+                <SFormItem :label="$t('hosts.limitProfileRps')">
+                  <SInputNumber v-model="form.limits.profile_rps" :min="0" :max="100000" />
+                </SFormItem>
+                <SFormItem :label="$t('hosts.limitProfileBurst')">
+                  <SInputNumber v-model="form.limits.profile_burst" :min="0" :max="1000000" />
+                </SFormItem>
+                <SFormItem :label="$t('hosts.limitProfileConn')">
+                  <SInputNumber
+                    v-model="form.limits.profile_connections"
+                    :min="0"
+                    :max="100000"
+                  />
+                </SFormItem>
+              </div>
+              <p class="option-group-hint">{{ $t("hosts.limitProfileHint") }}</p>
+              <p v-if="form.response === 'proxy' && !form.inspect" class="option-group-hint">
+                {{ $t("hosts.limitProfileNeedsInspect") }}
+              </p>
+            </section>
+
+            <HostOptionRow
+              :model-value="form.limits.dry_run"
+              :label="$t('hosts.limitDryRun')"
+              :description="$t('hosts.limitDryRunHelp')"
+              :disabled="
+                form.limits.rps === 0 &&
+                form.limits.connections === 0 &&
+                form.limits.profile_rps === 0 &&
+                form.limits.profile_connections === 0
+              "
+              @update:model-value="form.limits.dry_run = $event"
+            />
+          </div>
+        </AppPanel>
+      </STabPane>
+
       <STabPane name="access" :active="activeTab === 'access'">
         <div class="stack">
           <HostAccess v-model:lists="form.accessLists" v-model:users="form.accessUsers" />
@@ -940,6 +899,64 @@ onMounted(load);
 
       <STabPane name="certificate" :active="activeTab === 'certificate'">
         <div class="stack">
+          <AppPanel
+            v-if="!isDefault"
+            :title="$t('hosts.certTlsGroup')"
+            :subtitle="$t('hosts.optionsGroupSecure')"
+          >
+            <div class="tls-banner" :class="`is-${tlsState}`">
+              <span class="mdi" :class="tlsIcon" />
+              <span>
+                {{ tlsSummary }}
+                <template v-if="form.tls && form.forceHttps">
+                  {{ $t("hosts.tlsSummaryRedirect") }}
+                </template>
+              </span>
+            </div>
+            <div class="options">
+              <section class="option-group">
+                <p v-if="!form.tls" class="option-group-hint">
+                  {{ $t("hosts.httpsGroupHint") }}
+                </p>
+                <HostOptionRow
+                  :model-value="form.tls"
+                  :label="$t('hosts.https')"
+                  :description="$t('hosts.httpsHelp')"
+                  @update:model-value="setTls"
+                />
+                <HostOptionRow
+                  :model-value="form.acme"
+                  :label="$t('hosts.acme')"
+                  :description="$t('hosts.acmeRowHelp')"
+                  :disabled="!form.tls"
+                  @update:model-value="form.acme = $event"
+                />
+                <HostOptionRow
+                  :model-value="form.forceHttps"
+                  :label="$t('hosts.forceHttps')"
+                  :description="$t('hosts.forceHttpsHelp')"
+                  :disabled="!form.tls || form.tunnel"
+                  :locked="form.tunnel ? $t('hosts.tunnelHttpsOff') : ''"
+                  @update:model-value="form.forceHttps = $event"
+                />
+                <HostOptionRow
+                  :model-value="form.hsts"
+                  :label="$t('hosts.hsts')"
+                  :description="$t('hosts.hstsHelp')"
+                  :disabled="!form.tls"
+                  @update:model-value="form.hsts = $event"
+                />
+                <HostOptionRow
+                  :model-value="form.ocsp"
+                  :label="$t('hosts.ocsp')"
+                  :description="$t('hosts.ocspHelp')"
+                  :disabled="!form.tls"
+                  @update:model-value="form.ocsp = $event"
+                />
+              </section>
+            </div>
+          </AppPanel>
+
           <HostCertificate
             v-if="host && activeTab === 'certificate'"
             :host-id="host.id"
@@ -979,6 +996,10 @@ onMounted(load);
             <p v-if="!form.tls" class="option-group-hint">{{ $t("hosts.clientTlsNeedsTls") }}</p>
           </AppPanel>
         </div>
+      </STabPane>
+
+      <STabPane name="logs" :active="activeTab === 'logs'">
+        <HostLogs v-if="host && activeTab === 'logs'" :hostname="host.hostname" />
       </STabPane>
 
       <STabPane name="history" :active="activeTab === 'history'">

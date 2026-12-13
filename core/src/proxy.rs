@@ -463,6 +463,18 @@ fn relay(
     let headers = upstream.headers().clone();
     let response_headers = capture_headers(&headers);
 
+    // An image only makes sense in the inspector when the capture holds all of it, so this flow
+    // gets a larger body budget than the few KB a text capture needs. Decided here, with the
+    // headers already in hand, and before a single byte of the body is stored.
+    if let Some(id) = flow_id {
+        store.set_body_capture(
+            id,
+            headers
+                .get("content-type")
+                .and_then(|value| value.to_str().ok()),
+        );
+    }
+
     // Only what makes sense is rewritten: text, uncompressed and within the limit. The rest
     // follows the usual streaming path.
     let too_big = headers

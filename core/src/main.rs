@@ -101,6 +101,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         capture: env_or("GUAITA_CAPTURE_BYTES", "4096")
             .parse()
             .unwrap_or(4096),
+        capture_image: env_or("GUAITA_CAPTURE_IMAGE_BYTES", "262144")
+            .parse()
+            .unwrap_or(262_144),
         max_flows: env_or("GUAITA_MAX_FLOWS", "1000").parse().unwrap_or(1000),
         max_bytes: env_or("GUAITA_MAX_MEMORY", "33554432")
             .parse()

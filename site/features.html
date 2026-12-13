@@ -21,7 +21,7 @@
   <meta name="twitter:description" content="Every capability in one place: multiple upstreams and balancing, ACME HTTPS, per-host HTTP/2 and gzip, access lists, mTLS, streams, inspection and bans.">
   <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
   <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
-  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" sizes="any">
   <link rel="stylesheet" href="assets/styles.css">
 </head>
 <body>
@@ -29,10 +29,7 @@
 <header class="site-header">
   <div class="wrap header-inner">
     <a class="brand" href="index.html" aria-label="Guaita — home">
-      <picture>
-        <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
-        <img src="assets/guaita-wordmark.svg" alt="Guaita" width="116" height="38">
-      </picture>
+      <img src="assets/guaita-logo-vervet.svg" alt="Guaita" width="116" height="44">
     </a>
     <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
     <nav class="site-nav" id="site-nav" aria-label="Main">
@@ -177,7 +174,7 @@
       which captures a bounded copy of the exchange, keeps flows in memory under hard caps, and
       evaluates rules on the way in and on the way out.</p>
       <ul>
-        <li><strong>Flows</strong>: method, path, status, bytes, latency and upstream outcome, with
+        <li><strong>Inspector</strong>: method, path, status, type, bytes, latency and upstream outcome, with
         the request and response headers.</li>
         <li><strong>Rules</strong>: attribute rules on the request, behaviour rules counted per
         address or per visitor in a window, and DOM rules that rewrite the response body.</li>
@@ -284,10 +281,7 @@
   <div class="wrap">
     <div class="footer-grid">
       <div class="footer-brand">
-        <picture>
-          <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
-          <img src="assets/guaita-wordmark.svg" alt="Guaita" width="104" height="34">
-        </picture>
+        <img src="assets/guaita-logo-vervet.svg" alt="Guaita" width="104" height="39">
         <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
         compiles to static files. One container, one <code>/data</code> volume.</p>
       </div>

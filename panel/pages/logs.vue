@@ -74,11 +74,22 @@ watch(file, () => {
 
 let timer: ReturnType<typeof setInterval> | null = null;
 
-onMounted(() => {
-  void load();
+function startTimer() {
   timer = setInterval(() => {
     if (follow.value) void load(true);
   }, 5000);
+}
+
+onMounted(() => {
+  // `/logs?file=stream` is where the Streams page sends the operator.
+  const wanted = String(useRoute().query.file ?? "");
+  if (["access", "error", "stream"].includes(wanted) && wanted !== file.value) {
+    // The `file` watcher loads it; loading here as well would ask twice.
+    file.value = wanted;
+  } else {
+    void load();
+  }
+  startTimer();
 });
 
 onBeforeUnmount(() => {

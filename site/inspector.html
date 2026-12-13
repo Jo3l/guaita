@@ -21,7 +21,7 @@
   <meta name="twitter:description" content="Per-host traffic inspection: flows with latency and upstream outcome, a simulator that replays rules over real traffic, dry run, and DOM rewrite rules.">
   <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
   <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
-  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" sizes="any">
   <link rel="stylesheet" href="assets/styles.css">
 </head>
 <body>
@@ -29,10 +29,7 @@
 <header class="site-header">
   <div class="wrap header-inner">
     <a class="brand" href="index.html" aria-label="Guaita — home">
-      <picture>
-        <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
-        <img src="assets/guaita-wordmark.svg" alt="Guaita" width="116" height="38">
-      </picture>
+      <img src="assets/guaita-logo-vervet.svg" alt="Guaita" width="116" height="44">
     </a>
     <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
     <nav class="site-nav" id="site-nav" aria-label="Main">
@@ -64,9 +61,9 @@
     <section>
       <figure class="wirefigure">
         <img src="assets/screenshots/flows.svg" width="960" height="620"
-             alt="Wireframe of the flows screen: a table of requests with method, path, status, size, time and upstream, plus a header pane for the selected flow.">
-        <figcaption>A layout sketch of the flows table and the header pane. Drawn as a wireframe;
-        this page is not showing a live capture.</figcaption>
+             alt="Wireframe of the Inspector screen: a table of requests with method, name, status, type, size and time, filter chips per resource type, and a pane with Headers, Payload, Preview, Response and Timing tabs.">
+        <figcaption>A layout sketch of the Inspector: the request table with its type filters and the
+        request view beside it. Drawn as a wireframe; this page is not showing a live capture.</figcaption>
       </figure>
 
       <h2 id="flow">What a flow holds</h2>
@@ -78,6 +75,7 @@
           <tbody>
             <tr><td>Method and path</td><td>The request line, with the query string, exactly as the client sent it.</td></tr>
             <tr><td>Status</td><td>The status the client received.</td></tr>
+            <tr><td>Type</td><td>Document, CSS, JS, image, font, media, fetch, WebSocket or other, read from the response. The chips above the table filter by it, the way a browser's network panel does.</td></tr>
             <tr><td>Bytes</td><td>Request and response sizes, as forwarded — not as stored.</td></tr>
             <tr><td>Latency</td><td>Total time, and how much of it was the upstream.</td></tr>
             <tr><td>Upstream outcome</td><td>Which target answered, and whether the connection was reused, retried or failed.</td></tr>
@@ -95,10 +93,10 @@
       and evicts the oldest first. Bodies are held in the flow, not in a database, because there is
       no database: state on disk is JSON, and bodies would be the first thing to get out of hand.</p>
       <div class="note">
-        <strong>Off by default, per host</strong>
-        <p>Inspection is a property of a host, not of the installation. A site with a large video
-        payload can be proxied straight through while the API next to it is inspected, and the
-        difference is visible on the hosts list.</p>
+        <strong>Per host, not global</strong>
+        <p>Inspection is a property of a host. A site with a large video payload can be proxied
+        straight through while the API next to it is inspected, and the switch that decides it sits
+        in the Inspector itself, on the host you are looking at.</p>
       </div>
       <p>The core listens on a Unix socket. nginx selects the host and passes its id in a header, so
       routing never depends on the <code>Host</code> the client sent, and the client cannot choose
@@ -198,10 +196,7 @@
   <div class="wrap">
     <div class="footer-grid">
       <div class="footer-brand">
-        <picture>
-          <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
-          <img src="assets/guaita-wordmark.svg" alt="Guaita" width="104" height="34">
-        </picture>
+        <img src="assets/guaita-logo-vervet.svg" alt="Guaita" width="104" height="39">
         <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
         compiles to static files. One container, one <code>/data</code> volume.</p>
       </div>

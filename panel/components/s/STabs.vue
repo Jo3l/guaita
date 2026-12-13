@@ -13,7 +13,10 @@
         <slot name="actions" />
       </div>
     </div>
-    <div class="s-tabs__content">
+    <!-- The container is only rendered when it holds something: several pages pass their
+         STabPane list as siblings (with `panes` prop driving the bar), and an empty
+         `.s-tabs__content` still costs its `padding: 1rem 0` under the tab row. -->
+    <div v-if="$slots.default" class="s-tabs__content">
       <slot />
     </div>
   </div>

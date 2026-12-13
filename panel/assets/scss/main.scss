@@ -1,6 +1,8 @@
 @charset "utf-8";
 // Visual system ported from TransMule (GPL-3.0, same licensor).
-// Theme tokens, base, S* components and utilities. No layout or custom fonts.
+// Theme tokens, base, S* components and utilities. No layout. The typefaces are the
+// one thing that is not ported: they come from the landing (Inter + Outfit).
+@use "fonts";
 @use "themes";
 @use "base";
 @use "components";

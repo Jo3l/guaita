@@ -151,6 +151,13 @@ onMounted(() => void load());
 <template>
   <div class="page">
     <AppPageHeader :title="$t('streams.title')" :subtitle="$t('streams.subtitle')">
+      <NuxtLink to="/logs?file=stream" class="log-link">
+        <SButton
+          size="sm"
+          icon="mdi-text-box-search-outline"
+          :label="$t('streams.openLog')"
+        />
+      </NuxtLink>
       <SButton
         size="sm"
         variant="primary"

@@ -1,7 +1,112 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-labelledby="guaita-favicon-title">
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!-- The eye of the Guaita g, on its own: the mark the panel shows when its sidebar is
+     collapsed, cropped to the ring so it reads at 16 px. Same geometry as
+     docs/brand/guaita-logo-vervet.svg (ring, sclera, iris, pupil, glints and the two
+     internal eyelids); the colours are the site's Vervet light values.
+
+     The motion is CSS inside the file, so it plays wherever the SVG is rendered as an
+     image: open it in a tab, or use it in an <img>. A browser tab icon is painted from a
+     single frame — Chrome and Firefox rasterise the favicon and do not animate it — so
+     the resting state is a wide-awake eye and the animation is a bonus, never the point. -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="36 46 96 96"
+  width="96"
+  height="96"
+  role="img"
+  aria-labelledby="guaita-favicon-title guaita-favicon-desc"
+>
   <title id="guaita-favicon-title">Guaita</title>
-  <circle cx="16" cy="16" r="11.5" fill="none" stroke="#0f766e" stroke-width="4.5"/>
-  <circle cx="16" cy="16" r="6" fill="#e11d48"/>
-  <circle cx="16" cy="16" r="3.1" fill="#0f172a"/>
-  <circle cx="14" cy="14" r="1.2" fill="#ffffff"/>
+  <desc id="guaita-favicon-desc">The eye of the Guaita mark: a deep teal ring around a white sclera with a coral iris. It looks slowly from side to side and blinks behind an inner eyelid.</desc>
+
+  <style>
+    .ring { fill: none; stroke: #0f766e; stroke-width: 15; }
+    .sclera { fill: #f8fafc; }
+    .iris-outer { fill: #e11d48; }
+    .iris-inner { fill: #f43f5e; }
+    .pupil { fill: #0f172a; }
+    .glint { fill: #ffffff; }
+    .lid { fill: #0f172a; }
+    .lash { fill: none; stroke: #94a3b8; stroke-linecap: round; }
+
+    /* Same timing as the wordmark: the gaze drifts left, centre, right, centre, and the
+       lids close twice per cycle, the upper one tucking its lash behind the ring. */
+    @keyframes faviconLookAround {
+      0%, 27% { transform: translate(0px, 0px); }
+      32%, 47% { transform: translate(-11px, -1px); }
+      52%, 66% { transform: translate(0px, 0px); }
+      71%, 86% { transform: translate(11px, -1px); }
+      91%, 100% { transform: translate(0px, 0px); }
+    }
+
+    @keyframes faviconUpperLid {
+      0%, 42%, 49%, 88%, 95%, 100% { transform: translateY(-64px); }
+      45.5%, 91.5% { transform: translateY(0px); }
+    }
+
+    @keyframes faviconLowerLid {
+      0%, 42%, 49%, 88%, 95%, 100% { transform: translateY(64px); }
+      45.5%, 91.5% { transform: translateY(44px); }
+    }
+
+    .gaze {
+      animation: faviconLookAround 11s ease-in-out infinite;
+      will-change: transform;
+    }
+
+    .lid-up {
+      transform: translateY(-64px);
+      animation: faviconUpperLid 8s ease-in-out infinite;
+      will-change: transform;
+    }
+
+    .lid-down {
+      transform: translateY(64px);
+      animation: faviconLowerLid 8s ease-in-out infinite;
+      will-change: transform;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .gaze, .lid-up, .lid-down { animation: none !important; }
+    }
+  </style>
+
+  <defs>
+    <clipPath id="guaitaFaviconEyeClip">
+      <circle cx="84" cy="94" r="29" />
+    </clipPath>
+
+    <radialGradient id="guaitaFaviconDepth" cx="50%" cy="45%" r="55%">
+      <stop offset="72%" stop-color="#ffffff" stop-opacity="0" />
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0.18" />
+    </radialGradient>
+  </defs>
+
+  <g clip-path="url(#guaitaFaviconEyeClip)">
+    <circle class="sclera" cx="84" cy="94" r="29.5" />
+
+    <g class="gaze">
+      <circle class="iris-outer" cx="84" cy="94" r="15" />
+      <circle class="iris-inner" cx="84" cy="94" r="12.2" />
+      <circle class="pupil" cx="84" cy="94" r="7.4" />
+      <circle class="glint" cx="78.8" cy="88.8" r="3.1" />
+      <circle class="glint" cx="88.8" cy="98.8" r="1.3" opacity="0.9" />
+    </g>
+
+    <circle cx="84" cy="94" r="29" fill="url(#guaitaFaviconDepth)" />
+
+    <g class="lid-up">
+      <path class="lid" d="M 48 58 L 120 58 L 120 112 Q 84 123 48 112 Z" />
+      <path class="lash" d="M 48 112 Q 84 123 120 112" stroke-width="3.5" />
+    </g>
+
+    <g class="lid-down">
+      <path class="lid" d="M 48 68 Q 84 61 120 68 L 120 132 L 48 132 Z" />
+      <path class="lash" d="M 48 68 Q 84 61 120 68" stroke-width="2.5" />
+    </g>
+  </g>
+
+  <!-- The ring last, so its inner edge is the crisp boundary of the sclera. -->
+  <circle class="ring" cx="84" cy="94" r="36" />
 </svg>

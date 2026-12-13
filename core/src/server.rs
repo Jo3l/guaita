@@ -78,6 +78,8 @@ pub struct Config {
     /// `cloudflared` binary; the core supervises it when a tunnel is configured.
     pub cloudflared: String,
     pub capture: usize,
+    /// Bytes kept from an image response: enough to draw it in the inspector.
+    pub capture_image: usize,
     pub max_flows: usize,
     pub max_bytes: usize,
     pub max_decode: usize,
@@ -277,6 +279,7 @@ impl App {
                 config.max_flows,
                 config.max_bytes,
                 config.capture,
+                config.capture_image,
                 config.max_decode,
             )),
             auth: Arc::new(auth),
@@ -1433,6 +1436,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 "hosts_port": app.public_ports().0,
                 "https_port": app.public_ports().1,
                 "capture_bytes": app.flows.capture_limit(),
+                "capture_image_bytes": app.flows.image_capture_limit(),
                 "decode_bytes": app.flows.decode_limit(),
             }),
         ),
@@ -2257,10 +2261,17 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 .and_then(|value| value.parse::<usize>().ok())
                 .unwrap_or(200)
                 .clamp(1, 1000);
+            // A host's own view: the vhost is the first field of the access log and the
+            // `host: "<name>"` tail of an error line. A line that names no host (a reload failure,
+            // a config error) belongs to no host and only shows up in the global view.
+            let host = query_arg(&query, "host").filter(|value| !value.is_empty());
             let path = app.nginx.log_dir().join(name);
             let enabled = app.logging.get().enabled(file);
             let (text, truncated) = read_tail(&path, 512 * 1024);
             let mut all: Vec<&str> = text.lines().collect();
+            if let Some(host) = host {
+                all.retain(|line| line_names_host(file, line, host));
+            }
             let total = all.len();
             if all.len() > lines {
                 all = all.split_off(total - lines);
@@ -2270,6 +2281,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 json!({
                     "file": file,
                     "path": path.display().to_string(),
+                    "host": host,
                     "enabled": enabled,
                     "lines": all,
                     "total": total,
@@ -3507,6 +3519,20 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
     Ok(resp)
 }
 
+/// Whether a log line belongs to one vhost. The access log writes `$host` as its first field; an
+/// error line names the host in a `host: "<name>"` tail, and the ones that carry none (a reload
+/// failure, a startup error) belong to no host and stay in the global view.
+fn line_names_host(file: &str, line: &str, host: &str) -> bool {
+    match file {
+        "access" => line.split(' ').next() == Some(host),
+        "error" => {
+            let needle = format!("host: \"{host}\"");
+            line.contains(&needle)
+        }
+        _ => true,
+    }
+}
+
 /// Last `max_bytes` of a log file, dropping the first partial line when the read starts
 /// in the middle. Missing files are an empty log, not an error: nginx may not have written yet.
 fn read_tail(path: &Path, max_bytes: u64) -> (String, bool) {
@@ -4320,6 +4346,30 @@ mod tests {
         // A client can send whatever it likes up front: nginx appends the real IP at the end.
         let map = headers(&[("x-forwarded-for", "9.9.9.9, 8.8.8.8, 10.0.0.5")]);
         assert_eq!(client_ip_from(&map), "10.0.0.5");
+    }
+
+    #[test]
+    fn a_log_line_belongs_to_the_host_it_names() {
+        let access = "app.example.com 1.2.3.4 - - [13/Dec/2026:15:00:00 +0100] \"GET / HTTP/1.1\" 200 512 0.002 \"-\" \"curl\"";
+        assert!(line_names_host("access", access, "app.example.com"));
+        assert!(!line_names_host("access", access, "other.example.com"));
+        // A line written before the format carried `$host` starts with the client address: it
+        // cannot belong to the host, so it stays in the whole-server view.
+        assert!(!line_names_host(
+            "access",
+            "1.2.3.4 - - [13/Dec/2026:15:00:00 +0100] \"GET / HTTP/1.1\" 200 512",
+            "app.example.com"
+        ));
+
+        let error = "2026/12/13 15:00:00 [error] 25#25: *1 open() failed, request: \"GET /x HTTP/1.1\", host: \"app.example.com\"";
+        assert!(line_names_host("error", error, "app.example.com"));
+        assert!(!line_names_host("error", error, "app.example.co"));
+        // A reload failure names no host: it is not shown as if it were that host's fault.
+        assert!(!line_names_host(
+            "error",
+            "2026/12/13 15:00:00 [emerg] 25#25: unknown directive \"foo\" in /data/nginx/nginx.conf:12",
+            "app.example.com"
+        ));
     }
 
     #[test]

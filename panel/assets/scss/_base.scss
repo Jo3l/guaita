@@ -3,10 +3,13 @@
    ═══════════════════════════════════════════════════════════════════════════ */
 
 $font-family: "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif;
+$font-display: "Outfit", "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif;
 
 html,
 body {
-  font-family: $font-family;
+  /* The tokens live in _themes.scss so a theme can change them; the Sass variables
+     are the fallback for a build that somehow loads base alone. */
+  font-family: var(--s-font-sans, #{$font-family});
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
@@ -61,6 +64,18 @@ a {
 }
 
 /* ── Headings ────────────────────────────────────────────────────────────── */
+/* Every heading wears the display face — Outfit, the same family as the wordmark — and
+   the rest of the interface stays in Inter. Both are shipped with the panel. */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+.title {
+  font-family: var(--s-font-display, #{$font-display});
+}
+
 .title {
   font-weight: 600;
   color: var(--s-text);

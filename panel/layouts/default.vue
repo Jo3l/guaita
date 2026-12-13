@@ -47,7 +47,7 @@ const baseGroups = [
       { to: "/networking", key: "nav.networking", icon: "mdi-lan" },
       { to: "/hosts", key: "nav.hosts", icon: "mdi-server-network" },
       { to: "/access", key: "nav.access", icon: "mdi-shield-account-outline" },
-      { to: "/flows", key: "nav.flows", icon: "mdi-swap-horizontal" },
+      { to: "/inspect", key: "nav.inspect", icon: "mdi-file-search-outline" },
       { to: "/streams", key: "nav.streams", icon: "mdi-transit-connection-variant" },
       { to: "/actions", key: "nav.actions", icon: "mdi-shield-bug-outline" },
       { to: "/firewall", key: "nav.firewall", icon: "mdi-wall-fire" },
@@ -58,7 +58,6 @@ const baseGroups = [
     items: [
       { to: "/certificates", key: "nav.certificates", icon: "mdi-certificate-outline" },
       { to: "/activity", key: "nav.activity", icon: "mdi-history" },
-      { to: "/logs", key: "nav.logs", icon: "mdi-text-box-search-outline" },
       { to: "/monitoring", key: "nav.monitoring", icon: "mdi-chart-timeline-variant" },
       { to: "/users", key: "nav.users", icon: "mdi-account-multiple-outline", adminOnly: true },
       { to: "/settings", key: "nav.settings", icon: "mdi-cog-outline" },

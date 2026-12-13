@@ -17,6 +17,10 @@ const MAX_RATIO: usize = 200;
 pub struct Decoded {
     /// Decoded text. Empty when the result is binary.
     pub text: String,
+    /// Decoded bytes, kept only when the result is binary: that is what an image preview is made
+    /// of, and the text is empty in that case. For text bodies this stays empty, because the panel
+    /// reads `text` and the bytes would only be a second copy.
+    pub data: Vec<u8>,
     pub bytes: usize,
     /// The result is not reasonable UTF-8 text.
     pub binary: bool,
@@ -29,6 +33,7 @@ impl Decoded {
     fn empty(error: Option<String>) -> Self {
         Self {
             text: String::new(),
+            data: Vec::new(),
             bytes: 0,
             binary: false,
             truncated: false,
@@ -173,15 +178,17 @@ fn read_capped(reader: &mut dyn Read, limit: usize) -> Stage {
 /// Text if it is UTF-8 without control characters, binary otherwise.
 fn classify(bytes: Vec<u8>, truncated: bool) -> Decoded {
     let len = bytes.len();
-    let Ok(text) = String::from_utf8(bytes) else {
+    let Ok(text) = std::str::from_utf8(&bytes) else {
         return Decoded {
             text: String::new(),
+            data: bytes,
             bytes: len,
             binary: true,
             truncated,
             error: None,
         };
     };
+    let text = text.to_owned();
     let control = text
         .chars()
         .filter(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
@@ -189,6 +196,7 @@ fn classify(bytes: Vec<u8>, truncated: bool) -> Decoded {
     if control > 0 || text.contains('\u{0}') {
         return Decoded {
             text: String::new(),
+            data: bytes,
             bytes: len,
             binary: true,
             truncated,
@@ -197,6 +205,7 @@ fn classify(bytes: Vec<u8>, truncated: bool) -> Decoded {
     }
     Decoded {
         text,
+        data: Vec::new(),
         bytes: len,
         binary: false,
         truncated,

@@ -1,0 +1,35 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   TYPEFACES — Inter reads, Outfit heads. Both ship inside the panel.
+   ═══════════════════════════════════════════════════════════════════════════
+
+   The landing already pairs these two: Inter for the reading text and Outfit for
+   the headings, which is the family closest to the drawn wordmark (single-storey
+   `a`, circular bowl, `t` with a curved foot). The panel used to name Inter in
+   its stack without ever shipping it, so it fell back to Helvetica/Arial.
+
+   They are the SIL Open Font License 1.1 releases from Google Fonts, copied into
+   assets/fonts/ together with their notices, which live in public/fonts/ so the
+   built panel carries them next to the font files. They are not covered by
+   GPL-3.0-only: OFL keeps its own terms, so the licence text travels with the
+   fonts and must keep shipping with them.
+
+   The URLs are relative to this file and Vite resolves them at build time: it
+   copies and hashes the woff2 into _nuxt/ with the panel's baseURL, so nothing
+   here assumes the site root. Do not switch to a CDN: the panel runs on a box
+   that may have no route out, and the landing makes the same promise. */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../fonts/inter-var-latin.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Outfit";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../fonts/outfit-var-latin.woff2") format("woff2");
+}

@@ -1,4 +1,9 @@
 // https://nuxt.com/docs/api/configuration/nuxt-config
+// The panel lives at /admin/ and the API at /admin/api/ (same origin, no CORS). Public files
+// are served under the same prefix, so the favicon URL is derived from it instead of being
+// written twice.
+const BASE_URL = "/admin/";
+
 export default defineNuxtConfig({
   compatibilityDate: "2025-01-01",
   ssr: false,
@@ -37,11 +42,14 @@ export default defineNuxtConfig({
 
   // The panel lives at /admin/ and the API at /admin/api/ (same origin, no CORS).
   app: {
-    baseURL: "/admin/",
+    baseURL: BASE_URL,
     head: {
       title: "Guaita",
       meta: [{ name: "viewport", content: "width=device-width, initial-scale=1" }],
-      link: [{ rel: "icon", href: "data:," }],
+      // The eye of the g, the same file the landing serves: the ring stays put and the iris
+      // looks around and blinks. It is a real favicon now, so the tab is recognisable instead
+      // of the empty data: URI that used to suppress the browser's default request.
+      link: [{ rel: "icon", type: "image/svg+xml", href: `${BASE_URL}favicon.svg` }],
       script: [
         {
           // Client-only build: without this the first paint has no `--s-*` variables at

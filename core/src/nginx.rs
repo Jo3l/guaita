@@ -510,8 +510,14 @@ impl NginxConfig {
         line!("    include /etc/nginx/mime.types;");
         line!("    default_type application/octet-stream;");
         if logging.access {
+            // `$host` goes first so the panel can show one host's lines without guessing: this is
+            // the name the client asked for, before any redirect. The rest is `combined` plus the
+            // request time.
             line!(
-                "    access_log {};",
+                "    log_format guaita_access '$host $remote_addr - $remote_user [$time_local] \"$request\" $status $body_bytes_sent $request_time \"$http_referer\" \"$http_user_agent\"';"
+            );
+            line!(
+                "    access_log {} guaita_access;",
                 self.log_dir().join("nginx-access.log").display()
             );
         }

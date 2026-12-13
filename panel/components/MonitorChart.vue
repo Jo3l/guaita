@@ -71,6 +71,22 @@ const peak = computed(() => {
 
 const hasData = computed(() => props.labels.length > 1 && peak.value > 0);
 
+/// The minutes that actually hold a sample. A window that starts before the first
+/// record — or ends after the last one — is not "traffic 0": drawing it as zero paints a
+/// flat run into a vertical cliff at the first (and last) real minute, which reads as a
+/// cut across the chart. Everything is drawn only between these two indexes.
+const sampleSpan = computed(() => {
+  let from = -1;
+  let to = -1;
+  props.labels.forEach((_, index) => {
+    const has = props.series.some((serie) => typeof serie.values[index] === "number" && Number.isFinite(serie.values[index]));
+    if (!has) return;
+    if (from < 0) from = index;
+    to = index;
+  });
+  return from < 0 ? null : { from, to };
+});
+
 function x(index: number): number {
   const span = Math.max(1, props.labels.length - 1);
   return pad + (index / span) * (width - pad * 2);
@@ -80,21 +96,24 @@ function y(value_: number): number {
   return props.height - pad - (value_ / Math.max(1, peak.value)) * (props.height - pad * 2);
 }
 
-const lines = computed(() =>
-  props.series.map((serie) => {
+const lines = computed(() => {
+  const range = sampleSpan.value;
+  if (!range) return [];
+  return props.series.map((serie) => {
     const parts: string[] = [];
     let open = false;
-    serie.values.forEach((item, index) => {
+    for (let index = range.from; index <= range.to; index++) {
+      const item = serie.values[index];
       if (typeof item !== "number" || !Number.isFinite(item)) {
         open = false;
-        return;
+        continue;
       }
       parts.push(`${open ? "L" : "M"}${x(index).toFixed(1)},${y(item).toFixed(1)}`);
       open = true;
-    });
+    }
     return { name: serie.name, color: serie.color, d: parts.join(" ") };
-  }),
-);
+  });
+});
 
 /// A minute that stands alone (before or after a gap) has no line to draw: a dot keeps it
 /// visible instead of leaving the panel empty on a quiet proxy.
@@ -111,6 +130,11 @@ const dots = computed(() => {
 });
 
 const areas = computed(() => {
+  const range = sampleSpan.value;
+  if (!range) return [];
+  const indexes: number[] = [];
+  for (let index = range.from; index <= range.to; index++) indexes.push(index);
+
   let previous = props.labels.map(() => 0);
   // A class that never appeared would draw its stroke along the top of the stack, which
   // reads as traffic that did not happen. It stays in the legend and out of the chart.
@@ -118,11 +142,14 @@ const areas = computed(() => {
     const top = props.labels.map((_, index) => previous[index] + value(serie.values[index]));
     const bottom = previous;
     previous = top;
-    const up = top.map((item, index) => `${index === 0 ? "M" : "L"}${x(index).toFixed(1)},${y(item).toFixed(1)}`).join(" ");
-    const down = bottom
-      .map((item, index) => ({ item, index }))
+    // Up along the top of this band, then back along the one below it, then closed: the
+    // left and right edges are vertical, so the fill never runs a diagonal to a corner.
+    const up = indexes
+      .map((index, position) => `${position === 0 ? "M" : "L"}${x(index).toFixed(1)},${y(top[index]).toFixed(1)}`)
+      .join(" ");
+    const down = [...indexes]
       .reverse()
-      .map(({ item, index }) => `L${x(index).toFixed(1)},${y(item).toFixed(1)}`)
+      .map((index) => `L${x(index).toFixed(1)},${y(bottom[index]).toFixed(1)}`)
       .join(" ");
     return { name: serie.name, color: serie.color, d: `${up} ${down} Z` };
   }).filter((area) => {

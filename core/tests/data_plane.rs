@@ -94,6 +94,7 @@ async fn start_core_as(
         public_ip: None,
         cloudflared: "/nonexistent/cloudflared".to_string(),
         capture: 64 * 1024,
+        capture_image: 256 * 1024,
         max_flows: 100,
         max_bytes: 8 * 1024 * 1024,
         max_decode: 1024 * 1024,

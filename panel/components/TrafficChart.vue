@@ -34,8 +34,14 @@ const width = 1000;
 const height = 180;
 const pad = 10;
 
-// The right edge is the current minute, so a quiet half hour does not stretch the line.
-const end = computed(() => Math.ceil(Date.now() / 60_000) * 60);
+// The right edge is the current minute, so the newest sample lands on it instead of
+// stopping 15 px short (that gap read as the line being cut before the axis). If the
+// snapshot holds something newer, the chart follows it.
+const end = computed(() => {
+  const minute = Math.floor(Date.now() / 60_000) * 60;
+  const newest = props.points.length ? Math.max(...props.points.map((point) => point.t)) : minute;
+  return Math.max(minute, newest);
+});
 // If the snapshot holds less than the requested window (fresh install), start at the
 // oldest sample instead of squeezing the line into the right edge.
 const start = computed(() => {
@@ -61,9 +67,16 @@ const path = computed(() =>
     .join(" "),
 );
 
-const area = computed(() =>
-  path.value ? `${path.value} L${width - pad},${height - pad} L${pad},${height - pad} Z` : "",
-);
+const area = computed(() => {
+  if (!path.value) return "";
+  const base = height - pad;
+  const first = props.points[0];
+  const last = props.points[props.points.length - 1];
+  // Down from the last sample, along the baseline to the first one, and up again: the end
+  // of the series gets a vertical edge instead of the diagonal that closing to the padded
+  // corners drew, and the start gets the same treatment.
+  return `${path.value} L${x(last.t).toFixed(1)},${base} L${x(first.t).toFixed(1)},${base} Z`;
+});
 
 function clock(seconds: number) {
   return new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });

@@ -175,6 +175,49 @@ and the 428 challenge brings it back if the cookie was revoked or expired in the
 A passkey goes further — password *and* code replaced by the device — and needs HTTPS with a
 domain name, never an IP. Both can coexist: password + code stays as the way back in.
 
+## The inspector
+
+**Inspector** (formerly *Flows*) reads the traffic the core captured for one host, the way a
+browser's developer tools do. Pick a host, then a visitor; the list is Chrome's Network panel —
+method, name, status, type, size and time — with a filter per resource type (`Doc`, `CSS`, `JS`,
+`Img`, `Font`, `Media`, `Fetch`, `WS`, `Other`) and a text filter on the path. Assets are ordinary
+requests here: a page and its CSS, JS and images are all rows, and the type chips are what separates
+them.
+
+The detail pane carries the same tabs as that panel:
+
+| Tab | What it shows |
+|---|---|
+| **Headers** | request URL, method, status and MIME type, remote address, total time, then the response and request headers |
+| **Payload** | the query string, key by key, and the request body (decoded when it was compressed) |
+| **Preview** | HTML rendered in a sandbox **without scripts**; images and SVGs drawn as they are; JS, CSS and JSON re-indented and coloured; any other binary body says so |
+| **Response** | the raw body, with its encoding, truncation and decode errors |
+| **Timing** | total time, request and response bytes, how much of the body is held in memory |
+
+Next to the host selector there is the **inspection switch**. It is the host's own `inspect` flag:
+it saves on change, locks while the write is in flight and goes back where the server has it if the
+write fails. With inspection **off** nginx goes straight to the app, so nothing is captured for that
+host, the page says so, and the rules that need the response (`Block`, `Status`, `Redirect`, `Dom`)
+do not run. Turning it on is what fills this page.
+
+## Logs, per host
+
+Every host has its own **Logs** tab, and it opens on the **error log**: a host page is opened
+because something is wrong. The second view is the access log, filtered to that host.
+
+The access log now starts with the vhost, so a line belongs to exactly one host (`$host`, the name
+the client asked for, before any redirect); `/data/logs/nginx-access.log` therefore looks like
+`app.ejemplo.com 203.0.113.7 - - [13/Dec/2026:15:00:00 +0000] "GET / HTTP/1.1" 200 512 0.003 "-" "curl"`.
+Lines written before this change have no vhost and only show in the whole-server view.
+
+An error line is attributed through its `host: "<name>"` tail. The ones that name no host — a reload
+failure, an error at startup — belong to no host on purpose: they stay in the whole-server log
+(`/logs`, also linked from the Streams page for the layer-4 log) so they are never mistaken for one
+host's problem.
+
+`GET /api/logs?file=access|error&host=<name>` is the endpoint behind the tab; without `host` it
+returns the file whole, which is what the old global page does.
+
 ## Cloudflare Tunnel
 
 When the router sits behind CGNAT or there is no port to open, the core supervises `cloudflared`

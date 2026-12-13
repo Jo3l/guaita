@@ -2,7 +2,27 @@
 
 Static site for the project: plain HTML5, one stylesheet, one small script. There is no build step,
 no framework, no package manager, no analytics and no request to any third-party host. It works from
-`file://`, from a LAN web server, or from GitHub Pages, offline.
+`file://`, from a LAN web server, or from GitHub Pages, offline — the two typefaces ship inside
+`assets/fonts/` rather than being fetched from a font CDN.
+
+## Typefaces
+
+- **Inter** sets the reading text (body, leads, buttons, tables); **Outfit** sets the headings and
+  the large type only. Both are variable files, latin subset, served from this origin.
+- Outfit is not a guess: the wordmark in `docs/brand/` is drawn, not typeset (the letters are
+  strokes: monoline, 15 units on a 66-unit x-height, single-storey `a`, circular bowl, `t` with a
+  curved foot). Measured against twelve geometric candidates on ink ratios (a/u/t/i width and
+  height relative to the x-height) Outfit is the closest by a clear margin — 0.31 against 0.51 for
+  Poppins and 0.74 for Montserrat, whose two-storey `a` is what made the headings look unrelated to
+  the logo. It is still an approximation: no font ships the eye inside the `g`.
+- They are the SIL Open Font License 1.1 releases, copied from Google Fonts; the licence text and the
+  copyright line of each project sit next to the files (`assets/fonts/OFL-*.txt`). The fonts are not
+  covered by the site's GPL-3.0-only: OFL keeps its own terms, which is why the notice travels with
+  them.
+- Regenerating them: `curl` the `css2` endpoint with a desktop user agent, take the `latin` block's
+  `woff2` URL for each family, and drop it in with the name the stylesheet expects. Do not switch to
+  a `<link>` to `fonts.googleapis.com`: that is a third-party request, and the footer says there are
+  none.
 
 ## Preview locally
 
@@ -64,9 +84,10 @@ site/
 └── assets/
     ├── styles.css        the only stylesheet
     ├── site.js           menu + benchmark table, nothing else
+    ├── hero-canvas.js    the animated halftone band behind the landing hero
+    ├── fonts/            Inter + Outfit variable woff2 (latin) and their OFL notices
     ├── bench.json        results, written by the benchmark harness
-    ├── favicon.svg
-    ├── guaita-wordmark.svg   static wordmark used in the header and footer
+    ├── favicon.svg       the eye of the g, alone: the mark of the collapsed sidebar
     ├── guaita-logo-vervet.svg  brand asset, copied from docs/brand/
     ├── guaita-logo-light.svg   brand asset, copied from docs/brand/
     └── screenshots/      four wireframe SVGs (layout sketches, not captures)
@@ -91,6 +112,32 @@ object with the columns the page renders:
 
 Append objects to `runs` and reload the page. Nothing on the site invents a number: if the file is
 missing or cannot be read, the table says so and the methodology above it stays readable.
+
+## The landing hero
+
+`index.html` opens on a dark band (`section.hero.hero-canvas`) that carries the animated field and then
+gives way to the page background; every other page keeps the plain light hero, so the effect never
+sits under a paragraph or next to a form.
+
+- `assets/hero-canvas.js` paints it: a silk fold sampled from 3D simplex noise, with a lattice of RGB
+  triads riding on top. On a crest the three phosphors converge and bloom; on the slope they part and
+  each one shows alone, which is what gives the band its iridescent shimmer. It is first-party and
+  self-contained — no library, no font, no network call — because the footer promises no third-party
+  scripts.
+- The band dissolves through a **mask** on the canvas plus the same colour ramp in the section's own
+  `background`; both read `var(--snow)`, so the foot of the hero is the page background in the light
+  scheme and `#0b1220` in the dark one. A white overlay was tried first and left a grey film over the
+  dots, because dots at 40 % opacity over white are fog.
+- The scrim (`section.hero-canvas::before`) keeps the crests from washing out the headline: the type
+  column sits on a gradient of the band's own colour with alpha, so contrast does not depend on which
+  frame you catch. Measured against the worst pixel behind each block, with the text hidden:
+  **13:1** for the headline, **10:1** for the lead, **5.5:1** for the fine print (mobile 16 / 12 / 9).
+  Before it, the lead line sat on 226,232,240 — 1:1, unreadable.
+- Behaviour, all of it in the script: it sizes to its own box (`ResizeObserver`), stops when it leaves
+  the viewport or the tab is hidden, paints one still frame when `prefers-reduced-motion: reduce` is
+  set, and thins the lattice out if frames start costing more than ~25 ms.
+- Without JavaScript the canvas is empty and the section's gradient shows: dark band, same layout,
+  nothing broken.
 
 ## The images
 
