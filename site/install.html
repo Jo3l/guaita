@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Install Guaita — one container, one volume</title>
+  <meta name="description" content="docker run or compose, the ports and environment variables, the /data volume layout, first login, HTTPS for the panel, upgrading and a one-command backup.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/install.html">
+  <meta name="theme-color" content="#f8fafc">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="Install Guaita — one container, one volume">
+  <meta property="og:description" content="docker run or compose, the ports and environment variables, the /data volume layout, first login, HTTPS for the panel, upgrading and a one-command backup.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/install.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Install Guaita — one container, one volume">
+  <meta name="twitter:description" content="docker run or compose, the ports and environment variables, the /data volume layout, first login, HTTPS for the panel, upgrading and a one-command backup.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="index.html" aria-label="Guaita — home">
+      <picture>
+        <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+        <img src="assets/guaita-wordmark.svg" alt="Guaita" width="116" height="38">
+      </picture>
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="features.html">Features</a></li>
+          <li><a href="inspector.html">Inspector</a></li>
+          <li><a href="enterprise.html">Enterprise</a></li>
+          <li><a href="security.html">Security</a></li>
+          <li><a href="install.html" aria-current="page">Install</a></li>
+          <li><a href="router.html">RouterOS</a></li>
+          <li><a href="benchmarks.html">Benchmarks</a></li>
+          <li><a href="docs/index.html">Docs</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap">
+    <div class="page-head">
+      <h1>Install in one container</h1>
+      <p class="lead">Guaita ships as a single image that contains nginx, the core and the compiled
+      panel. There is no database to create, no runtime to install and no second service to keep
+      alive. If you can run Docker, you can run this.</p>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <section>
+      <h2 id="requirements">Before you start</h2>
+      <ul>
+        <li>A Linux host with Docker, on <code>amd64</code>, <code>arm64</code> or 32-bit
+        <code>arm/v7</code>. Docker picks the right variant from the same tag.</li>
+        <li>Ports <strong>80</strong> and <strong>443</strong> free for the sites you will proxy, and
+        <strong>8090</strong> reachable from your network for the panel.</li>
+        <li>A DNS record for each hostname, already pointing at the server. Let's Encrypt answers over
+        HTTP-01, so the name has to resolve before a certificate can be issued.</li>
+        <li>About 40 MB of memory at rest, plus whatever <code>/data</code> grows to: certificates,
+        history and logs.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2 id="run">Run it</h2>
+      <pre><code>docker run -d --name guaita \
+  --restart unless-stopped \
+  -p 80:80 -p 443:443 -p 8090:8090 \
+  -v guaita-data:/data \
+  ghcr.io/jo3l/guaita:latest</code></pre>
+      <p>Then open <code>http://&lt;server&gt;:8090/admin/</code>. The first screen asks for the
+      administrator account: an email and a password. Nothing is preconfigured and there is no default
+      password to forget.</p>
+      <div class="note warn">
+        <strong>The panel speaks plain HTTP on purpose</strong>
+        <p>A broken certificate on the administration port would lock you out of the software that
+        issues certificates. Keep <code>8090</code> on your network — bind it to a LAN address with
+        <code>-p 192.168.1.10:8090:8090</code> if the machine is exposed — and read the section on
+        serving the panel over TLS below.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="compose">The same thing with compose</h2>
+      <p>Save as <code>compose.yml</code> and run <code>docker compose up -d</code>.</p>
+      <pre><code>services:
+  guaita:
+    image: ghcr.io/jo3l/guaita:latest
+    container_name: guaita
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8090:8090"
+    volumes:
+      - guaita-data:/data
+
+volumes:
+  guaita-data:</code></pre>
+      <p>Nothing else is required. A <code>healthcheck</code> is not necessary either: the panel
+      reports the core's state on the dashboard, and the container's log carries the reload result of
+      every change.</p>
+    </section>
+
+    <section>
+      <h2 id="ports">Ports</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Port</th><th scope="col">Variable</th><th scope="col">What listens there</th></tr></thead>
+          <tbody>
+            <tr><td><code>8090</code></td><td><code>GUAITA_ADMIN_PORT</code></td><td>The panel and the JSON API, plain HTTP. A startup value: changing it means recreating the container.</td></tr>
+            <tr><td><code>80</code></td><td><code>GUAITA_HOSTS_PORT</code></td><td>HTTP virtual hosts and the ACME HTTP-01 challenge. Changing it later is done in Networking and goes through the same validated reload.</td></tr>
+            <tr><td><code>443</code></td><td><code>GUAITA_HTTPS_PORT</code></td><td>HTTPS virtual hosts.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The public ports in <code>/data/network.json</code> win over the environment once they have
+      been edited in Networking; the variables are only the initial value.</p>
+    </section>
+
+    <section>
+      <h2 id="env">Environment variables</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">What it is</th></tr></thead>
+          <tbody>
+            <tr><td><code>GUAITA_DATA_DIR</code></td><td><code>/data</code></td><td>All state. Mount a volume here.</td></tr>
+            <tr><td><code>GUAITA_ADMIN_PORT</code></td><td><code>8090</code></td><td>Panel and API.</td></tr>
+            <tr><td><code>GUAITA_HOSTS_PORT</code></td><td><code>80</code></td><td>HTTP hosts and challenges.</td></tr>
+            <tr><td><code>GUAITA_HTTPS_PORT</code></td><td><code>443</code></td><td>HTTPS hosts.</td></tr>
+            <tr><td><code>GUAITA_PANEL_DIR</code></td><td><code>/usr/share/guaita/panel</code></td><td>The compiled panel served from disk.</td></tr>
+            <tr><td><code>GUAITA_API_ADDR</code></td><td><code>127.0.0.1:3080</code></td><td>The core's internal API; not published.</td></tr>
+            <tr><td><code>GUAITA_ACME_DIRECTORY</code></td><td>Let's Encrypt production</td><td>Point it at staging or a local ACME server while testing.</td></tr>
+            <tr><td><code>GUAITA_ACME_CA</code></td><td>empty</td><td>An extra root for ACME, for a private CA or a test server.</td></tr>
+            <tr><td><code>GUAITA_PUBLIC_IP</code></td><td>detected</td><td>The address shown in the topology diagram. Set it when detection cannot see the truth: CGNAT, a tunnel, a hostname.</td></tr>
+            <tr><td><code>GUAITA_PUBLIC_URL</code></td><td>empty</td><td>Base for links in email.</td></tr>
+            <tr><td><code>GUAITA_TUNNEL</code></td><td><code>/data/tunnel.json</code></td><td>Tunnel preferences and token, mode <code>0600</code>.</td></tr>
+            <tr><td><code>GUAITA_CLOUDFLARED</code></td><td><code>cloudflared</code></td><td>The tunnel binary the core supervises when a token is saved.</td></tr>
+            <tr><td><code>RUST_LOG</code></td><td><code>guaita=info,info</code></td><td>Log level of the core.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="data">The volume</h2>
+      <p>Everything lives under <code>/data</code>. It is the only thing to back up and the only
+      thing to keep when you replace the container.</p>
+      <pre><code>/data
+├── hosts.json          virtual hosts
+├── rules.json          rules and their per-host bindings
+├── access.json         users and access lists
+├── streams.json        TCP and UDP proxies
+├── network.json        public ports and interfaces
+├── auth.json           the panel account (argon2)
+├── bans.json           active bans and strike counters
+├── ban-history.json    bans that expired or were lifted
+├── stats.json          per-minute series, per host
+├── certs/&lt;id&gt;/         fullchain.pem and privkey.pem
+├── acme/               ACME account and HTTP-01 challenges
+├── nginx/              the rendered configuration
+├── history/            versions of each host
+└── logs/               access, error and stream logs</code></pre>
+      <p>The core is the only writer of <code>nginx/</code>. Editing those files by hand does not
+      survive the next change, and the next change is the one that will overwrite what you fixed.</p>
+    </section>
+
+    <section>
+      <h2 id="first-host">Your first host</h2>
+      <ol class="steps">
+        <li>
+          <h3>Create the account</h3>
+          <p>Open <code>http://&lt;server&gt;:8090/admin/</code>, enter an email and a password. The
+          password is stored as an argon2id hash. Add a TOTP code from any authenticator app, or a
+          passkey later — a passkey needs HTTPS with a name, never an IP.</p>
+        </li>
+        <li>
+          <h3>Add the host</h3>
+          <p>Hosts → Add host. The hostname is the name clients type; the target is where the
+          application listens, for example <code>http://192.168.1.20:3000</code>. Leave inspection off
+          until you want to watch the traffic.</p>
+        </li>
+        <li>
+          <h3>Turn TLS on</h3>
+          <p>A self-signed certificate is written immediately so the host works, and ACME takes over
+          as soon as the challenge can be answered. Both happen in the same transaction as the config
+          change.</p>
+        </li>
+        <li>
+          <h3>Check it</h3>
+          <p>Open the name in a browser. The hosts row shows the certificate state and the protection
+          summary; the Monitoring tab shows the first requests within a minute.</p>
+        </li>
+      </ol>
+      <p><a class="btn btn-ghost" href="docs/getting-started.html">Detailed walkthrough</a>
+      <a class="btn btn-ghost" href="docs/hosts.html">Every host setting</a></p>
+    </section>
+
+    <section>
+      <h2 id="panel-tls">Serving the panel over HTTPS</h2>
+      <p>Do not put a certificate on the administration port. Create a normal host pointing at
+      <code>http://127.0.0.1:8090</code> with inspection off, give it a name, TLS, an access list and
+      — if you like — forward auth. nginx proxies to itself, and the plain listener stays as the way
+      back in.</p>
+      <pre><code>Hostname:   panel.example.com
+Target:     http://127.0.0.1:8090
+Inspect:    off
+TLS:        on (Let's Encrypt)
+Access:     allow 192.168.0.0/16, or basic auth
+</code></pre>
+      <p>That host is recognised as the panel's own, so a ban never cuts it for local networks. A
+      public address that got itself banned is still refused there.</p>
+    </section>
+
+    <section>
+      <h2 id="upgrade">Upgrading</h2>
+      <pre><code>docker pull ghcr.io/jo3l/guaita:latest
+docker stop guaita &amp;&amp; docker rm guaita
+<span class="c"># then run the same docker run as before, with the same volume</span></code></pre>
+      <p>The configuration is regenerated on start, so a new image does not inherit a broken render:
+      if the generated config does not pass validation, nginx comes up on the minimal emergency
+      template and the panel stays reachable so you can fix it.</p>
+      <p>The panel watches the registry the image came from and tells you when a version tag above the
+      running one exists. It never updates anything by itself: replacing the image needs the Docker
+      daemon, which lives outside this container, and handing the panel that socket would make it root
+      on the host.</p>
+      <div class="note">
+        <strong>Pinned tags are a decision, not a mistake</strong>
+        <p><code>latest</code>, <code>main</code> and <code>sha-…</code> tags move and are ignored by
+        the check. If you pin a version on purpose, the notice stays quiet.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="backup">Backup</h2>
+      <p>Copy <code>/data</code>. That is the whole backup: hosts, rules, access lists, certificates,
+      the panel account, bans and history. Restoring it into a fresh container brings the installation
+      back exactly, because nothing else is kept anywhere.</p>
+      <pre><code>docker run --rm -v guaita-data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/guaita-$(date +%F).tar.gz -C /data .</code></pre>
+    </section>
+
+    <section>
+      <h2 id="next">Where to go next</h2>
+      <div class="grid grid-3">
+        <div class="card">
+          <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3"/></svg></div>
+          <h3>On a MikroTik router</h3>
+          <p>The arm/v7 image runs as a RouterOS container on devices that support containers.</p>
+          <p><a class="card-link" href="router.html">RouterOS guide</a></p>
+        </div>
+        <div class="card">
+          <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 6.2v5.1c0 4.4 3.1 8.2 7.5 9.2 4.4-1 7.5-4.8 7.5-9.2V6.2L12 3Z"/><path d="m8.8 12 2.2 2.2 4.2-4.4"/></svg></div>
+          <h3>Hardening</h3>
+          <p>Access lists, mTLS, forward auth and where each ban is enforced.</p>
+          <p><a class="card-link" href="security.html">Security model</a></p>
+        </div>
+        <div class="card">
+          <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H10a2 2 0 0 1 2 2v13a2 2 0 0 0-2-2H4V5.5Z"/><path d="M20 5.5A1.5 1.5 0 0 0 18.5 4H14a2 2 0 0 0-2 2v13a2 2 0 0 1 2-2h6V5.5Z"/></svg></div>
+          <h3>The wiki</h3>
+          <p>Hosts, TLS, rules, bans, streams and the API, each on its own page.</p>
+          <p><a class="card-link" href="docs/index.html">Documentation</a></p>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <picture>
+          <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+          <img src="assets/guaita-wordmark.svg" alt="Guaita" width="104" height="34">
+        </picture>
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="features.html">Feature set</a></li>
+            <li><a href="inspector.html">Traffic inspector</a></li>
+            <li><a href="enterprise.html">Enterprise & API</a></li>
+            <li><a href="security.html">Security model</a></li>
+            <li><a href="benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="docs/getting-started.html">Getting started</a></li>
+            <li><a href="docs/hosts.html">Hosts</a></li>
+            <li><a href="docs/tls.html">TLS & certificates</a></li>
+            <li><a href="docs/rules.html">Rules</a></li>
+            <li><a href="docs/bans.html">Bans</a></li>
+            <li><a href="docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="install.html">Install</a></li>
+            <li><a href="router.html">MikroTik RouterOS</a></li>
+            <li><a href="docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="assets/site.js" defer></script>
+</body>
+</html>

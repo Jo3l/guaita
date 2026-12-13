@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 620" width="960" height="620" role="img" aria-labelledby="monitoring-title monitoring-desc">
+  <title id="monitoring-title">Monitoring — wireframe layout sketch</title>
+  <desc id="monitoring-desc">A hand-drawn wireframe of the Guaita panel: grey placeholder blocks, dashed outlines and a WIREFRAME badge. It is a layout sketch, not a screenshot of the running application.</desc>
+  <rect width="960" height="620" rx="14" fill="#f8fafc"/>
+<rect x="0" y="0" width="960" height="620" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="0" y="0" width="960" height="46" rx="14" fill="#f8fafc"/>
+<rect x="0" y="32" width="960" height="14" fill="#f8fafc"/>
+<line x1="0" y1="46" x2="960" y2="46" stroke="#e2e8f0"/>
+<circle cx="24" cy="23" r="4" fill="#e2e8f0"/>
+<circle cx="40" cy="23" r="4" fill="#e2e8f0"/>
+<circle cx="56" cy="23" r="4" fill="#e2e8f0"/>
+<text x="88" y="27" font-size="12" fill="#334155" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Guaita · Monitoring</text>
+<text x="800" y="27" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">monitoring</text>
+<rect x="820" y="13" width="116" height="20" rx="10" fill="#fff1f2" stroke="#e11d48" stroke-width="1"/>
+<text x="878" y="27" font-size="9" fill="#e11d48" font-weight="600" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">WIREFRAME</text>
+  <line x1="196" y1="46" x2="196" y2="574" stroke="#e2e8f0"/>
+<rect x="24" y="74" width="96" height="10" rx="3" fill="#cbd5e1"/>
+<rect x="24" y="90" width="64" height="8" rx="3" fill="#e2e8f0"/>
+<text x="28" y="123" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Overview</text>
+<text x="28" y="157" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Hosts</text>
+<rect x="14" y="174" width="168" height="26" rx="6" fill="#ecfdf7"/>
+<rect x="14" y="174" width="3" height="26" rx="2" fill="#0f766e"/>
+<text x="28" y="191" font-size="11" fill="#0f766e" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Monitoring</text>
+<text x="28" y="225" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Flows</text>
+<text x="28" y="259" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Rules</text>
+<text x="28" y="293" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Firewall</text>
+<text x="28" y="327" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Streams</text>
+<text x="28" y="361" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Settings</text>
+<rect x="14" y="524" width="168" height="34" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 3"/>
+<text x="28" y="546" font-size="9" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">operator · signed in</text>
+  <text x="224" y="84" font-size="18" fill="#334155" font-weight="600" text-anchor="start" font-family="-apple-system, Segoe UI, Roboto, sans-serif">Monitoring</text>
+  <rect x="224" y="96" width="340" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="224" y="118" width="168" height="66" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="238" y="140" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Requests / min</text>
+  <rect x="238" y="152" width="54" height="18" rx="3" fill="#cbd5e1"/>
+  <rect x="405" y="118" width="168" height="66" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="419" y="140" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">p50</text>
+  <rect x="419" y="152" width="54" height="18" rx="3" fill="#cbd5e1"/>
+  <rect x="586" y="118" width="168" height="66" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="600" y="140" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">p95</text>
+  <rect x="600" y="152" width="54" height="18" rx="3" fill="#cbd5e1"/>
+  <rect x="224" y="200" width="712" height="214" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="240" y="224" font-size="10" fill="#334155" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Requests per minute · last 24 h</text>
+  <rect x="820" y="212" width="40" height="18" rx="9" fill="#ecfdf7" stroke="#0f766e" stroke-width="1"/><text x="840.0" y="225" font-size="10" fill="#0f766e" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">p50</text>
+  <rect x="868" y="212" width="40" height="18" rx="9" fill="#f8fafc" stroke="#94a3b8" stroke-width="1"/><text x="888.0" y="225" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">p95</text>
+  <line x1="240" y1="244" x2="910" y2="244" stroke="#e2e8f0" stroke-dasharray="2 4"/>
+  <line x1="240" y1="276" x2="910" y2="276" stroke="#e2e8f0" stroke-dasharray="2 4"/>
+  <line x1="240" y1="308" x2="910" y2="308" stroke="#e2e8f0" stroke-dasharray="2 4"/>
+  <line x1="240" y1="340" x2="910" y2="340" stroke="#e2e8f0" stroke-dasharray="2 4"/>
+  <line x1="240" y1="372" x2="910" y2="372" stroke="#e2e8f0" stroke-dasharray="2 4"/>
+  <polyline fill="none" stroke="#0f766e" stroke-width="2" points="240,392 290,360 340,372 390,322 440,336 490,300 540,318 590,292 640,306 690,276 740,300 790,272 840,288 890,308 910,318"/>
+  <polyline fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 4" points="240,410 290,378 340,390 390,340 440,354 490,318 540,336 590,310 640,324 690,294 740,318 790,290 840,306 890,326 910,336"/>
+  <text x="240" y="406" font-size="9" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">00:00</text>
+  <text x="560" y="406" font-size="9" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">12:00</text>
+  <text x="884" y="406" font-size="9" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">23:59</text>
+  <rect x="224" y="428" width="460" height="132" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="240" y="450" font-size="10" fill="#334155" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Busiest hosts</text>
+  <rect x="240" y="468" width="96" height="7" rx="3" fill="#cbd5e1"/>
+  <rect x="348" y="468" width="40" height="7" rx="3" fill="#85ced1"/>
+  <rect x="560" y="468" width="30" height="7" rx="3" fill="#e2e8f0"/>
+  <rect x="240" y="490" width="96" height="7" rx="3" fill="#cbd5e1"/>
+  <rect x="348" y="490" width="66" height="7" rx="3" fill="#85ced1"/>
+  <rect x="560" y="490" width="30" height="7" rx="3" fill="#e2e8f0"/>
+  <rect x="240" y="512" width="96" height="7" rx="3" fill="#cbd5e1"/>
+  <rect x="348" y="512" width="92" height="7" rx="3" fill="#85ced1"/>
+  <rect x="560" y="512" width="30" height="7" rx="3" fill="#e2e8f0"/>
+  <rect x="240" y="534" width="96" height="7" rx="3" fill="#cbd5e1"/>
+  <rect x="348" y="534" width="118" height="7" rx="3" fill="#85ced1"/>
+  <rect x="560" y="534" width="30" height="7" rx="3" fill="#e2e8f0"/>
+  <rect x="700" y="428" width="236" height="132" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="716" y="450" font-size="10" fill="#334155" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Origins</text>
+  <circle cx="750" cy="500" r="18" fill="none" stroke="#85ced1" stroke-dasharray="3 3"/>
+  <rect x="728" y="528" width="44" height="6" rx="3" fill="#e2e8f0"/>
+  <circle cx="816" cy="500" r="18" fill="none" stroke="#85ced1" stroke-dasharray="3 3"/>
+  <rect x="794" y="528" width="44" height="6" rx="3" fill="#e2e8f0"/>
+  <circle cx="882" cy="500" r="18" fill="none" stroke="#85ced1" stroke-dasharray="3 3"/>
+  <rect x="860" y="528" width="44" height="6" rx="3" fill="#e2e8f0"/>
+  <line x1="0" y1="574" x2="960" y2="574" stroke="#e2e8f0"/><text x="24" y="596" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">monitoring · per-minute series, latency percentiles, origins map</text><text x="936" y="596" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">layout sketch · not a screen capture</text>
+</svg>

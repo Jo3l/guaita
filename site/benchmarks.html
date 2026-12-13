@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Benchmarks — methodology and results | Guaita</title>
+  <meta name="description" content="How Guaita is measured: five scenarios, a concurrency ladder, client-side latency and container memory. Results are written by the project harness.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/benchmarks.html">
+  <meta name="theme-color" content="#f8fafc">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="Benchmarks — methodology and results | Guaita">
+  <meta property="og:description" content="How Guaita is measured: five scenarios, a concurrency ladder, client-side latency and container memory. Results are written by the project harness.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/benchmarks.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Benchmarks — methodology and results | Guaita">
+  <meta name="twitter:description" content="How Guaita is measured: five scenarios, a concurrency ladder, client-side latency and container memory. Results are written by the project harness.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="index.html" aria-label="Guaita — home">
+      <picture>
+        <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+        <img src="assets/guaita-wordmark.svg" alt="Guaita" width="116" height="38">
+      </picture>
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="features.html">Features</a></li>
+          <li><a href="inspector.html">Inspector</a></li>
+          <li><a href="enterprise.html">Enterprise</a></li>
+          <li><a href="security.html">Security</a></li>
+          <li><a href="install.html">Install</a></li>
+          <li><a href="router.html">RouterOS</a></li>
+          <li><a href="benchmarks.html" aria-current="page">Benchmarks</a></li>
+          <li><a href="docs/index.html">Docs</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap">
+    <div class="page-head">
+      <h1>Benchmarks: what is measured, and how</h1>
+      <p class="lead">These results come from a script in the repository that drives a load generator
+      against a running installation. Nothing here is estimated, and nothing here is compared with
+      anything else: a throughput figure is only worth reading next to the machine it was taken on and
+      the scenario that produced it.</p>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <section>
+      <h2 id="method">Methodology</h2>
+      <p>The harness lives in <code>docs/bench/bench.sh</code>. It builds the load generator, starts an
+      in-memory upstream, creates a temporary host in the running proxy, walks the scenarios one by
+      one, writes the results, and then removes everything it created.</p>
+
+      <h3>The tool</h3>
+      <p><code>guaita-bench</code> is a small Rust client written for this job, so the measurement does
+      not depend on a general-purpose benchmark program's defaults. Its load model is documented in
+      every result file:</p>
+      <ul>
+        <li><strong>Closed loop</strong>: one worker thread per connection, one request in flight at a
+        time, blocking sockets. That measures latency at a known concurrency rather than saturating a
+        queue.</li>
+        <li><strong>Keep-alive on</strong> unless a scenario turns it off, so connection setup is not
+        paid per request. <code>reconnects</code> counts connections nginx closed between requests
+        (<code>keepalive_requests 1000</code>) — that is traffic, not failure.</li>
+        <li><strong>Optional TLS</strong> without certificate verification, because the server
+        certificate is self-signed on a test host.</li>
+        <li><strong>The upstream is the tool itself</strong> (<code>guaita-bench --serve</code>): it
+        answers <code>200</code> with two bytes from memory, so what is being measured is the proxy,
+        not an application behind it.</li>
+      </ul>
+
+      <h3>The scenarios</h3>
+      <div class="table-wrap">
+        <table>
+          <caption>Each scenario is one host configuration, applied with a PATCH before it is measured</caption>
+          <thead><tr><th scope="col">Scenario</th><th scope="col">Configuration and path</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><code>baseline-nginx</code></td>
+              <td>Inspection off: nginx proxies straight to the in-memory upstream. This is the ceiling
+              the other rows are read against.</td>
+            </tr>
+            <tr>
+              <td><code>inspect-on</code></td>
+              <td>Inspection on: nginx hands the request to the core over the Unix socket, the core
+              forwards it, and the flow is stored.</td>
+            </tr>
+            <tr>
+              <td><code>no-keepalive</code></td>
+              <td>Inspection off with keep-alive disabled, so every request pays a TCP connection.
+              Useful to see what the upstream pool is actually saving.</td>
+            </tr>
+            <tr>
+              <td><code>tls</code></td>
+              <td>Inspection off over TLS on the HTTPS port, with the host's self-signed certificate and
+              no verification by the client.</td>
+            </tr>
+            <tr>
+              <td><code>rules</code></td>
+              <td>Inspection on plus the block rules bound to the host, with the same traffic. The
+              difference from <code>inspect-on</code> is the cost of evaluation.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>How a run is produced</h3>
+      <ol class="steps">
+        <li>
+          <h3>One host, patched per scenario</h3>
+          <p>The script creates <code>bench.local</code> pointing at the in-memory upstream, applies
+          each scenario with a <code>PATCH</code>, and waits until nginx has actually rendered that
+          configuration before measuring. No scenario is measured against a configuration that is still
+          being reloaded.</p>
+        </li>
+        <li>
+          <h3>A fixed load profile</h3>
+          <p>Fifty connections, one second of warm-up, ten seconds measured, on the same machine over
+          loopback. The numbers are recorded in the result file next to the run, not assumed.</p>
+        </li>
+        <li>
+          <h3>Everything that makes the number reproducible</h3>
+          <p>Each result carries the CPU model and core count, the kernel and distribution, the nginx
+          version, the core version and which binary produced it, the ports used and the exact command
+          line for that scenario.</p>
+        </li>
+        <li>
+          <h3>Cleanup is part of the run</h3>
+          <p>The script deletes the host and every rule it created, then compares the host list with
+          the snapshot taken at the start and fails loudly if they differ. A trap does the same on
+          Ctrl-C, so a benchmark never leaves fixtures in the installation.</p>
+        </li>
+        <li>
+          <h3>Written to disk, unedited</h3>
+          <p>The harness writes <code>docs/bench/latest.json</code> and <code>latest.md</code> in the
+          repository. Rows published here are those outputs; the site does not accept a hand-written
+          number.</p>
+        </li>
+      </ol>
+
+      <h3>What these numbers are not</h3>
+      <ul>
+        <li>They are not a promise about your hardware. The same image on a small ARM board and on a
+        rack server differs by more than any configuration setting does.</li>
+        <li>They are not a comparison. Nothing else is measured on this page.</li>
+        <li>They are not a benchmark of an application. The upstream answers two bytes from memory, on
+        purpose; a real application's latency would dominate everything here.</li>
+        <li>When the run uses a debug build, the inspection rows are a floor rather than the release
+        cost — the result file says which binary ran, and the table repeats it in the platform column.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2 id="results">Results</h2>
+      <div class="bench-note">
+        <strong>No runs are published on this page yet</strong>
+        <p>The table is filled from <code>assets/bench.json</code>, which ships with an empty
+        <code>runs</code> list. It stays empty until the harness output is published here. A placeholder
+        would be worse than an empty table, because a number nobody can trace is indistinguishable from
+        an invented one.</p>
+      </div>
+      <div class="table-wrap">
+        <table data-bench-table data-bench-src="assets/bench.json">
+          <caption>One row per scenario, from the harness output. Latencies in milliseconds.</caption>
+          <thead>
+            <tr>
+              <th scope="col">Scenario</th>
+              <th scope="col">Platform</th>
+              <th scope="col">Requests/s</th>
+              <th scope="col">p50</th>
+              <th scope="col">p95</th>
+              <th scope="col">p99</th>
+              <th scope="col">Date</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="bench-empty">
+              <td colspan="7">Loading the latest run from assets/bench.json… Without JavaScript the table stays empty; the methodology above already describes how every row is produced.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="bench-meta" data-bench-meta>Source: assets/bench.json · not loaded (this page works without JavaScript)</p>
+      <noscript>
+        <div class="note">
+          <strong>JavaScript is off</strong>
+          <p>The methodology above is the whole story of how a row is produced: the tool, the
+          scenarios, the load profile and the cleanup. The table is empty because no run has been
+          published here, and the page will not fetch the results file without JavaScript.</p>
+        </div>
+      </noscript>
+    </section>
+
+    <section>
+      <h2 id="reproduce">Reproducing it</h2>
+      <p>The harness needs a running Guaita whose admin API answers, and the usual build tools. It
+      refuses to leave anything behind: the host and rules it creates are deleted before it exits.</p>
+      <pre><code><span class="c"># from the repository root, with the development stack up</span>
+./docs/bench/bench.sh
+
+<span class="c"># the artefacts it writes</span>
+docs/bench/latest.json   <span class="c"># machine, versions, load model, every scenario</span>
+docs/bench/latest.md     <span class="c"># the same, as a table</span></code></pre>
+      <p>Read the <code>environment</code> block before quoting a row. It states what the run was: the
+      cores shared between generator and proxy, loopback traffic, and which binary of the core was
+      loaded. That block is the difference between a measurement and a claim.</p>
+      <p><a class="btn btn-ghost" href="docs/getting-started.html">Getting started</a>
+      <a class="btn btn-ghost" href="features.html">Feature set</a></p>
+    </section>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <picture>
+          <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+          <img src="assets/guaita-wordmark.svg" alt="Guaita" width="104" height="34">
+        </picture>
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="features.html">Feature set</a></li>
+            <li><a href="inspector.html">Traffic inspector</a></li>
+            <li><a href="enterprise.html">Enterprise & API</a></li>
+            <li><a href="security.html">Security model</a></li>
+            <li><a href="benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="docs/getting-started.html">Getting started</a></li>
+            <li><a href="docs/hosts.html">Hosts</a></li>
+            <li><a href="docs/tls.html">TLS & certificates</a></li>
+            <li><a href="docs/rules.html">Rules</a></li>
+            <li><a href="docs/bans.html">Bans</a></li>
+            <li><a href="docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="install.html">Install</a></li>
+            <li><a href="router.html">MikroTik RouterOS</a></li>
+            <li><a href="docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="assets/site.js" defer></script>
+</body>
+</html>

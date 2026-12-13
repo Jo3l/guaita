@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documentation — Guaita reverse proxy</title>
+  <meta name="description" content="The wiki: the render pipeline, the vocabulary, and task-oriented pages for hosts, TLS, rules, bans, streams and the JSON API. Start with getting started.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/docs/index.html">
+  <meta name="theme-color" content="#f8fafc">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="Documentation — Guaita reverse proxy">
+  <meta property="og:description" content="The wiki: the render pipeline, the vocabulary, and task-oriented pages for hosts, TLS, rules, bans, streams and the JSON API. Start with getting started.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/docs/index.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Documentation — Guaita reverse proxy">
+  <meta name="twitter:description" content="The wiki: the render pipeline, the vocabulary, and task-oriented pages for hosts, TLS, rules, bans, streams and the JSON API. Start with getting started.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <script type="application/ld+json">
+  {
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position": 1,
+      "name": "Home",
+      "item": "https://jo3l.github.io/guaita/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 2,
+      "name": "Documentation",
+      "item": "https://jo3l.github.io/guaita/docs/index.html"
+    }
+  ]
+}
+  </script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="../index.html" aria-label="Guaita — home">
+      <picture>
+        <source srcset="../assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+        <img src="../assets/guaita-wordmark.svg" alt="Guaita" width="116" height="38">
+      </picture>
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="../features.html">Features</a></li>
+          <li><a href="../inspector.html">Inspector</a></li>
+          <li><a href="../enterprise.html">Enterprise</a></li>
+          <li><a href="../security.html">Security</a></li>
+          <li><a href="../install.html">Install</a></li>
+          <li><a href="../router.html">RouterOS</a></li>
+          <li><a href="../benchmarks.html">Benchmarks</a></li>
+          <li><a href="../docs/index.html" aria-current="page">Docs</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap doc-layout">
+        <nav class="doc-nav" aria-label="Documentation">
+          <a class="back" href="../index.html">Guaita home</a>
+          <h2>Documentation</h2>
+          <ul>
+          <li><a href="index.html" aria-current="page">Overview</a></li>
+          <li><a href="getting-started.html">Getting started</a></li>
+          <li><a href="hosts.html">Hosts</a></li>
+          <li><a href="tls.html">TLS & certificates</a></li>
+          <li><a href="rules.html">Rules</a></li>
+          <li><a href="bans.html">Bans</a></li>
+          <li><a href="streams.html">Streams</a></li>
+          <li><a href="api.html">API</a></li>
+          </ul>
+          <h2>On this site</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </nav>
+    <article class="doc-body">
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <ol>
+          <li><a href="../index.html">Home</a></li><li><a href="index.html">Documentation</a></li>
+        </ol>
+      </nav>
+      <h1>Documentation</h1>
+      <p class="lead">Everything here is written for the person who has to make a host serve traffic, then explain why it stopped. Start with getting started; the rest is reference you can read out of order.</p>
+
+      <h2 id="what">What Guaita is</h2>
+      <p>Guaita is a reverse proxy with a panel. nginx is still the process that terminates TLS and
+      serves bytes; what Guaita adds is the part that decides what nginx's configuration says, and
+      the part that shows you what happened afterwards. The core is written in Rust, the panel is
+      compiled to static files, and all state is JSON under <code>/data</code>.</p>
+      <p>Two consequences follow from that and explain most of the documentation:</p>
+      <ul>
+        <li><strong>nginx is never edited by hand.</strong> The core renders the complete
+        configuration, validates it with <code>nginx -t</code>, renames it into place and reloads.</li>
+        <li><strong>Nothing is hidden in a database.</strong> A backup is a copy of one directory, and
+        a broken file can be read and repaired with a text editor.</li>
+      </ul>
+
+      <h2 id="vocabulary">The words this documentation uses</h2>
+      <div class="defs">
+        <div>
+          <dt>Host</dt>
+          <dd>One hostname (plus aliases) and everything decided for it: targets, TLS, headers,
+          limits, access, inspection. The panel's Hosts page is a list of these.</dd>
+        </div>
+        <div>
+          <dt>Target / upstream</dt>
+          <dd>Where the request is forwarded: <code>http://10.0.0.20:3000</code> or an
+          <code>https://</code> address. A host can have several, with weights and backups.</dd>
+        </div>
+        <div>
+          <dt>Stream</dt>
+          <dd>A Layer 4 proxy: one listening port forwarded to one or more <code>host:port</code>
+          targets over TCP or UDP, with no HTTP understanding at all.</dd>
+        </div>
+        <div>
+          <dt>Flow</dt>
+          <dd>One request seen by the core on an inspected host: method, path, status, bytes, latency
+          and upstream outcome.</dd>
+        </div>
+        <div>
+          <dt>Rule</dt>
+          <dd>A condition and an action. Attribute rules look at one request; behaviour rules count
+          over a window; DOM rules rewrite a response body.</dd>
+        </div>
+        <div>
+          <dt>Ban</dt>
+          <dd>A refusal with an expiry, enforced in the core, in nginx, on the host's firewall, at the
+          edge, or through the feed. It can target an address or a visitor.</dd>
+        </div>
+        <div>
+          <dt>Render</dt>
+          <dd>The act of turning the stored configuration into an <code>nginx.conf</code>, testing it
+          and applying it. Every change goes through one.</dd>
+        </div>
+      </div>
+
+      <h2 id="pipeline">The pipeline, once, so it is not repeated on every page</h2>
+      <ol class="steps">
+        <li>
+          <h3>Render</h3>
+          <p>The core writes the whole configuration — hosts, streams, certificates, access files,
+          ban maps — to a temporary file.</p>
+        </li>
+        <li>
+          <h3>Validate</h3>
+          <p><code>nginx -t</code> runs against that complete file. Errors in a custom snippet are
+          mapped back to the line you wrote.</p>
+        </li>
+        <li>
+          <h3>Apply</h3>
+          <p>The file is renamed atomically and nginx is reloaded after a short debounce. The running
+          generation is confirmed and shown in the panel.</p>
+        </li>
+      </ol>
+      <p>If step 2 fails, steps 1 and 3 do not happen: the previous configuration keeps serving and
+      the change is reported as an error. That is why "it saved but nothing changed" is almost always
+      a validation message waiting on the host's row.</p>
+
+      <h2 id="pages">The pages in this wiki</h2>
+      <div class="grid grid-2">
+        <div class="card">
+          <h3><a href="getting-started.html">Getting started</a></h3>
+          <p>From a running container to the first host serving traffic, with the checks that tell you
+          it worked.</p>
+        </div>
+        <div class="card">
+          <h3><a href="hosts.html">Hosts</a></h3>
+          <p>Every per-host setting: targets and balancing, response modes, headers, origin policy,
+          limits, locations and snippets.</p>
+        </div>
+        <div class="card">
+          <h3><a href="tls.html">TLS and certificates</a></h3>
+          <p>Self-signed, ACME over HTTP-01, renewal, HSTS, OCSP, client certificates, and the panel's
+          own host.</p>
+        </div>
+        <div class="card">
+          <h3><a href="rules.html">Rules</a></h3>
+          <p>The three kinds of rule, the actions they can take, dry run, the built-in set and rule
+          packs.</p>
+        </div>
+        <div class="card">
+          <h3><a href="bans.html">Bans</a></h3>
+          <p>The five layers, batching, history, the feed, and what the allowlist overrides.</p>
+        </div>
+        <div class="card">
+          <h3><a href="streams.html">Streams</a></h3>
+          <p>Layer 4 proxying: one port, several targets, PROXY protocol, and what it deliberately
+          does not do.</p>
+        </div>
+        <div class="card">
+          <h3><a href="api.html">API</a></h3>
+          <p>Authentication, roles, the endpoint list and the shapes the panel sends and expects.</p>
+        </div>
+        <div class="card">
+          <h3><a href="../install.html">Installation</a></h3>
+          <p>Ports, environment variables, the <code>/data</code> layout, upgrades and backup.</p>
+        </div>
+      </div>
+
+      <h2 id="conventions">Conventions in these pages</h2>
+      <ul>
+        <li>Paths are absolute inside the container: <code>/data</code>, <code>/usr/share/guaita/panel</code>.</li>
+        <li><code>8090</code> is the panel and API; <code>80</code> and <code>443</code> are the public
+        hosts. If you changed them in Networking, read the numbers you actually use.</li>
+        <li>Commands assume the container is named <code>guaita</code>.</li>
+        <li>Where a page says "the core", it means the Rust process behind the Unix socket, not the
+        panel.</li>
+      </ul>
+
+      <div class="doc-foot">
+        <span></span>
+        <a href="getting-started.html">Getting started →</a>
+      </div>
+    </article>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <picture>
+          <source srcset="../assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+          <img src="../assets/guaita-wordmark.svg" alt="Guaita" width="104" height="34">
+        </picture>
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="../features.html">Feature set</a></li>
+            <li><a href="../inspector.html">Traffic inspector</a></li>
+            <li><a href="../enterprise.html">Enterprise & API</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="../docs/getting-started.html">Getting started</a></li>
+            <li><a href="../docs/hosts.html">Hosts</a></li>
+            <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/rules.html">Rules</a></li>
+            <li><a href="../docs/bans.html">Bans</a></li>
+            <li><a href="../docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>

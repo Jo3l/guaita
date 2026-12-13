@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guaita — a self-hosted reverse proxy with a panel</title>
+  <meta name="description" content="nginx on the data path, a Rust core that renders and validates its configuration, per-host traffic inspection and automatic HTTPS. One container, no database.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/index.html">
+  <meta name="theme-color" content="#f8fafc">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="Guaita — a self-hosted reverse proxy with a panel">
+  <meta property="og:description" content="nginx on the data path, a Rust core that renders and validates its configuration, per-host traffic inspection and automatic HTTPS. One container, no database.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/index.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Guaita — a self-hosted reverse proxy with a panel">
+  <meta name="twitter:description" content="nginx on the data path, a Rust core that renders and validates its configuration, per-host traffic inspection and automatic HTTPS. One container, no database.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/styles.css">
+  <script type="application/ld+json">
+  {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Guaita",
+  "description": "Self-hosted managed reverse proxy: nginx on the data path, a Rust core that renders and validates its configuration, per-host traffic inspection, anti-abuse rules, automatic HTTPS and TCP/UDP streams.",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Linux",
+  "license": "https://spdx.org/licenses/GPL-3.0-only.html",
+  "isAccessibleForFree": true,
+  "url": "https://jo3l.github.io/guaita/",
+  "codeRepository": "https://github.com/Jo3l/guaita",
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "EUR"
+  },
+  "programmingLanguage": [
+    "Rust",
+    "TypeScript"
+  ],
+  "featureList": [
+    "Reverse proxy with multiple upstreams per host",
+    "Let's Encrypt over ACME HTTP-01 and self-signed certificates",
+    "Per-host traffic inspection with flow capture",
+    "Attribute, behaviour and DOM rewrite rules with dry run",
+    "Bans in the core, nginx, nftables, Cloudflare Lists and a read-only feed",
+    "TCP and UDP streams",
+    "Panel with admin, operator and viewer roles"
+  ]
+}
+  </script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="index.html" aria-label="Guaita — home">
+      <picture>
+        <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+        <img src="assets/guaita-wordmark.svg" alt="Guaita" width="116" height="38">
+      </picture>
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="features.html">Features</a></li>
+          <li><a href="inspector.html">Inspector</a></li>
+          <li><a href="enterprise.html">Enterprise</a></li>
+          <li><a href="security.html">Security</a></li>
+          <li><a href="install.html">Install</a></li>
+          <li><a href="router.html">RouterOS</a></li>
+          <li><a href="benchmarks.html">Benchmarks</a></li>
+          <li><a href="docs/index.html">Docs</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <p class="eyebrow">Self-hosted reverse proxy · GPL-3.0-only</p>
+        <h1>A reverse proxy you can watch.</h1>
+        <p class="lead">Guaita renders, validates and reloads the nginx configuration for you, then
+        shows what crosses it: every flow, its latency, the rule that matched and the address it
+        banned. One container, one <code>/data</code> volume, no database, and no Node at runtime.</p>
+        <div class="btn-row">
+          <a class="btn btn-primary" href="install.html">Install with Docker</a>
+          <a class="btn btn-ghost" href="docs/index.html">Read the documentation</a>
+        </div>
+        <p class="small muted">amd64 · arm64 · arm/v7 for RouterOS · around 40 MB of memory at rest.</p>
+      </div>
+      <figure class="wirefigure hero-figure">
+        <img src="assets/screenshots/panel-hosts.svg" width="960" height="620"
+             alt="Wireframe of the hosts list: each row holds a hostname, its upstream, the certificate state and a protection summary.">
+        <figcaption>Layout sketch of the hosts list. A wireframe drawn for this page, not a capture of the running panel.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <h2>Built for three kinds of operator</h2>
+    <div class="grid grid-3">
+      <article class="card">
+        <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4" width="17" height="6" rx="2"/><rect x="3.5" y="14" width="17" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg></div>
+        <h3>Self-hosters</h3>
+        <p>One <code>docker run</code> and a volume. Point a hostname at a container, switch TLS on,
+        and Guaita asks Let's Encrypt for the certificate over HTTP-01, then renews it every six
+        hours once fewer than thirty days are left. When the router only hands out a CGNAT address,
+        the optional Cloudflare tunnel carries the traffic out without opening a port.</p>
+        <p><a class="card-link" href="install.html">Install in five minutes</a></p>
+      </article>
+      <article class="card">
+        <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12S18 18.2 12 18.2 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3.2"/></svg></div>
+        <h3>Developers</h3>
+        <p>Turn inspection on for a single host and the core records the exchange: method, path,
+        status, bytes, upstream outcome, p50 and p95. The rule simulator replays your recent traffic
+        against a draft rule, so a regular expression is tested against real requests instead of
+        guessed, and DOM rules rewrite the response body on the way out.</p>
+        <p><a class="card-link" href="inspector.html">See the inspector</a></p>
+      </article>
+      <article class="card">
+        <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5c0-2.8 2.7-5 6-5s6 2.2 6 5"/><path d="M16.5 6.2a3 3 0 0 1 0 5.6M18 14.8c2 .5 3.5 2.2 3.5 4.7"/></svg></div>
+        <h3>Teams running production hosts</h3>
+        <p>Three roles behind one gate, an append-only audit trail, and the same JSON API the panel
+        talks to. Bans reach the edge through Cloudflare Lists and every other firewall through a
+        read-only feed with expiries in text, ipset, nft and json. Every change is a transaction:
+        rendered, tested with <code>nginx -t</code>, renamed into place, reloaded.</p>
+        <p><a class="card-link" href="enterprise.html">Enterprise and API</a></p>
+      </article>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <h2>What is in the box</h2>
+    <div class="feature-strip">
+        <div class="strip-item"><svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 6.2v5.1c0 4.4 3.1 8.2 7.5 9.2 4.4-1 7.5-4.8 7.5-9.2V6.2L12 3Z"/><path d="m8.8 12 2.2 2.2 4.2-4.4"/></svg>
+          <div><strong>Automatic HTTPS</strong><span>Self-signed on activation, then ACME HTTP-01 with renewal when fewer than 30 days remain.</span></div>
+        </div>
+        <div class="strip-item"><svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12S18 18.2 12 18.2 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3.2"/></svg>
+          <div><strong>Per-host inspection</strong><span>Opt in per host. Off means nginx proxies straight to the app and the core is not in the path.</span></div>
+        </div>
+        <div class="strip-item"><svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.8 5.5h16.4l-6.4 7.4V20l-3.6-2v-5.1L3.8 5.5Z"/></svg>
+          <div><strong>Rules with dry run</strong><span>Attribute, behaviour and DOM rules, simulated over recent traffic before they are enforced.</span></div>
+        </div>
+        <div class="strip-item"><svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3.5 8.5 4.3L12 12 3.5 7.8 12 3.5Z"/><path d="m3.5 12 8.5 4.3 8.5-4.3M3.5 16.2 12 20.5l8.5-4.3"/></svg>
+          <div><strong>Bans in five layers</strong><span>Core, nginx, nftables, Cloudflare Lists and a read-only feed for other firewalls.</span></div>
+        </div>
+        <div class="strip-item"><svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M8.2 6H14a3 3 0 0 1 0 6H9a3 3 0 0 0 0 6h6.8"/></svg>
+          <div><strong>TCP and UDP streams</strong><span>Layer 4 on its own ports, several targets, PROXY protocol, same validated nginx.conf.</span></div>
+        </div>
+        <div class="strip-item"><svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5c0-2.8 2.7-5 6-5s6 2.2 6 5"/><path d="M16.5 6.2a3 3 0 0 1 0 5.6M18 14.8c2 .5 3.5 2.2 3.5 4.7"/></svg>
+          <div><strong>Per-visitor identity</strong><span>A signed first-party cookie bans or challenges a visitor, so a shared address is not punished as a whole.</span></div>
+        </div>
+        <div class="strip-item"><svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3"/></svg>
+          <div><strong>RouterOS ready</strong><span>An arm/v7 image for 32-bit MikroTik RouterOS containers, next to amd64 and arm64.</span></div>
+        </div>
+        <div class="strip-item"><svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2 20 7v10l-8 3.8L4 17V7l8-3.8Z"/><path d="M4 7l8 3.8L20 7M12 10.8v10"/></svg>
+          <div><strong>One volume</strong><span>Hosts, rules, certificates, bans and history are JSON under /data. There is no database.</span></div>
+        </div>
+        <div class="strip-item"><svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15h4"/></svg>
+          <div><strong>API and roles</strong><span>admin, operator and viewer enforced in one gate; the panel is a client of the same JSON API.</span></div>
+        </div>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <h2>Every save walks the same path</h2>
+    <p class="lead">A broken save is a form error, never an outage. The configuration on disk is the
+    last one nginx accepted.</p>
+    <ol class="steps">
+      <li>
+        <h3>Render to a temporary file</h3>
+        <p>The core writes the complete <code>nginx.conf</code> — every host, stream, certificate,
+        access list and ban map — to a <code>.tmp</code> file. Nothing live has changed yet.</p>
+      </li>
+      <li>
+        <h3>Validate the whole thing</h3>
+        <p><code>nginx -t</code> runs against the full configuration, not a fragment. Snippet errors
+        are mapped back to the line the operator wrote, not to a line in the generated file.</p>
+      </li>
+      <li>
+        <h3>Rename atomically, then reload</h3>
+        <p>Only a config that passed is renamed into place. The reload is debounced, the running
+        generation is confirmed afterwards, and the panel reports which one is live.</p>
+      </li>
+    </ol>
+    <div class="note">
+      <strong>If validation fails</strong>
+      <p>The last valid configuration stays in place and nginx keeps serving it. The host is flagged
+      with the error, and the panel shows the message the validator produced.</p>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <div class="cta-band">
+      <h2>Serve your first host today</h2>
+      <p class="lead">Three ports, one volume, nothing else installed on the host besides Docker.</p>
+      <pre><code>docker run -d --name guaita \
+  --restart unless-stopped \
+  -p 80:80 -p 443:443 -p 8090:8090 \
+  -v guaita-data:/data \
+  ghcr.io/jo3l/guaita:latest</code></pre>
+      <div class="btn-row">
+        <a class="btn btn-primary" href="install.html">Installation guide</a>
+        <a class="btn btn-ghost" href="docs/getting-started.html">First host, step by step</a>
+      </div>
+    </div>
+  </section>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <picture>
+          <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+          <img src="assets/guaita-wordmark.svg" alt="Guaita" width="104" height="34">
+        </picture>
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="features.html">Feature set</a></li>
+            <li><a href="inspector.html">Traffic inspector</a></li>
+            <li><a href="enterprise.html">Enterprise & API</a></li>
+            <li><a href="security.html">Security model</a></li>
+            <li><a href="benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="docs/getting-started.html">Getting started</a></li>
+            <li><a href="docs/hosts.html">Hosts</a></li>
+            <li><a href="docs/tls.html">TLS & certificates</a></li>
+            <li><a href="docs/rules.html">Rules</a></li>
+            <li><a href="docs/bans.html">Bans</a></li>
+            <li><a href="docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="install.html">Install</a></li>
+            <li><a href="router.html">MikroTik RouterOS</a></li>
+            <li><a href="docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="assets/site.js" defer></script>
+</body>
+</html>

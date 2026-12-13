@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TLS and certificates — Guaita documentation</title>
+  <meta name="description" content="Self-signed then ACME HTTP-01, renewal every six hours, force_https, HSTS, OCSP stapling, client certificates and the panel's own plain listener.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/docs/tls.html">
+  <meta name="theme-color" content="#f8fafc">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="TLS and certificates — Guaita documentation">
+  <meta property="og:description" content="Self-signed then ACME HTTP-01, renewal every six hours, force_https, HSTS, OCSP stapling, client certificates and the panel's own plain listener.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/docs/tls.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="TLS and certificates — Guaita documentation">
+  <meta name="twitter:description" content="Self-signed then ACME HTTP-01, renewal every six hours, force_https, HSTS, OCSP stapling, client certificates and the panel's own plain listener.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <script type="application/ld+json">
+  {
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position": 1,
+      "name": "Home",
+      "item": "https://jo3l.github.io/guaita/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 2,
+      "name": "Documentation",
+      "item": "https://jo3l.github.io/guaita/docs/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 3,
+      "name": "TLS and certificates",
+      "item": "https://jo3l.github.io/guaita/docs/tls.html"
+    }
+  ]
+}
+  </script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="../index.html" aria-label="Guaita — home">
+      <picture>
+        <source srcset="../assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+        <img src="../assets/guaita-wordmark.svg" alt="Guaita" width="116" height="38">
+      </picture>
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="../features.html">Features</a></li>
+          <li><a href="../inspector.html">Inspector</a></li>
+          <li><a href="../enterprise.html">Enterprise</a></li>
+          <li><a href="../security.html">Security</a></li>
+          <li><a href="../install.html">Install</a></li>
+          <li><a href="../router.html">RouterOS</a></li>
+          <li><a href="../benchmarks.html">Benchmarks</a></li>
+          <li><a href="../docs/index.html">Docs</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap doc-layout">
+        <nav class="doc-nav" aria-label="Documentation">
+          <a class="back" href="../index.html">Guaita home</a>
+          <h2>Documentation</h2>
+          <ul>
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html">Getting started</a></li>
+          <li><a href="hosts.html">Hosts</a></li>
+          <li><a href="tls.html" aria-current="page">TLS & certificates</a></li>
+          <li><a href="rules.html">Rules</a></li>
+          <li><a href="bans.html">Bans</a></li>
+          <li><a href="streams.html">Streams</a></li>
+          <li><a href="api.html">API</a></li>
+          </ul>
+          <h2>On this site</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </nav>
+    <article class="doc-body">
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <ol>
+          <li><a href="../index.html">Home</a></li><li><a href="index.html">Documentation</a></li><li aria-current="page">TLS and certificates</li>
+        </ol>
+      </nav>
+      <h1>TLS and certificates</h1>
+      <p class="lead">Certificates are issued, renewed and replaced as part of the same transaction that changes the configuration. This page covers where they come from, what the flags actually emit, and why the panel port stays plain.</p>
+
+      <h2 id="sources">Where certificates come from</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Source</th><th scope="col">When it is written</th><th scope="col">Valid for</th></tr></thead>
+          <tbody>
+            <tr><td>Self-signed</td><td>The moment TLS is switched on for a host.</td><td>Immediately, with a browser warning. It exists so the host works before a name is validated.</td></tr>
+            <tr><td>ACME HTTP-01</td><td>When a name resolves to the server and port 80 answers.</td><td>Ninety days, renewed automatically.</td></tr>
+            <tr><td>Uploaded</td><td>When you paste a full chain and a key, or PUT them through the API.</td><td>Whatever the certificate says. Renewal is your job.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Files live in <code>/data/certs/&lt;host id&gt;/</code>: <code>fullchain.pem</code> and
+      <code>privkey.pem</code>. The certificate and the configuration are replaced in the same
+      transaction, so a rejected change never leaves the host pointing at a certificate that was not
+      written.</p>
+
+      <h2 id="acme">ACME, step by step</h2>
+      <ol class="steps">
+        <li>
+          <h3>The challenge is served by every vhost</h3>
+          <p><code>/.well-known/acme-challenge/</code> is answered from <code>/data/acme</code>, ahead
+          of the upstream, and with <code>auth_basic off; allow all;</code> — a certificate authority
+          cannot log in and should not have to.</p>
+        </li>
+        <li>
+          <h3>Renewal is a schedule, not a button</h3>
+          <p>Every six hours the core checks each certificate and issues when fewer than thirty days
+          remain. The first pass at boot is immediate, and disabled hosts are skipped: without a vhost
+          there is nothing to answer the challenge.</p>
+        </li>
+        <li>
+          <h3>Failures are visible</h3>
+          <p>The host's row shows the certificate state and the reason. Rate limits from the ACME
+          server are respected rather than retried in a loop.</p>
+        </li>
+      </ol>
+      <p>While testing, point <code>GUAITA_ACME_DIRECTORY</code> at the staging endpoint and use
+      <code>GUAITA_ACME_CA</code> for an extra root. Both are container environment variables, so this
+      is a decision made at deploy time, not per host.</p>
+
+      <h2 id="redirect">force_https, HSTS and OCSP</h2>
+      <p><code>force_https</code> is not a header: it emits a second server block. The HTTP one answers
+      301 to the HTTPS address and keeps the ACME challenge; the HTTPS one serves the application. The
+      apply's <code>server{}</code> count accounts for that extra block, which is why a host with
+      <code>force_https</code> does not trip the validation that compares block count with host
+      count.</p>
+      <pre><code>tls:          on
+acme:         on
+force_https:  on   # 301 from port 80, challenge stays there
+hsts:         on   # Strict-Transport-Security
+ocsp:         on   # ssl_stapling, with a resolver in http{}</code></pre>
+      <p>Only TLS 1.2 and 1.3 are offered. <code>ocsp</code> needs a resolver, which the render places
+      in the HTTP context; without one, stapling is a no-op and the header is pointless.</p>
+
+      <h2 id="mtls">Client certificates (mTLS)</h2>
+      <p>mTLS authenticates the client instead of a user. Paste your CA in PEM; it is written to
+      <code>nginx/client-ca/&lt;host id&gt;.pem</code> before <code>nginx -t</code>, so a bad file is
+      refused before anything is live.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Mode</th><th scope="col">Behaviour</th></tr></thead>
+          <tbody>
+            <tr><td><code>off</code></td><td>No client certificate is requested.</td></tr>
+            <tr><td><code>on</code></td><td><code>ssl_verify_client on</code>: a request without a valid certificate is refused.</td></tr>
+            <tr><td><code>optional</code></td><td>A certificate is requested but not required. The app decides what to do with a missing one.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>With <code>headers</code> on, the verified identity travels to the backend as
+      <code>X-Client-Verify</code> and <code>X-Client-DN</code>, which is how an application that
+      already understands certificates can authorise without a second mechanism. mTLS requires TLS on
+      the host.</p>
+
+      <h2 id="forward-auth">Delegated authentication</h2>
+      <p>When the login belongs to something else, point the host at it and let <code>auth_request</code>
+      ask on every request. The internal location <code>/_guaita_forward_auth</code> carries no body
+      and has <code>auth_request off</code> itself, so it cannot recurse.</p>
+      <pre><code>forward_auth URL:        http://auth.internal:4180/verify
+login_url:               https://sso.example.com/oauth2/start
+timeout_ms:              2000</code></pre>
+      <p>A 2xx lets the request through. A 401 goes to <code>login_url</code> with
+      <code>?rd=&lt;original url&gt;</code>, so the user lands back where they were. User, email and
+      groups arrive at the backend as <code>X-Auth-Request-User</code>,
+      <code>X-Auth-Request-Email</code> and <code>X-Auth-Request-Groups</code>.</p>
+
+      <h2 id="panel">The panel's own certificate</h2>
+      <p>The administration port is plain HTTP by design. To serve the panel over TLS, create a normal
+      host — inspection off — pointing at <code>http://127.0.0.1:8090</code>, give it a name and TLS,
+      and reach the panel through that name. nginx proxies to itself; the plain listener stays as the
+      way back in.</p>
+      <div class="note">
+        <strong>That host is special, in one way</strong>
+        <p>The panel recognises it as its own, so a ban never cuts it for local networks. An internet
+        address that got itself banned is still refused there — the exemption covers the way back in,
+        not the front door.</p>
+      </div>
+
+      <h2 id="tunnel">With a Cloudflare tunnel</h2>
+      <p>The browser validates the edge certificate, not yours. A host published through the tunnel
+      therefore has TLS and ACME off and <code>force_https</code> dropped — a redirect would come back
+      into nginx and loop. The rest of the host's settings still apply; only the certificate part is
+      redundant.</p>
+
+      <h2 id="trouble">Troubleshooting</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Message or symptom</th><th scope="col">What it means</th></tr></thead>
+          <tbody>
+            <tr><td>The certificate stays self-signed</td><td>The challenge was not reachable on port 80 for that name, or the name does not resolve here yet.</td></tr>
+            <tr><td>Rate limited by the certificate authority</td><td>Too many issuances in a short time. Wait, or test against the staging directory.</td></tr>
+            <tr><td>Browser warns on the panel host</td><td>The panel host has no certificate of its own, or its ACME has not completed. The plain port still works.</td></tr>
+            <tr><td>mTLS host refuses everything</td><td>The client is not sending a certificate, or the CA PEM does not chain to the one the client uses.</td></tr>
+            <tr><td>Endless redirect</td><td><code>force_https</code> is on for a host that is reached over HTTP by something that cannot follow it — usually a tunnel.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="doc-foot">
+        <a href="hosts.html">← Hosts</a>
+        <a href="rules.html">Rules →</a>
+      </div>
+    </article>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <picture>
+          <source srcset="../assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+          <img src="../assets/guaita-wordmark.svg" alt="Guaita" width="104" height="34">
+        </picture>
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="../features.html">Feature set</a></li>
+            <li><a href="../inspector.html">Traffic inspector</a></li>
+            <li><a href="../enterprise.html">Enterprise & API</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="../docs/getting-started.html">Getting started</a></li>
+            <li><a href="../docs/hosts.html">Hosts</a></li>
+            <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/rules.html">Rules</a></li>
+            <li><a href="../docs/bans.html">Bans</a></li>
+            <li><a href="../docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>

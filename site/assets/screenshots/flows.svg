@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 620" width="960" height="620" role="img" aria-labelledby="flows-title flows-desc">
+  <title id="flows-title">Flows — wireframe layout sketch</title>
+  <desc id="flows-desc">A hand-drawn wireframe of the Guaita panel: grey placeholder blocks, dashed outlines and a WIREFRAME badge. It is a layout sketch, not a screenshot of the running application.</desc>
+  <rect width="960" height="620" rx="14" fill="#f8fafc"/>
+<rect x="0" y="0" width="960" height="620" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="0" y="0" width="960" height="46" rx="14" fill="#f8fafc"/>
+<rect x="0" y="32" width="960" height="14" fill="#f8fafc"/>
+<line x1="0" y1="46" x2="960" y2="46" stroke="#e2e8f0"/>
+<circle cx="24" cy="23" r="4" fill="#e2e8f0"/>
+<circle cx="40" cy="23" r="4" fill="#e2e8f0"/>
+<circle cx="56" cy="23" r="4" fill="#e2e8f0"/>
+<text x="88" y="27" font-size="12" fill="#334155" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Guaita · Flows</text>
+<text x="800" y="27" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">flows</text>
+<rect x="820" y="13" width="116" height="20" rx="10" fill="#fff1f2" stroke="#e11d48" stroke-width="1"/>
+<text x="878" y="27" font-size="9" fill="#e11d48" font-weight="600" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">WIREFRAME</text>
+  <line x1="196" y1="46" x2="196" y2="574" stroke="#e2e8f0"/>
+<rect x="24" y="74" width="96" height="10" rx="3" fill="#cbd5e1"/>
+<rect x="24" y="90" width="64" height="8" rx="3" fill="#e2e8f0"/>
+<text x="28" y="123" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Overview</text>
+<text x="28" y="157" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Hosts</text>
+<text x="28" y="191" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Monitoring</text>
+<rect x="14" y="208" width="168" height="26" rx="6" fill="#ecfdf7"/>
+<rect x="14" y="208" width="3" height="26" rx="2" fill="#0f766e"/>
+<text x="28" y="225" font-size="11" fill="#0f766e" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Flows</text>
+<text x="28" y="259" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Rules</text>
+<text x="28" y="293" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Firewall</text>
+<text x="28" y="327" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Streams</text>
+<text x="28" y="361" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Settings</text>
+<rect x="14" y="524" width="168" height="34" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 3"/>
+<text x="28" y="546" font-size="9" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">operator · signed in</text>
+  <text x="224" y="84" font-size="18" fill="#334155" font-weight="600" text-anchor="start" font-family="-apple-system, Segoe UI, Roboto, sans-serif">Flows</text>
+  <rect x="224" y="96" width="320" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="224" y="118" width="88" height="26" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <rect x="236" y="128" width="54" height="7" rx="3" fill="#e2e8f0"/>
+  <rect x="346" y="118" width="112" height="26" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <rect x="358" y="128" width="78" height="7" rx="3" fill="#e2e8f0"/>
+  <rect x="468" y="118" width="76" height="26" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <rect x="480" y="128" width="42" height="7" rx="3" fill="#e2e8f0"/>
+  <rect x="824" y="118" width="112" height="26" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <rect x="838" y="122" width="46" height="18" rx="9" fill="#ecfdf7" stroke="#0f766e" stroke-width="1"/><text x="861.0" y="135" font-size="10" fill="#0f766e" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">live</text>
+  <rect x="224" y="160" width="712" height="300" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <rect x="224" y="160" width="712" height="32" rx="8" fill="#f8fafc"/>
+  <text x="236" y="180" font-size="9" fill="#94a3b8" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">METHOD</text>
+  <text x="300" y="180" font-size="9" fill="#94a3b8" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">PATH</text>
+  <text x="600" y="180" font-size="9" fill="#94a3b8" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">STATUS</text>
+  <text x="664" y="180" font-size="9" fill="#94a3b8" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">SIZE</text>
+  <text x="744" y="180" font-size="9" fill="#94a3b8" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">TIME</text>
+  <text x="824" y="180" font-size="9" fill="#94a3b8" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">UPSTREAM</text>
+  <line x1="224" y1="240" x2="936" y2="240" stroke="#e2e8f0"/>
+  <rect x="236" y="212" width="42" height="18" rx="9" fill="#ecfdf7" stroke="#0f766e" stroke-width="1"/><text x="257.0" y="225" font-size="10" fill="#0f766e" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">POST</text>
+  <rect x="300" y="216" width="200" height="8" rx="3" fill="#cbd5e1"/>
+  <rect x="600" y="216" width="26" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="664" y="216" width="34" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="744" y="216" width="40" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="824" y="216" width="60" height="8" rx="3" fill="#e2e8f0"/>
+  <line x1="224" y1="282" x2="936" y2="282" stroke="#e2e8f0"/>
+  <rect x="236" y="254" width="42" height="18" rx="9" fill="#ecfdf7" stroke="#0f766e" stroke-width="1"/><text x="257.0" y="267" font-size="10" fill="#0f766e" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">GET</text>
+  <rect x="300" y="258" width="188" height="8" rx="3" fill="#cbd5e1"/>
+  <rect x="600" y="258" width="26" height="8" rx="3" fill="#85ced1"/>
+  <rect x="664" y="258" width="34" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="744" y="258" width="40" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="824" y="258" width="60" height="8" rx="3" fill="#e2e8f0"/>
+  <line x1="224" y1="324" x2="936" y2="324" stroke="#e2e8f0"/>
+  <rect x="236" y="296" width="42" height="18" rx="9" fill="#ecfdf7" stroke="#0f766e" stroke-width="1"/><text x="257.0" y="309" font-size="10" fill="#0f766e" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">GET</text>
+  <rect x="300" y="300" width="176" height="8" rx="3" fill="#cbd5e1"/>
+  <rect x="600" y="300" width="26" height="8" rx="3" fill="#85ced1"/>
+  <rect x="664" y="300" width="34" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="744" y="300" width="40" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="824" y="300" width="60" height="8" rx="3" fill="#e2e8f0"/>
+  <line x1="224" y1="366" x2="936" y2="366" stroke="#e2e8f0"/>
+  <rect x="236" y="338" width="42" height="18" rx="9" fill="#ecfdf7" stroke="#0f766e" stroke-width="1"/><text x="257.0" y="351" font-size="10" fill="#0f766e" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">POST</text>
+  <rect x="300" y="342" width="164" height="8" rx="3" fill="#cbd5e1"/>
+  <rect x="600" y="342" width="26" height="8" rx="3" fill="#85ced1"/>
+  <rect x="664" y="342" width="34" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="744" y="342" width="40" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="824" y="342" width="60" height="8" rx="3" fill="#e2e8f0"/>
+  <line x1="224" y1="408" x2="936" y2="408" stroke="#e2e8f0"/>
+  <rect x="236" y="380" width="42" height="18" rx="9" fill="#ecfdf7" stroke="#0f766e" stroke-width="1"/><text x="257.0" y="393" font-size="10" fill="#0f766e" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">GET</text>
+  <rect x="300" y="384" width="152" height="8" rx="3" fill="#cbd5e1"/>
+  <rect x="600" y="384" width="26" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="664" y="384" width="34" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="744" y="384" width="40" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="824" y="384" width="60" height="8" rx="3" fill="#e2e8f0"/>
+  <line x1="224" y1="450" x2="936" y2="450" stroke="#e2e8f0"/>
+  <rect x="236" y="422" width="42" height="18" rx="9" fill="#ecfdf7" stroke="#0f766e" stroke-width="1"/><text x="257.0" y="435" font-size="10" fill="#0f766e" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">GET</text>
+  <rect x="300" y="426" width="140" height="8" rx="3" fill="#cbd5e1"/>
+  <rect x="600" y="426" width="26" height="8" rx="3" fill="#85ced1"/>
+  <rect x="664" y="426" width="34" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="744" y="426" width="40" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="824" y="426" width="60" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="224" y="476" width="712" height="84" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="240" y="498" font-size="10" fill="#334155" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Selected flow · request and response headers</text>
+  <rect x="240" y="512" width="220" height="6" rx="3" fill="#e2e8f0"/>
+  <rect x="480" y="512" width="300" height="6" rx="3" fill="#e2e8f0"/>
+  <rect x="240" y="528" width="220" height="6" rx="3" fill="#e2e8f0"/>
+  <rect x="480" y="528" width="300" height="6" rx="3" fill="#e2e8f0"/>
+  <rect x="830" y="494" width="92" height="24" rx="5" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="842" y="511" font-size="10" fill="#0f766e" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">replay</text>
+  <line x1="0" y1="574" x2="960" y2="574" stroke="#e2e8f0"/><text x="24" y="596" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">flows · method, path, status, bytes, latency and upstream outcome</text><text x="936" y="596" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">layout sketch · not a screen capture</text>
+</svg>

@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 620" width="960" height="620" role="img" aria-labelledby="rules-editor-title rules-editor-desc">
+  <title id="rules-editor-title">Rules Editor — wireframe layout sketch</title>
+  <desc id="rules-editor-desc">A hand-drawn wireframe of the Guaita panel: grey placeholder blocks, dashed outlines and a WIREFRAME badge. It is a layout sketch, not a screenshot of the running application.</desc>
+  <rect width="960" height="620" rx="14" fill="#f8fafc"/>
+<rect x="0" y="0" width="960" height="620" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="0" y="0" width="960" height="46" rx="14" fill="#f8fafc"/>
+<rect x="0" y="32" width="960" height="14" fill="#f8fafc"/>
+<line x1="0" y1="46" x2="960" y2="46" stroke="#e2e8f0"/>
+<circle cx="24" cy="23" r="4" fill="#e2e8f0"/>
+<circle cx="40" cy="23" r="4" fill="#e2e8f0"/>
+<circle cx="56" cy="23" r="4" fill="#e2e8f0"/>
+<text x="88" y="27" font-size="12" fill="#334155" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Guaita · Rules</text>
+<text x="800" y="27" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">rules</text>
+<rect x="820" y="13" width="116" height="20" rx="10" fill="#fff1f2" stroke="#e11d48" stroke-width="1"/>
+<text x="878" y="27" font-size="9" fill="#e11d48" font-weight="600" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">WIREFRAME</text>
+  <line x1="196" y1="46" x2="196" y2="574" stroke="#e2e8f0"/>
+<rect x="24" y="74" width="96" height="10" rx="3" fill="#cbd5e1"/>
+<rect x="24" y="90" width="64" height="8" rx="3" fill="#e2e8f0"/>
+<text x="28" y="123" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Overview</text>
+<text x="28" y="157" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Hosts</text>
+<text x="28" y="191" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Monitoring</text>
+<text x="28" y="225" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Flows</text>
+<rect x="14" y="242" width="168" height="26" rx="6" fill="#ecfdf7"/>
+<rect x="14" y="242" width="3" height="26" rx="2" fill="#0f766e"/>
+<text x="28" y="259" font-size="11" fill="#0f766e" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Rules</text>
+<text x="28" y="293" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Firewall</text>
+<text x="28" y="327" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Streams</text>
+<text x="28" y="361" font-size="11" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Settings</text>
+<rect x="14" y="524" width="168" height="34" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 3"/>
+<text x="28" y="546" font-size="9" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">operator · signed in</text>
+  <text x="224" y="84" font-size="18" fill="#334155" font-weight="600" text-anchor="start" font-family="-apple-system, Segoe UI, Roboto, sans-serif">Rules</text>
+  <rect x="224" y="96" width="300" height="8" rx="3" fill="#e2e8f0"/>
+  <rect x="790" y="68" width="146" height="32" rx="8" fill="#ffffff" stroke="#85ced1" stroke-width="1" stroke-dasharray="None"/>
+  <text x="806" y="88" font-size="11" fill="#0f766e" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">+  New rule</text>
+  <rect x="224" y="118" width="300" height="442" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="240" y="142" font-size="10" fill="#94a3b8" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Library</text>
+  <rect x="236" y="158" width="276" height="86" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-dasharray="4 4"/>
+  <rect x="248" y="172" width="150" height="9" rx="3" fill="#e2e8f0"/>
+  <rect x="248" y="188" width="210" height="6" rx="3" fill="#e2e8f0"/>
+  <rect x="248" y="200" width="176" height="6" rx="3" fill="#e2e8f0"/>
+  <rect x="248" y="216" width="68" height="18" rx="9" fill="#ecfdf7" stroke="#0f766e" stroke-width="1"/><text x="282.0" y="229" font-size="10" fill="#0f766e" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">enforced</text>
+  <rect x="236" y="256" width="276" height="86" rx="8" fill="#ecfdf7" stroke="#85ced1" stroke-dasharray=""/>
+  <rect x="248" y="270" width="150" height="9" rx="3" fill="#cbd5e1"/>
+  <rect x="248" y="286" width="210" height="6" rx="3" fill="#e2e8f0"/>
+  <rect x="248" y="298" width="176" height="6" rx="3" fill="#e2e8f0"/>
+  <rect x="248" y="314" width="68" height="18" rx="9" fill="#f8fafc" stroke="#94a3b8" stroke-width="1"/><text x="282.0" y="327" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">dry run</text>
+  <rect x="236" y="354" width="276" height="86" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-dasharray="4 4"/>
+  <rect x="248" y="368" width="150" height="9" rx="3" fill="#e2e8f0"/>
+  <rect x="248" y="384" width="210" height="6" rx="3" fill="#e2e8f0"/>
+  <rect x="248" y="396" width="176" height="6" rx="3" fill="#e2e8f0"/>
+  <rect x="248" y="412" width="68" height="18" rx="9" fill="#ecfdf7" stroke="#0f766e" stroke-width="1"/><text x="282.0" y="425" font-size="10" fill="#0f766e" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">enforced</text>
+  <rect x="236" y="452" width="276" height="86" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-dasharray="4 4"/>
+  <rect x="248" y="466" width="150" height="9" rx="3" fill="#e2e8f0"/>
+  <rect x="248" y="482" width="210" height="6" rx="3" fill="#e2e8f0"/>
+  <rect x="248" y="494" width="176" height="6" rx="3" fill="#e2e8f0"/>
+  <rect x="248" y="510" width="68" height="18" rx="9" fill="#f8fafc" stroke="#94a3b8" stroke-width="1"/><text x="282.0" y="523" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">dry run</text>
+  <rect x="544" y="118" width="392" height="240" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="560" y="142" font-size="10" fill="#94a3b8" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">When a request matches</text>
+  <text x="560" y="168" font-size="9" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">path</text>
+  <rect x="560" y="174" width="360" height="26" rx="5" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="572" y="191" font-size="10" fill="#334155" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/api/v[0-9]+/(admin|debug)</text>
+  <text x="560" y="218" font-size="9" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">method</text>
+  <rect x="560" y="224" width="360" height="26" rx="5" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="572" y="241" font-size="10" fill="#334155" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">any</text>
+  <text x="560" y="268" font-size="9" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">status</text>
+  <rect x="560" y="274" width="360" height="26" rx="5" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="572" y="291" font-size="10" fill="#334155" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">—</text>
+  <rect x="560" y="300" width="360" height="44" rx="6" fill="#f8fafc"/>
+  <text x="572" y="318" font-size="9" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">counted per visitor, 10 requests in 60 s</text>
+  <rect x="544" y="370" width="392" height="190" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="560" y="394" font-size="10" fill="#94a3b8" font-weight="600" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Then</text>
+  <rect x="560" y="404" width="360" height="28" rx="5" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="572" y="422" font-size="10" fill="#334155" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">ban · escalate 1 h → 6 h → 1 d → 7 d</text>
+  <rect x="560" y="444" width="172" height="28" rx="5" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="572" y="462" font-size="10" fill="#334155" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">respond 403</text>
+  <rect x="744" y="444" width="176" height="28" rx="5" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="None"/>
+  <text x="756" y="462" font-size="10" fill="#334155" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">log + notify</text>
+  <text x="560" y="500" font-size="9" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Applies to: every inspected host</text>
+  <rect x="560" y="512" width="96" height="18" rx="9" fill="#fff1f2" stroke="#e11d48" stroke-width="1"/><text x="608.0" y="525" font-size="10" fill="#e11d48" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">dry run: off</text>
+  <rect x="666" y="512" width="76" height="18" rx="9" fill="#ecfdf7" stroke="#0f766e" stroke-width="1"/><text x="704.0" y="525" font-size="10" fill="#0f766e" font-weight="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">simulate</text>
+  <line x1="0" y1="574" x2="960" y2="574" stroke="#e2e8f0"/><text x="24" y="596" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">rules · attribute, behaviour and DOM rules, dry run per rule</text><text x="936" y="596" font-size="10" fill="#94a3b8" font-weight="400" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">layout sketch · not a screen capture</text>
+</svg>

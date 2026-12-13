@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hosts: targets, balancing and settings — Guaita docs</title>
+  <meta name="description" content="Per-host settings explained: upstreams, weights and backup, response modes, origin and forwarded-host policy, rate limits, access and custom locations.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/docs/hosts.html">
+  <meta name="theme-color" content="#f8fafc">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="Hosts: targets, balancing and settings — Guaita docs">
+  <meta property="og:description" content="Per-host settings explained: upstreams, weights and backup, response modes, origin and forwarded-host policy, rate limits, access and custom locations.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/docs/hosts.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Hosts: targets, balancing and settings — Guaita docs">
+  <meta name="twitter:description" content="Per-host settings explained: upstreams, weights and backup, response modes, origin and forwarded-host policy, rate limits, access and custom locations.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <script type="application/ld+json">
+  {
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position": 1,
+      "name": "Home",
+      "item": "https://jo3l.github.io/guaita/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 2,
+      "name": "Documentation",
+      "item": "https://jo3l.github.io/guaita/docs/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 3,
+      "name": "Hosts",
+      "item": "https://jo3l.github.io/guaita/docs/hosts.html"
+    }
+  ]
+}
+  </script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="../index.html" aria-label="Guaita — home">
+      <picture>
+        <source srcset="../assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+        <img src="../assets/guaita-wordmark.svg" alt="Guaita" width="116" height="38">
+      </picture>
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="../features.html">Features</a></li>
+          <li><a href="../inspector.html">Inspector</a></li>
+          <li><a href="../enterprise.html">Enterprise</a></li>
+          <li><a href="../security.html">Security</a></li>
+          <li><a href="../install.html">Install</a></li>
+          <li><a href="../router.html">RouterOS</a></li>
+          <li><a href="../benchmarks.html">Benchmarks</a></li>
+          <li><a href="../docs/index.html">Docs</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap doc-layout">
+        <nav class="doc-nav" aria-label="Documentation">
+          <a class="back" href="../index.html">Guaita home</a>
+          <h2>Documentation</h2>
+          <ul>
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html">Getting started</a></li>
+          <li><a href="hosts.html" aria-current="page">Hosts</a></li>
+          <li><a href="tls.html">TLS & certificates</a></li>
+          <li><a href="rules.html">Rules</a></li>
+          <li><a href="bans.html">Bans</a></li>
+          <li><a href="streams.html">Streams</a></li>
+          <li><a href="api.html">API</a></li>
+          </ul>
+          <h2>On this site</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </nav>
+    <article class="doc-body">
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <ol>
+          <li><a href="../index.html">Home</a></li><li><a href="index.html">Documentation</a></li><li aria-current="page">Hosts</li>
+        </ol>
+      </nav>
+      <h1>Hosts</h1>
+      <p class="lead">A host is a hostname and every decision that belongs to it. This page covers each field, what the render does with it, and the mistakes that look like bugs.</p>
+
+      <h2 id="create">Creating a host</h2>
+      <p>A host is a hostname and the decisions that belong to it. <strong>Hosts → Add host</strong>
+      asks for the name and a target; everything else has a working default. The name must resolve to
+      the server before ACME can issue a certificate for it.</p>
+      <p>Each host has an id derived from its name. That id is what nginx passes to the core as
+      <code>X-Host-Id</code> on inspected hosts, and it names the certificate directory
+      <code>/data/certs/&lt;id&gt;/</code>, the access file and the version history. Renaming the
+      hostname of an existing host keeps the id, which is why the certificate survives the rename.</p>
+      <p><strong>Aliases</strong> are extra names that resolve to the same host. The catch-all host,
+      with the hostname <code>_</code>, answers requests whose <code>Host</code> matches nothing else;
+      by default it returns 404, and it can be turned into a redirect or a static page instead.</p>
+
+      <h2 id="targets">Targets and balancing</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><code>url</code></td><td><code>http://host:port</code> or <code>https://host:port</code>, optionally with a path. A target with a path keeps a direct <code>proxy_pass</code>, because nginx cannot put a location in an <code>upstream</code> block.</td></tr>
+            <tr><td><code>weight</code></td><td>Relative share when the balance method distributes. Weight 3 against weight 1 sends three requests to the first for every one to the second.</td></tr>
+            <tr><td><code>backup</code></td><td>Only used while every primary target is down. Good for a second container that runs the same image.</td></tr>
+            <tr><td><code>balance</code></td><td><code>round_robin</code>, <code>least_conn</code> or <code>ip_hash</code>. Use <code>ip_hash</code> when the application keeps sessions in memory.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Every proxied host gets an <code>upstream</code> block with <code>keepalive 32</code>, even
+      when there is a single target, and the host is reached as
+      <code>proxy_pass http://guaita_&lt;id&gt;</code>. The upgrade map returns an empty value instead
+      of <code>close</code> when the request carries no <code>Upgrade</code> header — without that,
+      nginx opens a new TCP connection to the application for every request.</p>
+
+      <h2 id="response">Response modes</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Mode</th><th scope="col">What nginx does</th></tr></thead>
+          <tbody>
+            <tr><td>Proxy</td><td>Forwards to the targets. This is the normal case.</td></tr>
+            <tr><td>Redirect</td><td>Answers with the status you chose (301, 302, 307, 308) and the destination URL. The app is never contacted.</td></tr>
+            <tr><td>HTML</td><td>Serves a small page you paste into the form. Useful for a maintenance notice.</td></tr>
+            <tr><td>404</td><td>Answers 404 without touching the app: a cheap sink for a name that should not exist.</td></tr>
+            <tr><td>444</td><td>Closes the connection without a response.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Hosts that answer with a fixed response cut the request before the access phase, so access
+      lists, forward auth and basic auth do not apply to them. Nothing is being served, so there is
+      nothing to protect.</p>
+
+      <h2 id="headers">Headers, origin and forwarded host</h2>
+      <p>By default the client's own values arrive at the application: <code>Origin</code> as the
+      browser sent it, <code>X-Forwarded-Host</code> as the browser's <code>Host</code> — port
+      included, which is why the render uses <code>$http_host</code> and not <code>$host</code>.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Setting</th><th scope="col">Values</th><th scope="col">When you need it</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><code>origin</code></td>
+              <td><code>external</code> (default), <code>internal</code>, <code>custom</code></td>
+              <td>An app that compares <code>Origin</code> with <code>Host</code> rejects a handshake when they differ. <code>internal</code> sends the app's own address in both, built from a <code>map</code> in the HTTP context, and leaves <code>Origin</code> absent when the request carried none.</td>
+            </tr>
+            <tr>
+              <td><code>forwarded_host</code></td>
+              <td><code>client</code> (default), <code>internal</code>, <code>custom</code></td>
+              <td>Must agree with <code>origin</code>: an app that resolves the host from <code>Forwarded</code> and then <code>X-Forwarded-Host</code> will still see the public name if you only changed <code>Origin</code>.</td>
+            </tr>
+            <tr>
+              <td>Custom request headers</td>
+              <td>A list of name and value</td>
+              <td>Values are validated against injection; an empty value removes the header.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>A typical internal pair, for an application behind an identity-aware proxy that insists the
+      three agree:</p>
+      <pre><code>origin:          internal
+forwarded_host:  internal</code></pre>
+
+      <h2 id="limits">Rate and connection limits</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Field</th><th scope="col">Unit</th><th scope="col">Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>rps</code></td><td>Requests per second, per key</td><td>0 disables the limit. The render emits <code>burst=max(1, burst) nodelay</code>: nginx rejects <code>burst=0</code>, and without <code>nodelay</code> it only queues instead of refusing.</td></tr>
+            <tr><td><code>burst</code></td><td>Requests</td><td>How much above the rate is tolerated before the limit applies.</td></tr>
+            <tr><td><code>connections</code></td><td>Simultaneous connections</td><td>Separate from the rate: a slow download can hold one connection for a long time at one request.</td></tr>
+            <tr><td><code>dry_run</code></td><td>On or off</td><td>Counts and logs without answering 429.</td></tr>
+            <tr><td><code>profile_*</code></td><td>Same three, per visitor</td><td>Needs inspection on, because the key is the signed cookie the core issues.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The key is produced by a <code>map</code> that leaves it empty for loopback and private ranges.
+      With an empty key nginx does not count at all, so the local network is never throttled — the
+      same rule the allowlist follows.</p>
+
+      <h2 id="access">Access</h2>
+      <p>Three mechanisms can be combined on one host: basic auth users, allowed and denied networks,
+      and delegated authentication. Users are created in the panel and stored only as the hash nginx
+      understands; the file is written to <code>nginx/access/&lt;id&gt;.htpasswd</code> before
+      validation.</p>
+      <p>With both users and allowed addresses, the render emits <code>satisfy any</code>: an allowed
+      address does not have to type a password. The ACME challenge location always carries
+      <code>auth_basic off; allow all;</code>, because the certificate authority cannot authenticate.</p>
+
+      <h2 id="locations">Custom locations</h2>
+      <p>A location sends one path prefix somewhere else, with its own upstream and WebSocket headers,
+      before <code>location /</code> matches. Use it for a static route, a separate service on the same
+      name, or an endpoint that must not pass through the proxy's inspection.</p>
+      <pre><code>path:       /api
+match:      prefix   # or "exact" for a single path
+target:     http://10.0.0.31:8080
+websocket:  on</code></pre>
+      <p>They are emitted as <code>location ^~ /api</code> or <code>location = /api</code>. Because they
+      do not go through the core, they are not inspected: no flows, no rules, no per-visitor counting
+      on those paths.</p>
+
+      <h2 id="snippet">The advanced snippet</h2>
+      <p>The snippet is raw nginx placed inside the host's <code>server</code> block. It is validated
+      as hostile input:</p>
+      <ul>
+        <li>Braces must balance.</li>
+        <li>Top-level <code>server</code>, <code>http</code>, <code>stream</code> and
+        <code>events</code> blocks are refused: a snippet is a fragment.</li>
+        <li>The number of <code>server{}</code> blocks in the rendered file must equal the number of
+        active hosts plus the extra block each <code>force_https</code> host emits.</li>
+        <li><code>nginx -t</code> runs on the whole file, and an error is reported against the line of
+        the snippet you wrote.</li>
+      </ul>
+      <pre><code>client_max_body_size 8m;
+add_header X-Served-By guaita always;</code></pre>
+
+      <h2 id="versions">Versions and rollback</h2>
+      <p>Each save keeps the previous version of the host under <code>/data/history</code>. Rolling
+      back is a normal change: it renders, validates, renames and reloads, and it can fail the same way
+      any other save can.</p>
+
+      <h2 id="trouble">When a host does not work</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Symptom</th><th scope="col">Most likely cause</th></tr></thead>
+          <tbody>
+            <tr><td>502 or 504</td><td>The target is not reachable from inside the container. Test with <code>docker exec guaita curl -sI http://target</code>, not from your machine.</td></tr>
+            <tr><td>The wrong site answers</td><td>The request matched the catch-all or an alias. Check the <code>Host</code> the client actually sent.</td></tr>
+            <tr><td>Saved, nothing changed</td><td>Validation failed. The host's row carries the message and the previous configuration is still live.</td></tr>
+            <tr><td>Certificate stays self-signed</td><td>ACME could not answer on port 80 for that name, or the name does not resolve to this server yet.</td></tr>
+            <tr><td>429 under load</td><td>A rate limit is enforced. Check the host's <code>limits</code> and whether <code>dry_run</code> is off.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="doc-foot">
+        <a href="getting-started.html">← Getting started</a>
+        <a href="tls.html">TLS & certificates →</a>
+      </div>
+    </article>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <picture>
+          <source srcset="../assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+          <img src="../assets/guaita-wordmark.svg" alt="Guaita" width="104" height="34">
+        </picture>
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="../features.html">Feature set</a></li>
+            <li><a href="../inspector.html">Traffic inspector</a></li>
+            <li><a href="../enterprise.html">Enterprise & API</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="../docs/getting-started.html">Getting started</a></li>
+            <li><a href="../docs/hosts.html">Hosts</a></li>
+            <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/rules.html">Rules</a></li>
+            <li><a href="../docs/bans.html">Bans</a></li>
+            <li><a href="../docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>

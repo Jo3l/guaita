@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bans: five layers and the feed — Guaita docs</title>
+  <meta name="description" content="Core, nginx, nftables, Cloudflare Lists and the read-only feed; precedence with the allowlist, batching and reload budget, history and per-visitor bans.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/docs/bans.html">
+  <meta name="theme-color" content="#f8fafc">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="Bans: five layers and the feed — Guaita docs">
+  <meta property="og:description" content="Core, nginx, nftables, Cloudflare Lists and the read-only feed; precedence with the allowlist, batching and reload budget, history and per-visitor bans.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/docs/bans.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Bans: five layers and the feed — Guaita docs">
+  <meta name="twitter:description" content="Core, nginx, nftables, Cloudflare Lists and the read-only feed; precedence with the allowlist, batching and reload budget, history and per-visitor bans.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <script type="application/ld+json">
+  {
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position": 1,
+      "name": "Home",
+      "item": "https://jo3l.github.io/guaita/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 2,
+      "name": "Documentation",
+      "item": "https://jo3l.github.io/guaita/docs/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 3,
+      "name": "Bans",
+      "item": "https://jo3l.github.io/guaita/docs/bans.html"
+    }
+  ]
+}
+  </script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="../index.html" aria-label="Guaita — home">
+      <picture>
+        <source srcset="../assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+        <img src="../assets/guaita-wordmark.svg" alt="Guaita" width="116" height="38">
+      </picture>
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="../features.html">Features</a></li>
+          <li><a href="../inspector.html">Inspector</a></li>
+          <li><a href="../enterprise.html">Enterprise</a></li>
+          <li><a href="../security.html">Security</a></li>
+          <li><a href="../install.html">Install</a></li>
+          <li><a href="../router.html">RouterOS</a></li>
+          <li><a href="../benchmarks.html">Benchmarks</a></li>
+          <li><a href="../docs/index.html">Docs</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap doc-layout">
+        <nav class="doc-nav" aria-label="Documentation">
+          <a class="back" href="../index.html">Guaita home</a>
+          <h2>Documentation</h2>
+          <ul>
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html">Getting started</a></li>
+          <li><a href="hosts.html">Hosts</a></li>
+          <li><a href="tls.html">TLS & certificates</a></li>
+          <li><a href="rules.html">Rules</a></li>
+          <li><a href="bans.html" aria-current="page">Bans</a></li>
+          <li><a href="streams.html">Streams</a></li>
+          <li><a href="api.html">API</a></li>
+          </ul>
+          <h2>On this site</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </nav>
+    <article class="doc-body">
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <ol>
+          <li><a href="../index.html">Home</a></li><li><a href="index.html">Documentation</a></li><li aria-current="page">Bans</li>
+        </ol>
+      </nav>
+      <h1>Bans</h1>
+      <p class="lead">A ban is one decision written in up to five places. This page covers where each layer enforces, what overrides what, and how a burst of attacks becomes one reload instead of a thousand.</p>
+
+      <h2 id="layers">Five layers, one decision</h2>
+      <p>A ban is one decision written in up to five places. Each layer covers a case the others
+      cannot: the core sees requests, nginx sees connections, the kernel sees packets, the edge sees
+      traffic before it reaches you, and the feed covers machines that are not Guaita.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Layer</th><th scope="col">Enforced by</th><th scope="col">Covers</th><th scope="col">Off when</th></tr></thead>
+          <tbody>
+            <tr><td>Core</td><td>The Rust process, per request</td><td>Inspected hosts, including per-visitor rules</td><td>Never — it is always on</td></tr>
+            <tr><td>nginx</td><td><code>geo</code> plus a map, refreshed in batches</td><td>Every host, inspected or not</td><td>Never</td></tr>
+            <tr><td>nftables</td><td>An address set on the host</td><td>TCP to the public HTTP ports</td><td>No <code>NET_ADMIN</code>, a tunnel is active, or the operator leaves it off</td></tr>
+            <tr><td>Cloudflare Lists</td><td>The edge, before your network</td><td>Every request through the zone</td><td>No token stored</td></tr>
+            <tr><td>Ban feed</td><td>Whatever polls it</td><td>Routers, appliances, scripts</td><td>No token issued</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The kernel layer only touches public addresses and never the administration port; loopback is
+      always allowed so the core and the tunnel keep talking to nginx. It refuses to turn on while a
+      tunnel is active, because there the client address a packet carries is the proxy's, and blocking
+      it would block everybody.</p>
+
+      <h2 id="sources">Where bans come from</h2>
+      <ul>
+        <li><strong>Rules</strong>, automatically, when a threshold is crossed.</li>
+        <li><strong>Manually</strong>, from the Firewall page or <code>POST /api/bans</code>, with a
+        duration you choose.</li>
+        <li><strong>Community lists</strong>, imported as a group. They arrive disabled and in dry run,
+        because someone else's list is not your policy. Ranges are skipped — a network address blocks
+        nobody — and private addresses never become bans.</li>
+        <li><strong>Forced challenges</strong> instead of bans, for a visitor who is suspicious but not
+        clearly hostile.</li>
+      </ul>
+
+      <h2 id="precedence">Precedence</h2>
+      <div class="defs">
+        <div>
+          <dt>The allowlist always wins</dt>
+          <dd>An allowed address is never banned by a rule. This is the rule that keeps an anti-abuse
+          system from becoming a lockout.</dd>
+        </div>
+        <div>
+          <dt>A manual ban cancels the automatic one</dt>
+          <dd>Banning by hand overrides what a rule decided, and lifting a ban by hand is respected:
+          the rule does not immediately re-ban the same source for the same decision.</dd>
+        </div>
+        <div>
+          <dt>A manual ban is never overwritten by an import</dt>
+          <dd>Community lists add; they do not overrule a decision you made.</dd>
+        </div>
+      </div>
+
+      <h2 id="batching">Batching, so an attack is not a reload storm</h2>
+      <p>Bans are collected and written every five to ten seconds, with a cap on reloads per minute.
+      The batch is rendered into the <code>geo</code> map, validated with <code>nginx -t</code> and
+      applied with the same atomic rename as any other change. A thousand addresses arriving at once
+      become one reload, not a thousand.</p>
+      <p>If the batch cannot be applied, the previous map stays and the failure is reported. The core
+      keeps enforcing its own copy in the meantime, so the protection does not blink.</p>
+
+      <h2 id="history">History</h2>
+      <p><code>bans.json</code> is live state: a ban that expires or is lifted disappears from it.
+      <code>ban-history.json</code> keeps the last five hundred bans for thirty days, with the rule
+      that placed them, so the Firewall page can answer "what blocked that address yesterday" after
+      the ban is gone.</p>
+      <p>Community imports do not go into the history: they arrive in thousands and the decision is
+      the list's, not yours. Automatic and manual bans do.</p>
+      <p>Both files answer to <strong>Settings → Storage → History on disk</strong>. Turning it off
+      stops the writes and deletes the files at boot too, for a disk you cannot spare.
+      <code>bans.json</code> is never deleted by that switch.</p>
+
+      <h2 id="evidence">Evidence</h2>
+      <p>Every block records the rule, the score that triggered it and five requests. When someone
+      asks why their address is blocked, the answer is a list of requests, not "the system decided".</p>
+
+      <h2 id="visitor">Addresses and visitors</h2>
+      <p>An address is a bad identity: behind a CGNAT it is a neighbourhood. With inspection on, the
+      core issues a signed first-party cookie and can ban or challenge the visitor instead. The
+      cookie is signed with a key under <code>/data</code>, mode <code>0600</code>, and it is the key
+      that both the ban and the tight per-visitor rate limits use.</p>
+      <p>Without inspection there is no cookie, so there is no visitor — the panel says so rather than
+      quietly banning the whole address.</p>
+
+      <h2 id="feed">The feed</h2>
+      <p><code>/feed</code> is read-only and authenticated with its own token, kept in
+      <code>feed.json</code> at mode <code>0600</code> and shown in the panel as its last four
+      characters. The panel password is never handed to a router.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Format</th><th scope="col">Use it for</th></tr></thead>
+          <tbody>
+            <tr><td><code>text</code></td><td>A script that wants the addresses and their expiry to make its own decision.</td></tr>
+            <tr><td><code>ipset</code></td><td>A restore file, swapped atomically so the set is never half-written.</td></tr>
+            <tr><td><code>nft</code></td><td>Add and flush a table on a host that runs nftables itself.</td></tr>
+            <tr><td><code>json</code></td><td>Entries with expiry and reason, for anything else.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <pre><code>curl -s -H "Authorization: Bearer &lt;feed-token&gt;" \
+  "http://127.0.0.1:8090/feed?format=nft"</code></pre>
+      <p>Every entry carries its expiry and the response carries <code>ETag</code> and
+      <code>Last-Modified</code>, so a device polling every minute costs a <code>304</code>. Expired
+      bans are not sent. Issue and revoke the token from Firewall → Feed; the script on that page is a
+      working poller you can copy.</p>
+
+      <h2 id="cloudflare">At the edge</h2>
+      <p>With a token stored, the active list is pushed to Cloudflare Lists and enforced before the
+      request reaches your network. The whole list is replaced on each write (a <code>PUT</code>), so
+      there are no item ids to keep and nothing to drift. Writes are limited to one per minute, and a
+      <code>429</code> from the API leaves the change pending instead of hammering.</p>
+      <p>Only public addresses are pushed. A private or loopback address in a list would either be
+      ignored or, worse, block the wrong thing.</p>
+
+      <h2 id="trouble">Troubleshooting</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Symptom</th><th scope="col">Check</th></tr></thead>
+          <tbody>
+            <tr><td>A banned address still gets through</td><td>Is the host inspected? If not, the core is not in the path and only nginx's map applies — check that the batch was applied and not rejected by validation.</td></tr>
+            <tr><td>Bans never reach the kernel</td><td>The nftables sink is off, or the container lacks <code>NET_ADMIN</code>, or a tunnel is active.</td></tr>
+            <tr><td>The feed answers 401</td><td>The token was revoked, or the request is sending the panel session instead of the feed token.</td></tr>
+            <tr><td>An address is banned again right after being lifted</td><td>A rule is still matching. Leave it in dry run, or add the address to the allowlist.</td></tr>
+            <tr><td>Ban history is empty</td><td>History on disk is off in Settings → Storage.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="doc-foot">
+        <a href="rules.html">← Rules</a>
+        <a href="streams.html">Streams →</a>
+      </div>
+    </article>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <picture>
+          <source srcset="../assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+          <img src="../assets/guaita-wordmark.svg" alt="Guaita" width="104" height="34">
+        </picture>
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="../features.html">Feature set</a></li>
+            <li><a href="../inspector.html">Traffic inspector</a></li>
+            <li><a href="../enterprise.html">Enterprise & API</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="../docs/getting-started.html">Getting started</a></li>
+            <li><a href="../docs/hosts.html">Hosts</a></li>
+            <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/rules.html">Rules</a></li>
+            <li><a href="../docs/bans.html">Bans</a></li>
+            <li><a href="../docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>

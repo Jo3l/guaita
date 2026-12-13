@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "updated": "2026-12-13",
+  "note": "Every row is written by the project's own harness (docs/bench/bench.sh plus the load generator in tools/bench), unedited. The two rows that include the Rust core were measured with the development binary (target/debug, debug logging on), so they are a floor rather than the cost of a release build. Closed loop, 50 connections, 10 s per scenario, generator and proxy on the same 4 vCPU machine over loopback.",
+  "machine": {
+    "cpu": "Genuine Intel(R) CPU 0000 @ 2.60GHz",
+    "cpus": 4,
+    "kernel": "6.12.74+deb13+1-amd64",
+    "os": "Debian GNU/Linux 13 (trixie)",
+    "host": "yori"
+  },
+  "columns": [
+    "scenario",
+    "platform",
+    "rps",
+    "p50",
+    "p95",
+    "p99",
+    "date"
+  ],
+  "runs": [
+    {
+      "scenario": "baseline-nginx",
+      "platform": "nginx 1.30.8, no inspection (ceiling)",
+      "rps": 52474,
+      "p50": "925 µs",
+      "p95": "1120 µs",
+      "p99": "1377 µs",
+      "date": "2026-12-13"
+    },
+    {
+      "scenario": "tls",
+      "platform": "nginx 1.30.8, TLS on",
+      "rps": 37252,
+      "p50": "1287 µs",
+      "p95": "1634 µs",
+      "p99": "2039 µs",
+      "date": "2026-12-13"
+    },
+    {
+      "scenario": "no-keepalive",
+      "platform": "nginx 1.30.8, one connection per request",
+      "rps": 28414,
+      "p50": "1704 µs",
+      "p95": "2068 µs",
+      "p99": "2439 µs",
+      "date": "2026-12-13"
+    },
+    {
+      "scenario": "inspect-on",
+      "platform": "nginx + Guaita core 0.1.5, development build (a floor)",
+      "rps": 8139,
+      "p50": "5994 µs",
+      "p95": "9251 µs",
+      "p99": "11222 µs",
+      "date": "2026-12-13"
+    },
+    {
+      "scenario": "rules",
+      "platform": "nginx + core, 20 block rules, development build (a floor)",
+      "rps": 8026,
+      "p50": "6100 µs",
+      "p95": "9354 µs",
+      "p99": "11120 µs",
+      "date": "2026-12-13"
+    }
+  ]
+}

@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Traffic inspector — flows and rules | Guaita</title>
+  <meta name="description" content="Per-host traffic inspection: flows with latency and upstream outcome, a simulator that replays rules over real traffic, dry run, and DOM rewrite rules.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/inspector.html">
+  <meta name="theme-color" content="#f8fafc">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="Traffic inspector — flows and rules | Guaita">
+  <meta property="og:description" content="Per-host traffic inspection: flows with latency and upstream outcome, a simulator that replays rules over real traffic, dry run, and DOM rewrite rules.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/inspector.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Traffic inspector — flows and rules | Guaita">
+  <meta name="twitter:description" content="Per-host traffic inspection: flows with latency and upstream outcome, a simulator that replays rules over real traffic, dry run, and DOM rewrite rules.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="index.html" aria-label="Guaita — home">
+      <picture>
+        <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+        <img src="assets/guaita-wordmark.svg" alt="Guaita" width="116" height="38">
+      </picture>
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="features.html">Features</a></li>
+          <li><a href="inspector.html" aria-current="page">Inspector</a></li>
+          <li><a href="enterprise.html">Enterprise</a></li>
+          <li><a href="security.html">Security</a></li>
+          <li><a href="install.html">Install</a></li>
+          <li><a href="router.html">RouterOS</a></li>
+          <li><a href="benchmarks.html">Benchmarks</a></li>
+          <li><a href="docs/index.html">Docs</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap">
+    <div class="page-head">
+      <h1>See the request before you decide what to do with it</h1>
+      <p class="lead">Inspection is a per-host switch. When it is on, nginx hands the exchange to
+      Guaita's core instead of going straight to your application: the core captures a bounded copy,
+      evaluates rules, and records the flow you can read afterwards. When it is off, nothing is in
+      the path.</p>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <section>
+      <figure class="wirefigure">
+        <img src="assets/screenshots/flows.svg" width="960" height="620"
+             alt="Wireframe of the flows screen: a table of requests with method, path, status, size, time and upstream, plus a header pane for the selected flow.">
+        <figcaption>A layout sketch of the flows table and the header pane. Drawn as a wireframe;
+        this page is not showing a live capture.</figcaption>
+      </figure>
+
+      <h2 id="flow">What a flow holds</h2>
+      <p>One row is one request. It is enough to answer "did that endpoint fail, and was it the
+      proxy or the app" without opening a terminal.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Field</th><th scope="col">What it tells you</th></tr></thead>
+          <tbody>
+            <tr><td>Method and path</td><td>The request line, with the query string, exactly as the client sent it.</td></tr>
+            <tr><td>Status</td><td>The status the client received.</td></tr>
+            <tr><td>Bytes</td><td>Request and response sizes, as forwarded — not as stored.</td></tr>
+            <tr><td>Latency</td><td>Total time, and how much of it was the upstream.</td></tr>
+            <tr><td>Upstream outcome</td><td>Which target answered, and whether the connection was reused, retried or failed.</td></tr>
+            <tr><td>Headers</td><td>Request and response headers for the selected flow.</td></tr>
+            <tr><td>Body</td><td>A bounded copy, kept only up to the configured cap. The body is forwarded whole even when only the first bytes are stored.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="capture">How the capture stays bounded</h2>
+      <p>An inspector that grows without limit is a memory leak with a dashboard. The core keeps
+      flows in memory under two caps at once — a maximum number of flows and a maximum total memory —
+      and evicts the oldest first. Bodies are held in the flow, not in a database, because there is
+      no database: state on disk is JSON, and bodies would be the first thing to get out of hand.</p>
+      <div class="note">
+        <strong>Off by default, per host</strong>
+        <p>Inspection is a property of a host, not of the installation. A site with a large video
+        payload can be proxied straight through while the API next to it is inspected, and the
+        difference is visible on the hosts list.</p>
+      </div>
+      <p>The core listens on a Unix socket. nginx selects the host and passes its id in a header, so
+      routing never depends on the <code>Host</code> the client sent, and the client cannot choose
+      which vhost's rules it is evaluated against. The client address is read from
+      <code>X-Forwarded-For</code> only because the peer is the socket, and the header is rebuilt for
+      the application so a chain cannot be smuggled in.</p>
+    </section>
+
+    <section>
+      <h2 id="latency">Latency you can attribute</h2>
+      <p>Per-minute series are kept per host and survive a restart, with p50 and p95 rather than an
+      average: one slow upload can move a mean and hide a problem that a percentile makes obvious.
+      The monitoring screen puts the series next to the busiest hosts and an origins map, so a spike
+      has an address on it before you go looking.</p>
+      <figure class="wirefigure">
+        <img src="assets/screenshots/monitoring.svg" width="960" height="620"
+             alt="Wireframe of the monitoring screen: a requests-per-minute chart with two latency lines, three summary cards, a busiest-hosts list and an origins map.">
+        <figcaption>Wireframe of the monitoring layout — a sketch of the screen, not a production
+        capture.</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2 id="simulator">The simulator</h2>
+      <p>Writing a rule against a log you cannot see is guessing. The simulator takes a draft rule and
+      replays it over the traffic the core has already seen, then reports what it would have matched:
+      how many requests, from how many addresses or visitors, and which paths. Nothing is enforced
+      while you are simulating.</p>
+      <ol class="steps">
+        <li>
+          <h3>Describe the condition</h3>
+          <p>Path, query, method, status, user agent, or a behaviour count within a window. The
+          fields are the same ones the rule will use at request time — the simulator is not a
+          separate implementation with its own quirks.</p>
+        </li>
+        <li>
+          <h3>Replay it over recent traffic</h3>
+          <p>The result is a count and a sample, not an opinion. A pattern that matches your own
+          health check shows up immediately, which is the point.</p>
+        </li>
+        <li>
+          <h3>Enforce, or leave it in dry run</h3>
+          <p>Dry run keeps evaluating and recording matches without acting on them, per rule and
+          globally. It is the safe way to watch a rule through a full week before it can refuse
+          anyone.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section>
+      <h2 id="dom">Rules on the way out: DOM rewriting</h2>
+      <p>Some problems are not a request to block but a document to change: an analytics tag that
+      should not ship, a header link that points at a hostname that no longer exists, a banner that
+      must appear on every page. A DOM rule matches a response and rewrites its body before it
+      leaves the proxy.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Option</th><th scope="col">Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><code>find</code> / <code>replace</code></td><td>The text to look for and what to put in its place. An empty replacement removes it.</td></tr>
+            <tr><td><code>max_bytes</code></td><td>The largest body the rule will touch. Anything bigger is passed through untouched rather than buffered without limit.</td></tr>
+            <tr><td>Binding</td><td>A DOM rule can be bound to one host or to every inspected host, and it can be dry-run like any other.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <figure class="wirefigure">
+        <img src="assets/screenshots/rules-editor.svg" width="960" height="620"
+             alt="Wireframe of the rule editor: a library list on the left, a condition panel with path and method fields, and an action panel with ban, respond and log options.">
+        <figcaption>Wireframe of the rule editor. The fields shown are the ones the form has; the
+        frame is a sketch.</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2 id="cost">What inspection costs</h2>
+      <p>One extra hop on the hosts you turn it on for, one process that holds flows in memory, and
+      the rules you decided to evaluate. Hosts without inspection do not pay any of it: nginx proxies
+      to the application directly and the core is not involved.</p>
+      <p>That is the trade in one sentence: you give up a direct path for the hosts you want to watch,
+      and you keep the direct path for the ones you do not.</p>
+      <p><a class="btn btn-ghost" href="docs/rules.html">Rule reference</a>
+      <a class="btn btn-ghost" href="docs/hosts.html">Host settings</a></p>
+    </section>
+
+    <div class="cta-band">
+      <h2>Try it on one host</h2>
+      <p>Install, create a host, tick inspection, and open a page through it. The flow is there
+      before the configuration is finished rendering.</p>
+      <div class="btn-row">
+        <a class="btn btn-primary" href="install.html">Install Guaita</a>
+        <a class="btn btn-ghost" href="security.html">Security model</a>
+      </div>
+    </div>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <picture>
+          <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+          <img src="assets/guaita-wordmark.svg" alt="Guaita" width="104" height="34">
+        </picture>
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="features.html">Feature set</a></li>
+            <li><a href="inspector.html">Traffic inspector</a></li>
+            <li><a href="enterprise.html">Enterprise & API</a></li>
+            <li><a href="security.html">Security model</a></li>
+            <li><a href="benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="docs/getting-started.html">Getting started</a></li>
+            <li><a href="docs/hosts.html">Hosts</a></li>
+            <li><a href="docs/tls.html">TLS & certificates</a></li>
+            <li><a href="docs/rules.html">Rules</a></li>
+            <li><a href="docs/bans.html">Bans</a></li>
+            <li><a href="docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="install.html">Install</a></li>
+            <li><a href="router.html">MikroTik RouterOS</a></li>
+            <li><a href="docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="assets/site.js" defer></script>
+</body>
+</html>

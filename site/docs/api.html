@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API reference — Guaita documentation</title>
+  <meta name="description" content="The JSON API the panel uses: session authentication, the role gate, and every endpoint for hosts, rules, bans, flows, streams, access and system state.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/docs/api.html">
+  <meta name="theme-color" content="#f8fafc">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="API reference — Guaita documentation">
+  <meta property="og:description" content="The JSON API the panel uses: session authentication, the role gate, and every endpoint for hosts, rules, bans, flows, streams, access and system state.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/docs/api.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="API reference — Guaita documentation">
+  <meta name="twitter:description" content="The JSON API the panel uses: session authentication, the role gate, and every endpoint for hosts, rules, bans, flows, streams, access and system state.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <script type="application/ld+json">
+  {
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position": 1,
+      "name": "Home",
+      "item": "https://jo3l.github.io/guaita/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 2,
+      "name": "Documentation",
+      "item": "https://jo3l.github.io/guaita/docs/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 3,
+      "name": "API",
+      "item": "https://jo3l.github.io/guaita/docs/api.html"
+    }
+  ]
+}
+  </script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="../index.html" aria-label="Guaita — home">
+      <picture>
+        <source srcset="../assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+        <img src="../assets/guaita-wordmark.svg" alt="Guaita" width="116" height="38">
+      </picture>
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="../features.html">Features</a></li>
+          <li><a href="../inspector.html">Inspector</a></li>
+          <li><a href="../enterprise.html">Enterprise</a></li>
+          <li><a href="../security.html">Security</a></li>
+          <li><a href="../install.html">Install</a></li>
+          <li><a href="../router.html">RouterOS</a></li>
+          <li><a href="../benchmarks.html">Benchmarks</a></li>
+          <li><a href="../docs/index.html">Docs</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap doc-layout">
+        <nav class="doc-nav" aria-label="Documentation">
+          <a class="back" href="../index.html">Guaita home</a>
+          <h2>Documentation</h2>
+          <ul>
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html">Getting started</a></li>
+          <li><a href="hosts.html">Hosts</a></li>
+          <li><a href="tls.html">TLS & certificates</a></li>
+          <li><a href="rules.html">Rules</a></li>
+          <li><a href="bans.html">Bans</a></li>
+          <li><a href="streams.html">Streams</a></li>
+          <li><a href="api.html" aria-current="page">API</a></li>
+          </ul>
+          <h2>On this site</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </nav>
+    <article class="doc-body">
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <ol>
+          <li><a href="../index.html">Home</a></li><li><a href="index.html">Documentation</a></li><li aria-current="page">API</li>
+        </ol>
+      </nav>
+      <h1>API</h1>
+      <p class="lead">The panel is a static client of this API, so anything it can do a script can do. This page covers authentication, the role gate and the endpoints, grouped by area.</p>
+
+      <h2 id="conventions">Conventions</h2>
+      <ul>
+        <li>The API lives on the same origin as the panel: <code>http://&lt;server&gt;:8090/api/…</code>.
+        There is no CORS configuration because there is no cross-origin call.</li>
+        <li>Bodies are JSON, requests and responses. A write is <code>POST</code> to create,
+        <code>PATCH</code> to change, <code>PUT</code> to replace a whole resource and
+        <code>DELETE</code> to remove it.</li>
+        <li>Authentication is the session cookie the panel uses: <code>HttpOnly</code>,
+        <code>SameSite=Strict</code>. There is no separate header for a browser session.</li>
+        <li>Every mutating call is recorded in the audit trail with the account behind it.</li>
+      </ul>
+
+      <h2 id="auth">Signing in from a script</h2>
+      <pre><code><span class="c"># 1. authenticate and keep the cookie</span>
+curl -s -c jar.txt -X POST http://127.0.0.1:8090/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"you@example.com","password":"…"}'
+
+<span class="c"># 2. use it</span>
+curl -s -b jar.txt http://127.0.0.1:8090/api/hosts</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Status</th><th scope="col">Meaning</th></tr></thead>
+          <tbody>
+            <tr><td>200</td><td>Signed in; the response carries the session cookie.</td></tr>
+            <tr><td>401</td><td>Wrong email or password, or no session on a protected route.</td></tr>
+            <tr><td>403</td><td>The session is valid and the role is not allowed to do this.</td></tr>
+            <tr><td>428</td><td>The account has a second factor: send the code and the request again.</td></tr>
+            <tr><td>404</td><td>The resource does not exist — often a host id that was renamed away.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><code>GET /api/auth/status</code> answers without a session, and is what a client uses to know
+      whether the installation has an account yet, whether the current session is signed in and which
+      role it holds.</p>
+
+      <h2 id="roles">Roles</h2>
+      <p>The role is checked in the core before the handler runs, so a refused call is refused whether
+      it came from the panel or from a script.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Role</th><th scope="col">Read</th><th scope="col">Write</th></tr></thead>
+          <tbody>
+            <tr><td><code>admin</code></td><td>Everything</td><td>Everything, including accounts and tokens</td></tr>
+            <tr><td><code>operator</code></td><td>Everything except <code>/api/users</code></td><td>Hosts, streams, rules, bans, kernel and edge sinks</td></tr>
+            <tr><td><code>viewer</code></td><td>Everything except <code>/api/users</code></td><td>Nothing</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="hosts">Hosts</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Endpoint</th><th scope="col">Methods</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>/api/hosts</code></td><td>GET, POST</td><td>List every host; create one.</td></tr>
+            <tr><td><code>/api/hosts/{id}</code></td><td>GET, PATCH, DELETE</td><td>Read, change or remove a host. <code>PATCH</code> takes the fields you send and leaves the rest.</td></tr>
+            <tr><td><code>/api/hosts/{id}/actions</code></td><td>GET, PUT, DELETE</td><td>The reusable actions defined for the host.</td></tr>
+            <tr><td><code>/api/hosts/{id}/certificate</code></td><td>GET, PUT, DELETE</td><td>Read the certificate in use, upload a chain and key, or remove it.</td></tr>
+            <tr><td><code>/api/hosts/{id}/acme</code></td><td>POST</td><td>Request a certificate over ACME now, instead of waiting for the renewal pass.</td></tr>
+            <tr><td><code>/api/hosts/{id}/history</code></td><td>GET</td><td>The stored versions of the host.</td></tr>
+            <tr><td><code>/api/hosts/{id}/rollback/{v}</code></td><td>POST</td><td>Apply version <code>v</code> again, through the normal validated reload.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>A create call only needs the name and a target; everything else takes its default. The reply
+      is the stored host, with the id the render uses for the certificate directory and the access
+      file.</p>
+
+      <h2 id="rules">Rules</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Endpoint</th><th scope="col">Methods</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>/api/rules</code></td><td>GET, POST</td><td>List and create rules.</td></tr>
+            <tr><td><code>/api/rules/{id}</code></td><td>PATCH, DELETE</td><td>Change a rule — including <code>dry_run</code> and <code>enabled</code> — or remove it.</td></tr>
+            <tr><td><code>/api/rules/{id}/simulate</code></td><td>POST</td><td>Replay the rule over recent traffic and report what it would have matched.</td></tr>
+            <tr><td><code>/api/rules/export</code></td><td>GET</td><td>Download the set as a pack.</td></tr>
+            <tr><td><code>/api/rules/import</code></td><td>POST</td><td>Load a pack.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="bans">Bans, flows and challenges</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Endpoint</th><th scope="col">Methods</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>/api/bans</code></td><td>GET, POST</td><td>Active bans; place one by hand with an address, a duration and a reason.</td></tr>
+            <tr><td><code>/api/bans/{address}</code></td><td>DELETE</td><td>Lift a ban.</td></tr>
+            <tr><td><code>/api/bans/history</code></td><td>GET</td><td>The bans that already expired or were lifted, with the rule that placed them.</td></tr>
+            <tr><td><code>/api/bans/feed</code></td><td>GET</td><td>The feed in its configured format, for another device.</td></tr>
+            <tr><td><code>/api/flows</code></td><td>GET</td><td>The current flow list, capped in memory.</td></tr>
+            <tr><td><code>/api/flows/{id}</code></td><td>GET</td><td>One flow with its headers and bounded body.</td></tr>
+            <tr><td><code>/api/events</code></td><td>GET</td><td>A server-sent event stream of new flows, for a live view.</td></tr>
+            <tr><td><code>/api/challenges</code></td><td>GET</td><td>Visitors currently being challenged.</td></tr>
+            <tr><td><code>/api/challenges/{id}</code></td><td>DELETE</td><td>Release a visitor from the challenge.</td></tr>
+            <tr><td><code>/api/profiles</code></td><td>GET</td><td>Known visitors and what they are associated with.</td></tr>
+            <tr><td><code>/api/profiles/{id}</code></td><td>DELETE</td><td>Forget a visitor, revoking what was stored for them.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="config">Streams, access and accounts</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Endpoint</th><th scope="col">Methods</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>/api/streams</code></td><td>GET, POST</td><td>List and create Layer 4 proxies.</td></tr>
+            <tr><td><code>/api/streams/{id}</code></td><td>PATCH, DELETE</td><td>Change or remove a stream.</td></tr>
+            <tr><td><code>/api/access</code></td><td>GET</td><td>Users and access lists in one answer.</td></tr>
+            <tr><td><code>/api/access/users</code></td><td>POST</td><td>Create a basic auth user.</td></tr>
+            <tr><td><code>/api/access/users/{id}</code></td><td>PATCH, DELETE</td><td>Change the password or remove the user.</td></tr>
+            <tr><td><code>/api/access/lists</code></td><td>POST</td><td>Create an access list of allowed and denied networks.</td></tr>
+            <tr><td><code>/api/access/lists/{id}</code></td><td>PATCH, DELETE</td><td>Change or remove a list.</td></tr>
+            <tr><td><code>/api/users</code></td><td>GET, POST</td><td>Panel accounts. <code>admin</code> only, including for reads.</td></tr>
+            <tr><td><code>/api/users/{id}</code></td><td>PATCH, DELETE</td><td>Change a role, disable an account, remove it.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="system">System and operations</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Endpoint</th><th scope="col">Methods</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>/api/health</code></td><td>GET</td><td>Liveness of the core. No session needed, which is what a container health check uses.</td></tr>
+            <tr><td><code>/api/nginx/status</code></td><td>GET</td><td>Version, modules and the generation that is currently running.</td></tr>
+            <tr><td><code>/api/nginx/preflight</code></td><td>POST</td><td>Test every vhost against a candidate image before switching to it.</td></tr>
+            <tr><td><code>/api/system/network</code></td><td>GET, PUT</td><td>The public ports and the interfaces that are ignored. Changing a port goes through the render.</td></tr>
+            <tr><td><code>/api/system/interfaces</code></td><td>GET</td><td>Detected interfaces and addresses.</td></tr>
+            <tr><td><code>/api/system/update</code></td><td>GET</td><td>The update check: <code>{ current, image, latest, error, checked_s, notes_url }</code>.</td></tr>
+            <tr><td><code>/api/system/storage</code></td><td>GET, PUT</td><td>Disk usage, and whether history is written to disk.</td></tr>
+            <tr><td><code>/api/system/tunnel</code></td><td>GET, PUT</td><td>Tunnel preferences and token. <code>POST /api/system/tunnel/restart</code> restarts the child.</td></tr>
+            <tr><td><code>/api/metrics</code></td><td>GET</td><td>Current counters for the dashboard.</td></tr>
+            <tr><td><code>/api/stats/history</code></td><td>GET</td><td>The stored per-minute series.</td></tr>
+            <tr><td><code>/api/stats/monitor</code></td><td>GET</td><td>The live view: per host, with percentiles.</td></tr>
+            <tr><td><code>/api/logs</code></td><td>GET</td><td>Recent log lines, filtered by source.</td></tr>
+            <tr><td><code>/api/audit</code></td><td>GET</td><td>The audit trail.</td></tr>
+            <tr><td><code>/api/certificates</code></td><td>GET</td><td>Every certificate, its names and its expiry.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="security-apis">Bans at the edge and notifications</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Endpoint</th><th scope="col">Methods</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>/api/firewall</code></td><td>GET, PUT</td><td>The kernel sink: on or off, and its state. <code>POST /api/firewall/flush</code> clears the set.</td></tr>
+            <tr><td><code>/api/cloudflare</code></td><td>GET, PUT</td><td>The edge list credentials. <code>POST /api/cloudflare/sync</code> forces a push.</td></tr>
+            <tr><td><code>/api/lists</code></td><td>GET, PUT</td><td>Community lists; <code>POST /api/lists/refresh</code> and <code>/api/lists/clear</code> do what they say.</td></tr>
+            <tr><td><code>/api/feed</code></td><td>GET, POST, DELETE</td><td>The feed token: read its state, issue it, revoke it. <code>/api/feed/script</code> returns a working poller.</td></tr>
+            <tr><td><code>/api/notify</code></td><td>GET, PUT</td><td>Notification channels. <code>POST /api/notify/test</code> sends a test message.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="example">A complete example</h2>
+      <pre><code><span class="c"># create a host, then ask for a certificate</span>
+curl -s -b jar.txt -X POST http://127.0.0.1:8090/api/hosts \
+  -H 'Content-Type: application/json' \
+  -d '{"hostname":"app.example.com","upstream":"http://10.0.0.20:3000"}'
+
+curl -s -b jar.txt -X POST \
+  http://127.0.0.1:8090/api/hosts/app-example-com/acme</code></pre>
+      <p>The second call returns before the certificate exists. The state is on the host: poll
+      <code>GET /api/hosts/app-example-com</code> and look at the certificate field, or read
+      <code>/api/certificates</code> for every name and expiry at once.</p>
+      <div class="note">
+        <strong>Ids are derived from the name</strong>
+        <p><code>app.example.com</code> becomes <code>app-example-com</code> in URLs and directory
+        names. Renaming the host's hostname keeps the id, so existing certificates and access files
+        stay where they are.</p>
+      </div>
+
+      <div class="doc-foot">
+        <a href="streams.html">← Streams</a>
+        <span></span>
+      </div>
+    </article>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <picture>
+          <source srcset="../assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+          <img src="../assets/guaita-wordmark.svg" alt="Guaita" width="104" height="34">
+        </picture>
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="../features.html">Feature set</a></li>
+            <li><a href="../inspector.html">Traffic inspector</a></li>
+            <li><a href="../enterprise.html">Enterprise & API</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="../docs/getting-started.html">Getting started</a></li>
+            <li><a href="../docs/hosts.html">Hosts</a></li>
+            <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/rules.html">Rules</a></li>
+            <li><a href="../docs/bans.html">Bans</a></li>
+            <li><a href="../docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>

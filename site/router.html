@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MikroTik RouterOS — Guaita on arm/v7 containers</title>
+  <meta name="description" content="Run Guaita as a RouterOS container: the arm/v7 image, veth and dst-nat, mounting /data, memory and storage limits, and what does not work there.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/router.html">
+  <meta name="theme-color" content="#f8fafc">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="MikroTik RouterOS — Guaita on arm/v7 containers">
+  <meta property="og:description" content="Run Guaita as a RouterOS container: the arm/v7 image, veth and dst-nat, mounting /data, memory and storage limits, and what does not work there.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/router.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="MikroTik RouterOS — Guaita on arm/v7 containers">
+  <meta name="twitter:description" content="Run Guaita as a RouterOS container: the arm/v7 image, veth and dst-nat, mounting /data, memory and storage limits, and what does not work there.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="index.html" aria-label="Guaita — home">
+      <picture>
+        <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+        <img src="assets/guaita-wordmark.svg" alt="Guaita" width="116" height="38">
+      </picture>
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="features.html">Features</a></li>
+          <li><a href="inspector.html">Inspector</a></li>
+          <li><a href="enterprise.html">Enterprise</a></li>
+          <li><a href="security.html">Security</a></li>
+          <li><a href="install.html">Install</a></li>
+          <li><a href="router.html" aria-current="page">RouterOS</a></li>
+          <li><a href="benchmarks.html">Benchmarks</a></li>
+          <li><a href="docs/index.html">Docs</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap">
+    <div class="page-head">
+      <h1>Guaita on a MikroTik router</h1>
+      <p class="lead">RouterOS can run containers on devices that support them, and that is a good
+      place for a reverse proxy: it is already the box with the public address, the firewall and the
+      port forwards. Guaita publishes an <code>arm/v7</code> image for the 32-bit units, alongside
+      <code>amd64</code> and <code>arm64</code>.</p>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <section>
+      <h2 id="requirements">Requirements that actually matter</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Requirement</th><th scope="col">Detail</th></tr></thead>
+          <tbody>
+            <tr><td>RouterOS</td><td>7.4 or later, with the <code>container</code> package installed and enabled. MIPSBE devices cannot run containers.</td></tr>
+            <tr><td>Architecture</td><td><code>arm</code> means 32-bit: the <code>arm/v7</code> variant of the tag. <code>arm64</code> and <code>x86_64</code> pull their own.</td></tr>
+            <tr><td>Storage</td><td>About 150 MB for the image plus whatever <code>/data</code> grows to. Reserve 1 GB, and put both on the disk, never on tmpfs.</td></tr>
+            <tr><td>Memory</td><td>Roughly 40 MB at rest for nginx and the core. 256 MB is comfortable; on 128 MB it fits but leaves little for anything else.</td></tr>
+            <tr><td>Network</td><td>A <code>veth</code> on a bridge with its own address; the router does <code>dst-nat</code> for 80 and 443.</td></tr>
+            <tr><td>Privileges</td><td>None. The container needs no devices and no extra capabilities.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <pre><code><span class="c"># which variant will be pulled</span>
+/system/resource/print
+<span class="c">#   architecture-name: arm       → 32-bit, use arm/v7 (same tag)</span>
+<span class="c">#   architecture-name: arm64     → 64-bit</span>
+<span class="c">#   architecture-name: x86_64    → server</span>
+
+<span class="c"># where the disk is mounted; use its name below</span>
+/disk/print</code></pre>
+    </section>
+
+    <section>
+      <h2 id="network">1. Give it a network</h2>
+      <p>RouterOS does not offer host networking to containers. Create a virtual interface on the LAN
+      bridge and give the container an address of its own.</p>
+      <pre><code>/interface/veth/add name=veth-guaita address=172.20.0.2/24 gateway=172.20.0.1
+/interface/bridge/port/add bridge=bridge-lan interface=veth-guaita</code></pre>
+      <p>Traffic that arrives through <code>dst-nat</code> keeps the client's source address: only the
+      destination is rewritten, and the container's return path is the router itself. Do not add a
+      <code>src-nat</code> rule on that chain — with masquerade every request would reach Guaita from
+      the router's address, and rules, bans and the allowlist would all see one client.</p>
+    </section>
+
+    <section>
+      <h2 id="mount">2. Mount the data volume</h2>
+      <p><code>/data</code> is where hosts, certificates, rules, bans and history live. It must survive
+      a container upgrade, so it is a mount, not a directory inside the container's root.</p>
+      <pre><code>/container/mounts/add name=guaita-data src=disk1/guaita-data dst=/data</code></pre>
+      <p>Create the source directory on the disk first if RouterOS asks for it. If the disk name is not
+      <code>disk1</code>, use whatever <code>/disk/print</code> shows.</p>
+    </section>
+
+    <section>
+      <h2 id="add">3. Add and start the container</h2>
+      <pre><code><span class="c"># the registry the image lives in; RouterOS defaults to Docker Hub</span>
+/container/config/set registry-url=https://ghcr.io
+
+/container/add remote-image=ghcr.io/jo3l/guaita:latest \
+    interface=veth-guaita \
+    root-dir=disk1/guaita/rootfs \
+    mounts=guaita-data
+
+<span class="c"># wait for the pull, then start it (the number is the container id)</span>
+/container/print
+/container/start 0</code></pre>
+      <p>The first start writes the base configuration and begins listening on 80 and 8090 inside the
+      container. The pull needs internet access from the router itself.</p>
+    </section>
+
+    <section>
+      <h2 id="nat">4. Forward the ports</h2>
+      <pre><code><span class="c"># public HTTP and HTTPS to the container</span>
+/ip/firewall/nat/add chain=dstnat protocol=tcp dst-port=80,443 \
+    in-interface=ether1 action=dst-nat to-addresses=172.20.0.2
+
+<span class="c"># and let it answer</span>
+/ip/firewall/filter/add chain=forward protocol=tcp dst-port=80,443 \
+    in-interface=ether1 out-interface=veth-guaita action=accept</code></pre>
+      <p>Then create an address list entry for your own network if you want to reach the panel without
+      opening it to the internet:</p>
+      <pre><code><span class="c"># from the LAN, straight to the container address</span>
+http://172.20.0.2:8090/admin/</code></pre>
+      <div class="note">
+        <strong>Do not forward 8090</strong>
+        <p>The panel is plain HTTP. If you want it over TLS, create a host in Guaita that points at
+        <code>http://127.0.0.1:8090</code> with inspection off, and reach it through that name — the
+        router then only forwards 80 and 443, and the panel gets a real certificate, HSTS and an
+        access list.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="caveats">Caveats worth knowing before you commit</h2>
+      <div class="defs">
+        <div>
+          <dt>The kernel ban sink stays off</dt>
+          <dd>Writing an nftables set needs <code>NET_ADMIN</code>, which a RouterOS container is not
+          given. The core, nginx and edge layers still enforce bans; only the host-level set is
+          unavailable. The panel refuses that layer with a message instead of failing quietly.</dd>
+        </div>
+        <div>
+          <dt>No Docker socket, so no self-update</dt>
+          <dd>The panel can tell you a newer version exists, but replacing the image needs the
+          container engine on the router. Updating means stop, remove, add with the same mounts and
+          <code>root-dir</code>, then start. <code>/data</code> survives because it is a mount.</dd>
+        </div>
+        <div>
+          <dt>ACME needs port 80 to arrive</dt>
+          <dd>The HTTP-01 challenge is answered on the HTTP port. If 80 is not forwarded to the
+          container, certificates cannot be issued, whatever the host configuration says.</dd>
+        </div>
+        <div>
+          <dt>Storage is the real limit</dt>
+          <dd>A router's flash is small. Certificates and history are compact, but logs are not: turn
+          off the on-disk history in Settings → Storage if the disk is tight, and watch the free space
+          reported on the dashboard.</dd>
+        </div>
+        <div>
+          <dt>One container per router is the sane shape</dt>
+          <dd>At 40 MB at rest this coexists with a DNS or DHCP container on a 256 MB device. On 128 MB,
+          give it the device to itself.</dd>
+        </div>
+        <div>
+          <dt>Logs live where RouterOS puts them</dt>
+          <dd><code>/log/print where topics~"container"</code> shows the container's output, including
+          the core's messages and the result of each reload.</dd>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="update">Updating on RouterOS</h2>
+      <pre><code>/container/stop 0
+/container/remove 0
+/container/add remote-image=ghcr.io/jo3l/guaita:latest \
+    interface=veth-guaita \
+    root-dir=disk1/guaita/rootfs \
+    mounts=guaita-data
+/container/start 0</code></pre>
+      <p>The mounts and the root directory are the part to copy exactly. Everything that matters is in
+      the mount.</p>
+    </section>
+
+    <section>
+      <h2 id="why">Why put the proxy on the router at all</h2>
+      <p>Because that is where the public address and the firewall already are. One less machine to
+      power, one less hop between the client and the application, and the port forwards you already
+      maintain stay the whole story. The cost is that the router's CPU and flash are now shared with a
+      proxy — which is why the numbers above are stated plainly rather than buried.</p>
+      <p><a class="btn btn-ghost" href="install.html">The general install guide</a>
+      <a class="btn btn-ghost" href="docs/hosts.html">Host settings</a></p>
+    </section>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <picture>
+          <source srcset="assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+          <img src="assets/guaita-wordmark.svg" alt="Guaita" width="104" height="34">
+        </picture>
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="features.html">Feature set</a></li>
+            <li><a href="inspector.html">Traffic inspector</a></li>
+            <li><a href="enterprise.html">Enterprise & API</a></li>
+            <li><a href="security.html">Security model</a></li>
+            <li><a href="benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="docs/getting-started.html">Getting started</a></li>
+            <li><a href="docs/hosts.html">Hosts</a></li>
+            <li><a href="docs/tls.html">TLS & certificates</a></li>
+            <li><a href="docs/rules.html">Rules</a></li>
+            <li><a href="docs/bans.html">Bans</a></li>
+            <li><a href="docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="install.html">Install</a></li>
+            <li><a href="router.html">MikroTik RouterOS</a></li>
+            <li><a href="docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="assets/site.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Streams: TCP and UDP proxying — Guaita docs</title>
+  <meta name="description" content="Layer 4 proxying: one listening port, several targets, round robin or least connections, PROXY protocol, refused ports and what streams leave out.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/docs/streams.html">
+  <meta name="theme-color" content="#f8fafc">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="Streams: TCP and UDP proxying — Guaita docs">
+  <meta property="og:description" content="Layer 4 proxying: one listening port, several targets, round robin or least connections, PROXY protocol, refused ports and what streams leave out.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/docs/streams.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Streams: TCP and UDP proxying — Guaita docs">
+  <meta name="twitter:description" content="Layer 4 proxying: one listening port, several targets, round robin or least connections, PROXY protocol, refused ports and what streams leave out.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <script type="application/ld+json">
+  {
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position": 1,
+      "name": "Home",
+      "item": "https://jo3l.github.io/guaita/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 2,
+      "name": "Documentation",
+      "item": "https://jo3l.github.io/guaita/docs/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 3,
+      "name": "Streams",
+      "item": "https://jo3l.github.io/guaita/docs/streams.html"
+    }
+  ]
+}
+  </script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="../index.html" aria-label="Guaita — home">
+      <picture>
+        <source srcset="../assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+        <img src="../assets/guaita-wordmark.svg" alt="Guaita" width="116" height="38">
+      </picture>
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="../features.html">Features</a></li>
+          <li><a href="../inspector.html">Inspector</a></li>
+          <li><a href="../enterprise.html">Enterprise</a></li>
+          <li><a href="../security.html">Security</a></li>
+          <li><a href="../install.html">Install</a></li>
+          <li><a href="../router.html">RouterOS</a></li>
+          <li><a href="../benchmarks.html">Benchmarks</a></li>
+          <li><a href="../docs/index.html">Docs</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap doc-layout">
+        <nav class="doc-nav" aria-label="Documentation">
+          <a class="back" href="../index.html">Guaita home</a>
+          <h2>Documentation</h2>
+          <ul>
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html">Getting started</a></li>
+          <li><a href="hosts.html">Hosts</a></li>
+          <li><a href="tls.html">TLS & certificates</a></li>
+          <li><a href="rules.html">Rules</a></li>
+          <li><a href="bans.html">Bans</a></li>
+          <li><a href="streams.html" aria-current="page">Streams</a></li>
+          <li><a href="api.html">API</a></li>
+          </ul>
+          <h2>On this site</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </nav>
+    <article class="doc-body">
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <ol>
+          <li><a href="../index.html">Home</a></li><li><a href="index.html">Documentation</a></li><li aria-current="page">Streams</li>
+        </ol>
+      </nav>
+      <h1>Streams</h1>
+      <p class="lead">A stream forwards bytes on its own port: TCP or UDP, one or several targets, no HTTP understanding. This page covers the fields, the port rules and the things it will not do for you.</p>
+
+      <h2 id="what">What a stream is</h2>
+      <p>A stream forwards bytes. One listening port, one or more <code>host:port</code> targets, TCP
+      or UDP, and no HTTP understanding at all — which is exactly why it can carry a database, an MQTT
+      broker or an SMTP relay that HTTP proxying would mangle.</p>
+      <pre><code>{
+  "name": "postgres",
+  "listen_port": 5433,
+  "protocol": "tcp",
+  "targets": ["10.0.0.40:5432"],
+  "balance": "round_robin",
+  "proxy_protocol": false,
+  "enabled": true
+}</code></pre>
+
+      <h2 id="fields">Fields</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><code>listen_port</code></td><td>The port clients connect to. It must be unique within its protocol, and it cannot collide with the panel, API, host or HTTPS ports.</td></tr>
+            <tr><td><code>protocol</code></td><td><code>tcp</code> or <code>udp</code>. A UDP stream has no connection to keep alive, so balancing is per datagram.</td></tr>
+            <tr><td><code>targets</code></td><td><code>host:port</code> entries. One target goes direct; several go through an <code>upstream</code> block so nginx can balance them.</td></tr>
+            <tr><td><code>balance</code></td><td><code>round_robin</code> or <code>least_conn</code>. There is no sticky option: at this layer there is no request to hash.</td></tr>
+            <tr><td><code>proxy_protocol</code></td><td>Prefix each connection with a PROXY protocol header, for backends that expect the original client address.</td></tr>
+            <tr><td><code>enabled</code></td><td>A disabled stream keeps its configuration and stops listening.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="proxy-protocol">PROXY protocol</h2>
+      <p>Without it, the backend sees every connection coming from the proxy's address. With it, the
+      backend receives the real client address in a one-line header before the protocol's own traffic.
+      The backend has to expect it — a server that does not will read the header as data and fail.</p>
+      <div class="note">
+        <strong>Turn it on at both ends or at neither</strong>
+        <p>There is no negotiation at this layer. If the backend is not configured to accept PROXY
+        protocol, leave the stream's flag off.</p>
+      </div>
+
+      <h2 id="limits">Ports that are refused</h2>
+      <ul>
+        <li>Ports below 1024: the container does not run with those privileges for arbitrary
+        listeners.</li>
+        <li>The panel and API port, the HTTP and HTTPS host ports, and any port already used by another
+        stream of the same protocol.</li>
+      </ul>
+      <p>A stream is applied through the same pipeline as everything else: rendered into the
+      <code>stream{}</code> block of the same <code>nginx.conf</code>, validated with
+      <code>nginx -t</code>, renamed and reloaded. The block count validation that compares
+      <code>server{}</code> blocks with hosts only looks at the HTTP part, so streams do not disturb
+      it.</p>
+
+      <h2 id="logs">Logs</h2>
+      <p>Streams write to <code>/data/logs/stream-access.log</code> with their own log format. HTTP's
+      <code>combined</code> does not exist in the stream context, so the render defines one; the
+      fields are the connection endpoints and the bytes transferred.</p>
+
+      <h2 id="not">What a stream deliberately does not do</h2>
+      <ul>
+        <li>No inspection: there are no flows, because there is no request to describe.</li>
+        <li>No rules and no bans: the core is not in the path.</li>
+        <li>No TLS termination: a stream forwards the bytes it receives, so the client speaks TLS to
+        the backend itself.</li>
+        <li>No HTTP features at all — no headers, no custom locations, no gzip.</li>
+      </ul>
+      <p>If you need any of those, the service belongs behind a host, not a stream.</p>
+
+      <h2 id="trouble">Troubleshooting</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Symptom</th><th scope="col">Check</th></tr></thead>
+          <tbody>
+            <tr><td>Connection refused on the stream port</td><td>The stream is disabled, or the container's port mapping does not publish that port. Streams do not publish themselves: the port has to reach the container like any other.</td></tr>
+            <tr><td>The backend sees the proxy's address</td><td><code>proxy_protocol</code> is off on the stream, or on at the backend only.</td></tr>
+            <tr><td>Some connections fail with several targets</td><td>One target is down. At this layer there is no health check by default; remove it or fix it.</td></tr>
+            <tr><td>The save is refused</td><td>The port collides with a reserved one, or another stream already uses it for the same protocol.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="doc-foot">
+        <a href="bans.html">← Bans</a>
+        <a href="api.html">API →</a>
+      </div>
+    </article>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <picture>
+          <source srcset="../assets/guaita-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+          <img src="../assets/guaita-wordmark.svg" alt="Guaita" width="104" height="34">
+        </picture>
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="../features.html">Feature set</a></li>
+            <li><a href="../inspector.html">Traffic inspector</a></li>
+            <li><a href="../enterprise.html">Enterprise & API</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="../docs/getting-started.html">Getting started</a></li>
+            <li><a href="../docs/hosts.html">Hosts</a></li>
+            <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/rules.html">Rules</a></li>
+            <li><a href="../docs/bans.html">Bans</a></li>
+            <li><a href="../docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>
