@@ -20,6 +20,7 @@
 //! Live state (counters, bans, recent samples) lives in memory; rules and bans are persisted to
 //! JSON next to `hosts.json` so they survive a restart.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -799,7 +800,7 @@ impl RuleStore {
             else {
                 continue;
             };
-            if previous_conditions(&builtin.id).is_some_and(|legacy| stored.when == legacy) {
+            if previous_conditions(&builtin.id).contains(&stored.when) {
                 stored.when = builtin.when.clone();
                 refreshed = true;
             }
@@ -1344,6 +1345,15 @@ impl RuleStore {
         if is_allowlisted(req.client_ip) {
             return Decision::Pass;
         }
+        // The rules read the path and the query decoded once (see `decoded_uri`), so what they are
+        // matched against is a copy that borrows the decoded pair.
+        let (path, query) = decoded_uri(req);
+        let seen = RequestInfo {
+            path: &path,
+            query: &query,
+            ..*req
+        };
+        let req = &seen;
         let mut inner = self.inner.lock().unwrap();
         let now = Instant::now();
         let mut decision = Decision::Pass;
@@ -1451,6 +1461,15 @@ impl RuleStore {
         if is_allowlisted(req.client_ip) {
             return None;
         }
+        // Same decoded view as `check_request`: an attribute rule evaluated from the traffic log
+        // has to see what the request phase would have seen.
+        let (path, query) = decoded_uri(req);
+        let seen = RequestInfo {
+            path: &path,
+            query: &query,
+            ..*req
+        };
+        let req = &seen;
         let mut inner = self.inner.lock().unwrap();
         let now = Instant::now();
         let mut placed: Option<Placed> = None;
@@ -2009,7 +2028,7 @@ impl Compiled {
 
 fn matches_request(compiled: &Compiled, req: &RequestInfo<'_>) -> bool {
     let conditions = &compiled.rule.when;
-    if !conditions.method.trim().is_empty() && !conditions.method.eq_ignore_ascii_case(req.method) {
+    if !conditions.method.trim().is_empty() && !method_matches(&conditions.method, req.method) {
         return false;
     }
     if let Some(path) = &compiled.path
@@ -2028,6 +2047,72 @@ fn matches_request(compiled: &Compiled, req: &RequestInfo<'_>) -> bool {
         return false;
     }
     true
+}
+
+/// `POST`, or a list of them (`TRACE|TRACK|DEBUG|CONNECT`).
+///
+/// Methods are fixed tokens, so a list is compared token by token and never as a regex: a pattern
+/// there is one typo away from matching more than intended, and this field is not where anybody
+/// expects one.
+fn method_matches(condition: &str, method: &str) -> bool {
+    condition
+        .split('|')
+        .any(|token| token.trim().eq_ignore_ascii_case(method))
+}
+
+/// The path and the query as the rules read them: percent-decoded **once**.
+///
+/// nginx hands the core the request line exactly as the client wrote it, so a payload encoded
+/// twice arrives as `%252e%252e` — which contains no `%2e%2e` — while the app it aims at decodes it
+/// twice and reads `../`. Decoding one level here, once per request and not once per rule, leaves
+/// a single-encoded payload as it was and gives the double-encoded one the shape the patterns
+/// already know. `+` is not touched: in a path it is a literal character, and turning it into a
+/// space in a query would rewrite values the app may compare byte for byte.
+fn decoded_uri<'a>(req: &RequestInfo<'a>) -> (Cow<'a, str>, Cow<'a, str>) {
+    (decode_once(req.path), decode_once(req.query))
+}
+
+/// Percent-decodes one level. A result that is not valid UTF-8 is left as it came: a text pattern
+/// has nothing to say about it, and the raw value is closer to what the client sent than a lossy
+/// copy that would also stop matching its own raw form.
+fn decode_once(value: &str) -> Cow<'_, str> {
+    if !value.contains('%') {
+        return Cow::Borrowed(value);
+    }
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let decoded = match (bytes[index], bytes.get(index + 1), bytes.get(index + 2)) {
+            (b'%', Some(high), Some(low)) => hex_value(*high)
+                .zip(hex_value(*low))
+                .map(|(high, low)| (high << 4) | low),
+            _ => None,
+        };
+        match decoded {
+            Some(byte) => {
+                out.push(byte);
+                index += 3;
+            }
+            None => {
+                out.push(bytes[index]);
+                index += 1;
+            }
+        }
+    }
+    match String::from_utf8(out) {
+        Ok(text) => Cow::Owned(text),
+        Err(_) => Cow::Borrowed(value),
+    }
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// What the sliding window counts: the visitor when the ban names one, the address otherwise.
@@ -2582,7 +2667,7 @@ fn compile_all(rules: &[Rule]) -> Vec<Compiled> {
 
 /// Version of the builtin rule text. Bumping it when names or descriptions are touched makes
 /// existing installations adopt the new text at startup.
-const BUILTIN_REV: u32 = 4;
+const BUILTIN_REV: u32 = 5;
 
 fn rule(
     id: &str,
@@ -2623,9 +2708,14 @@ pub fn builtin_rules() -> Vec<Rule> {
         rule(
             "exploits-paths",
             "Exploits · files and sensitive paths",
-            "Closes what no site should ever serve: .git, .env, .htaccess, backups and database admin panels, at the root of the site or under any prefix (/blog/.env, /app/phpmyadmin). It is the Nginx Proxy Manager \"block common exploits\" equivalent, but visible and editable.",
+            "Closes what no site should ever serve: .git, .env, .ssh, .htaccess, backups and \
+             database admin panels, at the root of the site or under any prefix (/blog/.env, \
+             /app/phpmyadmin). Also the endpoints only a scanner asks for: the Vite dev server's \
+             /@fs/ (local file read), the router exploits boaform and hnap1, PHPUnit's eval-stdin \
+             and pearcmd (both remote code execution), and Actuator's env and heapdump. It is the \
+             Nginx Proxy Manager \"block common exploits\" equivalent, but visible and editable.",
             Conditions {
-                path: r"(?i)(^|/)\.(git|svn|hg|env|ds_store|htaccess|htpasswd|npmrc|aws)(/|$)|(^|/)(wp-config\.php|configuration\.php|settings\.py|backup\.(sql|zip|tar\.gz)|dump\.sql|database\.sql)$|(^|/)(phpmyadmin|pma|myadmin|adminer|dbadmin)(/|$)".to_string(),
+                path: r"(?i)(^|/)\.(git|svn|hg|env|ds_store|htaccess|htpasswd|npmrc|aws|ssh)(/|$)|(^|/)(wp-config\.php|configuration\.php|settings\.py|backup\.(sql|zip|tar\.gz)|dump\.sql|database\.sql)$|(^|/)(phpmyadmin|pma|myadmin|adminer|dbadmin)(/|$)|(^|/)@fs/|(^|/)(boaform|hnap1)(/|$)|(^|/)vendor/phpunit/.*eval-stdin\.php|actuator/(env|heapdump)|(^|/)pearcmd\.php".to_string(),
                 ..Conditions::default()
             },
             0,
@@ -2639,9 +2729,12 @@ pub fn builtin_rules() -> Vec<Rule> {
         rule(
             "exploits-sqli",
             "Exploits · SQL injection in the query",
-            "Classic SQL injection patterns in the query string: union select, concat(. Copied from the Nginx Proxy Manager block-exploits list.",
+            "Classic SQL injection in the query string: union select, concat(, information_schema, \
+             and the time-based pair sleep() and benchmark(). The first two come from the Nginx \
+             Proxy Manager block-exploits list; the other three are what a blind injection needs to \
+             ask a question, and no ordinary query string carries them.",
             Conditions {
-                query: r"(?i)(union.*select.*\(|union.*all.*select.*|concat.*\()".to_string(),
+                query: r"(?i)(union.*select.*\(|union.*all.*select.*|concat.*\(|information_schema|(sleep|benchmark)\s*\()".to_string(),
                 ..Conditions::default()
             },
             0,
@@ -2654,9 +2747,11 @@ pub fn builtin_rules() -> Vec<Rule> {
         rule(
             "exploits-injection",
             "Exploits · code injection and LFI",
-            "XSS in the query, PHP GLOBALS/_REQUEST, proc/self/environ, mosConfig_ and base64_decode(. Answers with 403.",
+            "XSS in the query — a script tag, javascript:, or one of the event handlers a tag \
+             would need (onerror=, onclick=, onload=…) — plus PHP GLOBALS/_REQUEST, proc/self/environ, \
+             mosConfig_, base64_decode( and a bare <?php. Answers with 403.",
             Conditions {
-                query: r"(?i)(<|%3c).*script.*(>|%3e)|GLOBALS(=|\[|%3d)|_REQUEST(=|\[|%3d)|proc/self/environ|mosConfig_|base64_(en|de)code\(".to_string(),
+                query: r"(?i)(<|%3c).*script.*(>|%3e)|javascript:|on(click|load|error|mouseover|mouseout|focus|blur|submit|change)\s*=|GLOBALS(=|\[|%3d)|_REQUEST(=|\[|%3d)|proc/self/environ|mosConfig_|base64_(en|de)code\(|<\?php|%3c%3fphp".to_string(),
                 ..Conditions::default()
             },
             0,
@@ -2668,11 +2763,32 @@ pub fn builtin_rules() -> Vec<Rule> {
         ),
         rule(
             "exploits-traversal",
-            "Exploits · traversal and SSRF in parameters",
-            "Path ../ tricks and parameters pointing at http:// or at system paths, which is how a badly written include gets exploited.",
+            "Exploits · path traversal",
+            "`../` in the path, in any of its spellings (`../`, `%2e%2e/`, `..%2f`), which is how \
+             a badly written static handler walks out of its directory. A payload encoded twice \
+             (`%252e%252e`) arrives here as `%2e%2e` because the engine decodes the path once \
+             before matching.",
             Conditions {
                 path: r"(?i)(^|/)(\.\./|%2e%2e/|\.\.%2f)".to_string(),
-                query: r"(?i)[a-z0-9_]+=(http://|http%3a%2f%2f|(\.\.//?)+|/([a-z0-9_.]//?)+)".to_string(),
+                ..Conditions::default()
+            },
+            0,
+            0,
+            Action {
+                kind: ActionKind::Block,
+                ..Action::default()
+            },
+        ),
+        rule(
+            "exploits-ssrf",
+            "Exploits · SSRF and file include in parameters",
+            "A parameter whose value is a URL or a system path — `?file=`, `?url=`, `?next=` —, \
+             which is how a badly written include or fetch is turned into a request from the server \
+             itself. It is the query half of the traversal rule: both used to be one rule with both \
+             conditions, and with the engine's AND that meant neither fired unless the same request \
+             carried both, so they are two rules now.",
+            Conditions {
+                query: r"(?i)[a-z0-9_]+=(https?://|https?%3a%2f%2f|(\.\.//?)+|/([a-z0-9_.]//?)+)".to_string(),
                 ..Conditions::default()
             },
             0,
@@ -2732,7 +2848,7 @@ pub fn builtin_rules() -> Vec<Rule> {
             "Known scanners (simulation)",
             "User-Agent of nikto, nuclei, sqlmap, gobuster, nmap and friends → 24 h ban. It ships in simulation on purpose: first it counts and shows what it would have blocked; once that looks right, simulation is turned off.",
             Conditions {
-                agent: r"(?i)(nikto|nuclei|sqlmap|masscan|zgrab|gobuster|feroxbuster|dirbuster|dirb|nmap|acunetix|nessus|openvas|wpscan|hydra|whatweb)".to_string(),
+                agent: r"(?i)(nikto|nuclei|sqlmap|masscan|zgrab|gobuster|feroxbuster|dirbuster|dirb|nmap|acunetix|nessus|openvas|wpscan|hydra|whatweb|w3af|havij|appscan|webscarab|webinspect)".to_string(),
                 ..Conditions::default()
             },
             0,
@@ -2750,10 +2866,12 @@ pub fn builtin_rules() -> Vec<Rule> {
             "Exploits · command execution and file wrappers",
             "Payloads that only appear when somebody is trying to run a command or read a local \
              file: php://input, expect://, data:text/html, ;cat /etc/passwd, |sh, $(…) and \
-             backticks, /proc/self/environ, the JNDI string of Log4Shell. It looks at the query \
-             string, where they arrive; a 403 answers without reaching the app.",
+             backticks, /proc/self/environ, the JNDI string of Log4Shell, and the php-cgi \
+             directives (allow_url_include, auto_prepend_file, auto_append_file) together with the \
+             `%ad` argument of CVE-2024-4577. It looks at the query string, where they arrive; a \
+             403 answers without reaching the app.",
             Conditions {
-                query: r"(?i)(php://(input|filter|stdin)|expect://|data:text/html|;\s*(cat|id|whoami|uname|curl|wget|nc|bash|sh)\b|\|\s*(ba|z)?sh\b|\$\(|`[^`]+`|/etc/(passwd|shadow)|/proc/self/environ|\$\{jndi:|allow_url_(include|fopen)=|auto_prepend_file=)".to_string(),
+                query: r"(?i)(php://(input|filter|stdin)|expect://|data:text/html|;\s*(cat|id|whoami|uname|curl|wget|nc|bash|sh)\b|\|\s*(ba|z)?sh\b|\$\(|`[^`]+`|/etc/(passwd|shadow)|/proc/self/environ|\$\{jndi:|allow_url_(include|fopen)=|auto_(prepend|append)_file=|%ad[a-z])".to_string(),
                 ..Conditions::default()
             },
             0,
@@ -2873,12 +2991,13 @@ pub fn builtin_rules() -> Vec<Rule> {
         ),
         rule(
             "bad-request-storm",
-            "Malformed requests (400)",
-            "Fifteen 400 within ten minutes from the same IP → 1 h ban. A browser does not send \
-             malformed requests; a fuzzer, a hand-written script and a scanner do, and nginx (or \
-             the app) answers 400.",
+            "Malformed or refused requests (400, 405)",
+            "Fifteen 400 or 405 within ten minutes from the same IP → 1 h ban. A browser does not \
+             send malformed requests, and it does not insist on a method the vhost refuses either; \
+             a fuzzer, a hand-written script and a scanner do, and nginx (or the app) answers 400 \
+             or 405.",
             Conditions {
-                status: vec![400],
+                status: vec![400, 405],
                 ..Conditions::default()
             },
             15,
@@ -2913,9 +3032,54 @@ pub fn builtin_rules() -> Vec<Rule> {
                 ..Action::default()
             },
         ),
+        rule(
+            "methods-refused",
+            "Dangerous HTTP methods",
+            "Answers 405 to TRACE, TRACK, DEBUG and CONNECT. No application is served over them and \
+             each one is a probe: TRACE echoes the request back (cross-site tracing, and it hands \
+             an attacker the cookies HttpOnly was protecting) while DEBUG and TRACK are the old \
+             IIS holes. nginx already refuses TRACE on its own, so on a host without inspection \
+             this is covered; with inspection on, nginx hands everything to the core and this rule \
+             is the one that answers. The method is one of these four, not a single one, and the \
+             field takes a list for exactly this case.",
+            Conditions {
+                method: "TRACE|TRACK|DEBUG|CONNECT".to_string(),
+                ..Conditions::default()
+            },
+            0,
+            0,
+            Action {
+                kind: ActionKind::Status,
+                status: 405,
+                ..Action::default()
+            },
+        ),
+        rule(
+            "4xx-flood",
+            "Mixed 4xx flood (simulation)",
+            "Sixty answers the client should not be collecting — 400, 401, 403, 404, 405, 429, 444 \
+             — within ten minutes from the same IP → 1 h ban, escalating. The rules above catch \
+             one status at a time; a scanner that spreads its probing across several families \
+             never reaches any of their thresholds. It ships in simulation because an API that \
+             answers 401 to an expired token in a poll, or a page whose bundle 404s, looks exactly \
+             the same from the log: watch it on real traffic before turning the simulation off.",
+            Conditions {
+                status: vec![400, 401, 403, 404, 405, 429, 444],
+                ..Conditions::default()
+            },
+            60,
+            600,
+            Action {
+                kind: ActionKind::Ban,
+                ttl_s: 3600,
+                escalate: vec![3600, 21_600, 86_400],
+                max_per_day: 2,
+                ..Action::default()
+            },
+        ),
     ];
-    // The two that need the operator to look at their own traffic before they ban anybody.
-    for id in ["write-flood", "scraper-agents"] {
+    // The ones that need the operator to look at their own traffic before they ban anybody.
+    for id in ["write-flood", "scraper-agents", "4xx-flood"] {
         if let Some(rule) = list.iter_mut().find(|rule| rule.id == id) {
             rule.dry_run = true;
         }
@@ -2927,21 +3091,65 @@ pub fn builtin_rules() -> Vec<Rule> {
     list
 }
 
-/// Factory conditions of a builtin from an earlier revision. A stored copy that still carries them
-/// was never edited —the engine has no other way to tell— so it adopts the current ones when the
-/// product changes them; a rule someone tuned is left alone.
-fn previous_conditions(id: &str) -> Option<Conditions> {
+/// Factory conditions of a builtin from an earlier revision, oldest last.
+///
+/// A stored copy that still carries one of them was never edited —the engine has no other way to
+/// tell— so it adopts the current ones when the product changes them; a rule someone tuned is left
+/// alone. It is a list because an installation can skip a release: the dev instance of this very
+/// repository kept a traversal rule from two revisions back and would have kept its stale
+/// conditions forever with a single expected value.
+fn previous_conditions(id: &str) -> Vec<Conditions> {
     match id {
-        "login-bruteforce" => Some(Conditions {
+        "login-bruteforce" => vec![Conditions {
             path: r"(?i)^/(login|signin|sign-in|admin|administrator|wp-login\.php|wp-admin|user/login|api/auth/login|api/login)(/|\?|$)".to_string(),
             status: vec![401, 403, 429],
             ..Conditions::default()
-        }),
-        "exploits-paths" => Some(Conditions {
-            path: r"(?i)(^|/)\.(git|svn|hg|env|ds_store|htaccess|htpasswd|npmrc|aws)(/|$)|/(wp-config\.php|configuration\.php|settings\.py|backup\.(sql|zip|tar\.gz)|dump\.sql|database\.sql)$|^(/phpmyadmin|/pma|/myadmin|/adminer|/dbadmin)(/|$)".to_string(),
+        }],
+        "exploits-paths" => vec![
+            Conditions {
+                path: r"(?i)(^|/)\.(git|svn|hg|env|ds_store|htaccess|htpasswd|npmrc|aws)(/|$)|(^|/)(wp-config\.php|configuration\.php|settings\.py|backup\.(sql|zip|tar\.gz)|dump\.sql|database\.sql)$|(^|/)(phpmyadmin|pma|myadmin|adminer|dbadmin)(/|$)".to_string(),
+                ..Conditions::default()
+            },
+            // The first one, anchored to the root of the site.
+            Conditions {
+                path: r"(?i)(^|/)\.(git|svn|hg|env|ds_store|htaccess|htpasswd|npmrc|aws)(/|$)|/(wp-config\.php|configuration\.php|settings\.py|backup\.(sql|zip|tar\.gz)|dump\.sql|database\.sql)$|^(/phpmyadmin|/pma|/myadmin|/adminer|/dbadmin)(/|$)".to_string(),
+                ..Conditions::default()
+            },
+        ],
+        "exploits-sqli" => vec![Conditions {
+            query: r"(?i)(union.*select.*\(|union.*all.*select.*|concat.*\()".to_string(),
             ..Conditions::default()
-        }),
-        _ => None,
+        }],
+        "exploits-injection" => vec![Conditions {
+            query: r"(?i)(<|%3c).*script.*(>|%3e)|GLOBALS(=|\[|%3d)|_REQUEST(=|\[|%3d)|proc/self/environ|mosConfig_|base64_(en|de)code\(".to_string(),
+            ..Conditions::default()
+        }],
+        "exploits-traversal" => vec![
+            Conditions {
+                path: r"(?i)(^|/)(\.\./|%2e%2e/|\.\.%2f)".to_string(),
+                query: r"(?i)[a-z0-9_]+=(http://|http%3a%2f%2f|(\.\.//?)+|/([a-z0-9_.]//?)+)".to_string(),
+                ..Conditions::default()
+            },
+            // Before the encoded `http%3a%2f%2f` was added to the query half.
+            Conditions {
+                path: r"(?i)(^|/)(\.\./|%2e%2e/|\.\.%2f)".to_string(),
+                query: r"(?i)[a-z0-9_]+=(http://|(\.\.//?)+|/([a-z0-9_.]//?)+)".to_string(),
+                ..Conditions::default()
+            },
+        ],
+        "exploits-shell" => vec![Conditions {
+            query: r"(?i)(php://(input|filter|stdin)|expect://|data:text/html|;\s*(cat|id|whoami|uname|curl|wget|nc|bash|sh)\b|\|\s*(ba|z)?sh\b|\$\(|`[^`]+`|/etc/(passwd|shadow)|/proc/self/environ|\$\{jndi:|allow_url_(include|fopen)=|auto_prepend_file=)".to_string(),
+            ..Conditions::default()
+        }],
+        "scanner-agents" => vec![Conditions {
+            agent: r"(?i)(nikto|nuclei|sqlmap|masscan|zgrab|gobuster|feroxbuster|dirbuster|dirb|nmap|acunetix|nessus|openvas|wpscan|hydra|whatweb)".to_string(),
+            ..Conditions::default()
+        }],
+        "bad-request-storm" => vec![Conditions {
+            status: vec![400],
+            ..Conditions::default()
+        }],
+        _ => Vec::new(),
     }
 }
 
@@ -2990,6 +3198,249 @@ mod tests {
         assert!(ids.contains(&"login-bruteforce"));
         assert!(ids.contains(&"scanner-404-storm"));
         assert!(rules.iter().all(|rule| rule.builtin));
+    }
+
+    // ─── What the Corvus / Nginx Proxy Guard pass brought in ───
+
+    fn request_with_method<'a>(method: &'a str, path: &'a str) -> RequestInfo<'a> {
+        RequestInfo {
+            method,
+            ..request(path, "", "")
+        }
+    }
+
+    #[test]
+    fn a_payload_encoded_twice_is_read_after_the_engine_decodes_it_once() {
+        // nginx hands the core the request line as the client wrote it. Encoded twice,
+        // `%252e%252e` carries no `%2e%2e`, so a traversal pattern written the obvious way never
+        // sees it — while the app it aims at decodes it and reads `../`. The engine decodes one
+        // level before matching, which is the level that gives the payload its known shape.
+        assert!(builtin_matches(
+            "exploits-traversal",
+            &request("/%252e%252e/%252e%252e/etc/passwd", "", "")
+        ));
+        assert!(builtin_matches(
+            "exploits-traversal",
+            &request("/%2e%2e/etc/passwd", "", "")
+        ));
+        // One level also hides a dotfile from a pattern written with the dot in it.
+        assert!(builtin_matches(
+            "exploits-paths",
+            &request("/%2eenv", "", "")
+        ));
+        assert!(builtin_matches(
+            "exploits-paths",
+            &request("/blog/%2egit/config", "", "")
+        ));
+        // …and leaves ordinary traffic exactly where it was.
+        assert!(!builtin_matches(
+            "exploits-traversal",
+            &request("/blog/2026/mi-entrada", "", "")
+        ));
+        assert!(!builtin_matches(
+            "exploits-paths",
+            &request("/api/v1/hosts", "", "")
+        ));
+        assert!(!builtin_matches(
+            "exploits-paths",
+            &request("/docs/ssh.html", "", "")
+        ));
+    }
+
+    #[test]
+    fn a_method_list_matches_each_of_its_tokens_and_nothing_else() {
+        for method in ["TRACE", "TRACK", "DEBUG", "CONNECT", "trace"] {
+            assert!(
+                builtin_matches("methods-refused", &request_with_method(method, "/")),
+                "{method}"
+            );
+        }
+        for method in ["GET", "POST", "HEAD", "OPTIONS", "PUT", "TRACEY"] {
+            assert!(
+                !builtin_matches("methods-refused", &request_with_method(method, "/")),
+                "{method}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_new_builtins_ship_as_designed() {
+        let rules = builtin_rules();
+        let refused = rules
+            .iter()
+            .find(|rule| rule.id == "methods-refused")
+            .expect("methods-refused");
+        assert_eq!(refused.action.kind, ActionKind::Status);
+        assert_eq!(refused.action.status, 405);
+        let flood = rules
+            .iter()
+            .find(|rule| rule.id == "4xx-flood")
+            .expect("4xx-flood");
+        assert!(flood.dry_run, "it looks at real traffic before it bans");
+        assert_eq!(flood.threshold, 60);
+        assert!(flood.when.status.contains(&405));
+    }
+
+    #[test]
+    fn the_traversal_rule_and_its_query_half_are_two_rules_now() {
+        // One rule carried both conditions, and this engine ANDs them: a request had to have `../`
+        // in the path *and* a URL in the query before either half fired, so `?file=../../etc/passwd`
+        // — the ordinary way in — went through untouched. They are two rules now.
+        assert!(builtin_matches(
+            "exploits-traversal",
+            &request("/%2e%2e/etc/passwd", "", "")
+        ));
+        assert!(!builtin_matches(
+            "exploits-traversal",
+            &request("/index.php", "file=../../etc/passwd", "")
+        ));
+        assert!(builtin_matches(
+            "exploits-ssrf",
+            &request("/index.php", "file=../../etc/passwd", "")
+        ));
+        assert!(builtin_matches(
+            "exploits-ssrf",
+            &request("/fetch", "url=http%3a%2f%2f169.254.169.254%2flatest", "")
+        ));
+        assert!(builtin_matches(
+            "exploits-ssrf",
+            &request("/login", "next=http://evil.example/x", "")
+        ));
+        // A redirect to a path of this site is what every login form does.
+        assert!(!builtin_matches(
+            "exploits-ssrf",
+            &request("/login", "next=/admin/users", "")
+        ));
+        assert!(!builtin_matches(
+            "exploits-ssrf",
+            &request("/search", "q=docker+compose", "")
+        ));
+    }
+
+    #[test]
+    fn the_endpoints_only_a_scanner_asks_for_are_closed() {
+        for path in [
+            "/@fs/etc/passwd",
+            "/boaform/admin/formLogin",
+            "/hnap1",
+            "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php",
+            "/actuator/heapdump",
+            "/.ssh/id_rsa",
+            "/pearcmd.php",
+            "/blog/pearcmd.php",
+        ] {
+            assert!(
+                builtin_matches("exploits-paths", &request(path, "", "")),
+                "{path}"
+            );
+        }
+        // The pattern must not close an ordinary page that happens to share a name.
+        for path in [
+            "/pearcmd-notes",
+            "/api/actuator",
+            "/static/@font-face.woff2",
+            "/vendor/phpunit/README.md",
+        ] {
+            assert!(
+                !builtin_matches("exploits-paths", &request(path, "", "")),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_blind_injection_and_the_shell_helpers_are_covered() {
+        assert!(builtin_matches(
+            "exploits-sqli",
+            &request("/item", "id=1+AND+sleep(5)", "")
+        ));
+        assert!(builtin_matches(
+            "exploits-sqli",
+            &request("/item", "id=1+AND+benchmark(1000000,md5(1))", "")
+        ));
+        assert!(builtin_matches(
+            "exploits-sqli",
+            &request(
+                "/item",
+                "id=(select+table_name+from+information_schema.tables)",
+                ""
+            )
+        ));
+        assert!(builtin_matches(
+            "exploits-injection",
+            &request("/p", "next=javascript:alert(1)", "")
+        ));
+        assert!(builtin_matches(
+            "exploits-injection",
+            &request("/p", "q=<img+onerror=alert(1)>", "")
+        ));
+        assert!(builtin_matches(
+            "exploits-injection",
+            &request("/p", "q=<?php+system($_GET[1]);?>", "")
+        ));
+        assert!(builtin_matches(
+            "exploits-shell",
+            &request("/p", "x=auto_append_file=/etc/passwd", "")
+        ));
+        assert!(builtin_matches(
+            "exploits-shell",
+            &request("/p", "x=1&%ADd+allow_url_include%3d1", "")
+        ));
+        // The three keyword rules Nginx Proxy Guard disables on install, and this engine never
+        // took: a search box is not an injection.
+        for query in [
+            "q=update&page=2",
+            "q=select+all+products",
+            "q=drop+the+bass&genre=jazz",
+            "q=delete&id=7",
+            "q=a;b;c",
+        ] {
+            assert!(
+                !builtin_matches("exploits-sqli", &request("/search", query, "")),
+                "sqli {query}"
+            );
+            assert!(
+                !builtin_matches("exploits-shell", &request("/search", query, "")),
+                "shell {query}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_traversal_rule_adopts_its_split_conditions() {
+        let dir = tempfile::tempdir().expect("temporary");
+        let rules_path = dir.path().join("rules.json");
+        let bans_path = dir.path().join("bans.json");
+        // The file the previous revision left behind: both conditions on one rule.
+        let mut rules = builtin_rules();
+        let mut traversal = rules.remove(
+            rules
+                .iter()
+                .position(|rule| rule.id == "exploits-traversal")
+                .expect("traversal"),
+        );
+        traversal.when = previous_conditions("exploits-traversal")
+            .pop()
+            .expect("legacy");
+        rules.push(traversal);
+        let file = json!({ "rules": rules, "bindings": {} });
+        std::fs::write(&rules_path, serde_json::to_vec(&file).expect("json")).expect("write");
+
+        let store = RuleStore::load(&rules_path, &bans_path);
+        let stored = store.get("exploits-traversal").expect("rule");
+        assert!(
+            stored.when.query.is_empty(),
+            "the query half moved to its own rule"
+        );
+        let factory = builtin_rules()
+            .into_iter()
+            .find(|rule| rule.id == "exploits-traversal")
+            .expect("factory");
+        assert_eq!(stored.when, factory.when);
+        assert!(
+            store.get("exploits-ssrf").is_some(),
+            "and the new rule is there"
+        );
     }
 
     #[test]
@@ -3213,7 +3664,9 @@ mod tests {
                 .position(|rule| rule.id == "login-bruteforce")
                 .expect("login"),
         );
-        login.when = previous_conditions("login-bruteforce").expect("legacy");
+        login.when = previous_conditions("login-bruteforce")
+            .pop()
+            .expect("legacy");
         login.name = "Login brute force (old)".to_string();
         login.builtin_rev = 2;
         rules.push(login);
@@ -3801,13 +4254,19 @@ mod tests {
 
     // ─── The builtins added from the fail2ban filter set ───
 
-    /// Matches a builtin exactly as the engine does.
+    /// Matches a builtin exactly as the engine does, decoded view included.
     fn builtin_matches(id: &str, req: &RequestInfo<'_>) -> bool {
         let rule = builtin_rules()
             .into_iter()
             .find(|rule| rule.id == id)
             .unwrap_or_else(|| panic!("no builtin {id}"));
-        matches_request(&Compiled::try_new(rule).expect("compiles"), req)
+        let (path, query) = decoded_uri(req);
+        let seen = RequestInfo {
+            path: &path,
+            query: &query,
+            ..*req
+        };
+        matches_request(&Compiled::try_new(rule).expect("compiles"), &seen)
     }
 
     fn request<'a>(path: &'a str, query: &'a str, agent: &'a str) -> RequestInfo<'a> {

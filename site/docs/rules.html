@@ -200,11 +200,16 @@
 
       <h2 id="builtin">The built-in set</h2>
       <p>A new installation starts with rules for the things every public host sees: probes for
-      sensitive files and database panels at any prefix, login brute force, 404 storms, and known
-      scanner user agents. They are ordinary rules — visible, editable, disableable — not a black box
-      in the core.</p>
+      sensitive files and database panels at any prefix, SQL injection, XSS and local file include,
+      path traversal and parameters pointing at URLs, command execution and file wrappers, the
+      methods no application answers (TRACE, TRACK, DEBUG, CONNECT), login brute force, 404 storms,
+      waves of 401/403, malformed requests, and known scanner user agents. They are ordinary rules
+      — visible, editable, disableable — not a black box in the core.</p>
       <p>The path rule is written to match under a prefix as well as at the root, because
       <code>/blog/.env</code> is exactly as interesting to a scanner as <code>/.env</code>.</p>
+      <p>Paths and queries are read <strong>once percent-decoded</strong>: a payload encoded twice,
+      <code>%252e%252e</code>, reaches the patterns as <code>%2e%2e</code> — the shape they already
+      know — instead of sliding past everything written in raw form.</p>
 
       <h2 id="packs">Rule packs</h2>
       <p>Rules travel as a pack: <code>GET /api/rules/export</code> downloads the set, and

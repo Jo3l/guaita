@@ -452,8 +452,21 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   secrets (3 × 404 on a probe path), command execution and file wrappers, 401/403 outside the login,
   malformed requests, 429 flood, 444 the vhost itself refuses, write flood and library/empty
   User-Agents — always written as engine conditions, never as a translation of a log-line regex.
-  `write-flood`, `scraper-agents` and `scanner-agents` ship in `dry_run`: they can catch an editor
-  or a monitor, and a regex cannot exclude `/admin` (this engine has no lookarounds).
+  `write-flood`, `scraper-agents`, `scanner-agents` and `4xx-flood` ship in `dry_run`: they can catch
+  an editor or a monitor, and a regex cannot exclude `/admin` (this engine has no lookarounds).
+- **The path and the query are matched once percent-decoded** (`decoded_uri`, applied in
+  `check_request` and in the log phase): `%252e%252e` arrives as `%2e%2e` — the shape the traversal
+  pattern knows — instead of sliding past every pattern written in raw form. It is Corvus's
+  `$request_uri $uri` trick, done once per request and not once per rule; `+` is never rewritten.
+  `Conditions.method` takes one method or a `|`-separated list (`TRACE|TRACK|DEBUG|CONNECT`), since
+  methods are exact tokens and a regex there is one typo away from matching more than intended; the
+  panel's select shows a stored value it does not offer rather than a blank field.
+- **A rule cannot say "path OR query"**: the engine ANDs every non-empty condition, so two
+  conditions on one rule is a bug, not a narrowing. `exploits-traversal` and `exploits-ssrf` are two
+  rules for that reason.
+- `previous_conditions` returns **every** past factory value of a builtin, not the last one: an
+  installation that skips a release still adopts the current conditions, and a rule somebody tuned
+  stays untouched.
 - **Rules travel as packs**, not as rows of `rules.json`: `GET /api/rules/export` writes
   `{format:"guaita-rules", version, rules}`, and `POST /api/rules/import` reads it. A pack carries
   **definitions**: the importer regenerates the id, drops `host_id` and `builtin`, binds nothing to a

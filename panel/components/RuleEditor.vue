@@ -163,13 +163,24 @@ function choose(kind: ActionKind) {
   step.value = 2;
 }
 
-const methodOptions = computed(() => [
-  { label: t("actions.anyMethod"), value: "" },
-  ...["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].map((method) => ({
-    label: method,
-    value: method,
-  })),
-]);
+const methodOptions = computed(() => {
+  const options = [
+    { label: t("actions.anyMethod"), value: "" },
+    ...["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].map((method) => ({
+      label: method,
+      value: method,
+    })),
+  ];
+  // A stored value the list does not offer still has to be shown: a builtin can carry a
+  // combination (`TRACE|TRACK|DEBUG|CONNECT`, refused by one rule), and a rule that came from a
+  // pack can carry anything. Without this the select would print an empty field over a rule that
+  // does have a method.
+  const stored = draft.value.method;
+  if (stored && !options.some((option) => option.value === stored)) {
+    options.push({ label: stored, value: stored });
+  }
+  return options;
+});
 
 const thresholdHelp = computed(() =>
   t("actions.fThresholdHelp", {

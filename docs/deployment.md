@@ -250,25 +250,35 @@ the same rule can be tuned per host. The ones that ship cover the common attacks
 
 | Rule | What it catches | Ships |
 | --- | --- | --- |
-| Exploits · files and sensitive paths | `.git`, `.env`, `.htaccess`, backups, database panels | blocking (404) |
-| Exploits · SQL injection in the query | `union select`, `concat(` | blocking (403) |
-| Exploits · code injection and LFI | XSS, `GLOBALS`, `_REQUEST`, `proc/self/environ`, `base64_decode(` | blocking (403) |
-| Exploits · traversal and SSRF | `../` and parameters pointing at URLs or system paths | blocking (403) |
-| Exploits · command execution and file wrappers | `php://`, `expect://`, `;cat /etc/passwd`, `\|sh`, `$(…)`, `${jndi:` | blocking (403) |
+| Exploits · files and sensitive paths | `.git`, `.env`, `.ssh`, `.htaccess`, backups, database panels, `@fs/`, `boaform`, `eval-stdin.php`, `pearcmd.php` | blocking (404) |
+| Exploits · SQL injection in the query | `union select`, `concat(`, `information_schema`, `sleep(`, `benchmark(` | blocking (403) |
+| Exploits · code injection and LFI | XSS, `javascript:`, `onerror=`, `<?php`, `GLOBALS`, `_REQUEST`, `base64_decode(` | blocking (403) |
+| Exploits · path traversal | `../` in any spelling, `%2e%2e`, and `%252e%252e` once decoded | blocking (403) |
+| Exploits · SSRF and file include | a parameter whose value is a URL or a system path | blocking (403) |
+| Exploits · command execution and file wrappers | `php://`, `expect://`, `;cat /etc/passwd`, `\|sh`, `$(…)`, `${jndi:`, `auto_append_file=` | blocking (403) |
+| Dangerous HTTP methods | TRACE, TRACK, DEBUG, CONNECT | blocking (405) |
 | Probing for secrets and backups | 3 × 404 on a name only a probe asks for (10 min) | banning |
 | Login brute force | 3 × 401/403/429 on a login path (30 min) | banning |
 | Authentication failures outside the login | 20 × 401/403 anywhere (30 min) | banning |
 | Directory scanning (404 storm) | 20 × 404 (10 min) | banning |
-| Malformed requests (400) | 15 × 400 (10 min) | banning |
+| Malformed or refused requests | 15 × 400 or 405 (10 min) | banning |
 | Rate limit insisted on | 5 × 429 (10 min) — the host's `limits` are the first layer | banning |
 | Refused by the vhost (444) | 3 × 444 (10 min): paths the site itself drops | banning |
 | Write flood | 50 × POST answered with 200/201/204/302/400/422/500 (10 min) | **dry run** |
-| Known scanners | User-Agent of nikto, nuclei, sqlmap… | **dry run** |
+| Mixed 4xx flood | 60 × any of 400/401/403/404/405/429/444 (10 min): a scanner that spreads out | **dry run** |
+| Known scanners | User-Agent of nikto, nuclei, sqlmap, w3af, havij, appscan… | **dry run** |
 | Libraries and empty user agents | curl, wget, python-requests, Go-http-client, no UA… | **dry run** |
 
-The three in **dry run** count and show in *Activity* without cutting: the write flood can ban an
-editor working a CMS (the engine cannot exclude `/admin` from a regex) and the User-Agent ones match
-your own monitors until you give them a name. Turn the simulation off once the hits look right.
+The four in **dry run** count and show in *Activity* without cutting: the write flood can ban an
+editor working a CMS (the engine cannot exclude `/admin` from a regex), the mixed 4xx flood looks
+exactly like an API answering 401 to an expired token in a poll, and the User-Agent ones match your
+own monitors until you give them a name. Turn the simulation off once the hits look right.
+
+The path and the query are matched **once percent-decoded**, so a payload encoded twice
+(`%252e%252e`) is seen as `%2e%2e` — the shape the traversal pattern already knows — instead of
+sliding past every pattern written in raw form. The patterns themselves come from the *block common
+exploits* list of Nginx Proxy Manager, the filters of `hexydec/fail2ban-rules`, and the exploit map
+and autoban of Corvus, rewritten as conditions of this engine rather than as log-line regexes.
 
 Banning and logging work on **every** host because they read nginx's traffic log; blocking,
 answering, redirecting and rewriting need the core in the path (`inspect: on`).
