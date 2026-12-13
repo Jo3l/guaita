@@ -19,12 +19,16 @@ export type UpstreamOptions = {
   retry_next: boolean;
 };
 
-/** Request limits per client IP. 0 = disabled. */
+/** Request limits per client IP, and per visitor (the `guaita_vid` cookie). 0 = disabled. */
 export type HostLimits = {
   rps: number;
   burst: number;
   connections: number;
   dry_run: boolean;
+  /** A house behind one address shares the counter above; this one names the browser. */
+  profile_rps: number;
+  profile_burst: number;
+  profile_connections: number;
 };
 
 /** Delegated authentication (`auth_request`): oauth2-proxy, Authelia… */
@@ -41,6 +45,28 @@ export type ClientTls = {
   mode: ClientTlsMode;
   ca_pem: string;
   headers: boolean;
+};
+
+export type CountryMode = "off" | "allow" | "block";
+export type CountryAction = "block" | "challenge";
+
+/** Reachability by the country of the client address. */
+export type CountryPolicy = {
+  mode: CountryMode;
+  /** ISO 3166-1 alpha-2 codes, upper case. */
+  list: string[];
+  action: CountryAction;
+};
+
+/** The table the panel loaded: the ranges come from the operator, not from the product. */
+export type CountryTable = {
+  ranges: number;
+  codes: number;
+  updated_ms: number;
+  source: string;
+  file: string;
+  in_use: string[];
+  missing: string[];
 };
 
 /** Header added to the request sent to the app or to the response given to the visitor. */
@@ -103,6 +129,8 @@ export type HostConfig = {
   forward_auth: ForwardAuth;
   /** Client certificates (mTLS). */
   client_tls: ClientTls;
+  /** Who may reach the host, by the country of the client address. */
+  countries: CountryPolicy;
   /** Published through Cloudflare Tunnel: Cloudflare adds the certificate. */
   tunnel: boolean;
   /** Custom locations before `location /`. */
@@ -119,6 +147,30 @@ export type HostConfig = {
   snippet: string;
   /** nginx wildcard host: always exists and cannot be deleted. */
   default: boolean;
+  /** Rule summary the list carries (`/api/hosts`); absent on a single-host fetch. */
+  rules?: HostRuleSummary;
+};
+
+/** What a host's bound rules add up to: how it is protected, without opening it. */
+export type HostRuleSummary = {
+  /** Bindings switched on in both the library and the host. */
+  active: number;
+  /** Of those, the ones only measuring. */
+  dry_run: number;
+  /** Of those, the ones that ban the visitor instead of the address. */
+  profile: number;
+  /** Of those, the ones that need `inspect: on` to run. */
+  needs_inspection: number;
+};
+
+/** Certificate state per host (`/api/certificates`), enough to label a row. */
+export type HostCertificate = {
+  id: string;
+  tls: boolean;
+  acme: boolean;
+  present: boolean;
+  info: { self_signed: boolean; not_after: number } | null;
+  days_left: number | null;
 };
 
 /** Host as returned by `/api/hosts`, with the minimum to draw the diagram. */

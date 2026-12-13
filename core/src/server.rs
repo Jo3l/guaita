@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full, StreamBody};
+use http_body_util::{BodyExt, Full, Limited, StreamBody};
 use hyper::body::{Bytes, Frame, Incoming};
 use hyper::header::{COOKIE, HeaderValue, SET_COOKIE};
 use hyper::service::service_fn;
@@ -129,9 +129,13 @@ pub struct App {
     cloudflare: Arc<crate::cloudflare::CloudflareStore>,
     /// Community lists coming in, dry run by default.
     lists: Arc<crate::lists::ListsStore>,
+    /// Country ranges for the per-host allow/block policy (data, not a bundled database).
+    countries: Arc<crate::countries::CountryStore>,
     /// Which logs nginx writes to disk, and the free-space threshold.
     logging: Arc<crate::logging::LogStore>,
     rules: Arc<crate::rules::RuleStore>,
+    /// Signs the visitor cookie a profile ban names (`profile.rs`).
+    signer: Arc<crate::profile::Signer>,
     access: Arc<crate::access::AccessStore>,
     streams: Arc<crate::streams::StreamStore>,
     /// Last ACME issuance attempt per host, shown in the panel.
@@ -236,6 +240,23 @@ impl App {
         let lists = Arc::new(crate::lists::ListsStore::load(
             &config.data_dir.join("lists.json"),
         ));
+        // The country table is data the operator loads; the map nginx reads is written from it
+        // under `/data/nginx` before every apply.
+        let countries = Arc::new(crate::countries::CountryStore::new(
+            &config.data_dir.join("geo"),
+            &nginx.countries_map_path(),
+        ));
+        // Without the key a visitor id cannot be verified after a restart: the cookies already
+        // handed out simply stop naming anyone, which breaks no request. It is warned, not fatal.
+        let signer = match crate::profile::Signer::load_or_create(
+            &config.data_dir.join("profile.key"),
+        ) {
+            Ok(signer) => signer,
+            Err(err) => {
+                tracing::warn!(error = %err, "profile key unavailable: visitor ids are per-process");
+                crate::profile::Signer::ephemeral()
+            }
+        };
         let cloudflare = Arc::new(crate::cloudflare::CloudflareStore::load(
             &config.data_dir.join("cloudflare.json"),
             &std::env::var("GUAITA_CLOUDFLARE_API")
@@ -269,8 +290,10 @@ impl App {
             firewall,
             cloudflare,
             lists,
+            countries,
             logging,
             rules,
+            signer: Arc::new(signer),
             access,
             streams,
             acme_status: Mutex::new(HashMap::new()),
@@ -383,7 +406,19 @@ impl App {
         let streams = self.streams.enabled();
         let logging = self.logging.get();
         let tunnel = Arc::clone(&self.tunnel);
+        let countries = Arc::clone(&self.countries);
+        // Only the countries some host asks for go into the map: the render includes it, and a
+        // table with every delegation in the world would be megabytes nginx re-reads on reload.
+        let wanted: std::collections::BTreeSet<String> = hosts
+            .iter()
+            .filter(|host| host.enabled)
+            .flat_map(|host| host.countries.list.iter().cloned())
+            .collect();
         let result = tokio::task::spawn_blocking(move || {
+            // The map has to exist before `nginx -t` reads the include.
+            countries
+                .write_map(&wanted)
+                .map_err(|error| format!("country map: {error}"))?;
             // The `htpasswd` files must exist before `nginx -t`.
             access.sync(&hosts, &nginx.access_dir())?;
             let tunnel = tunnel.get();
@@ -392,7 +427,13 @@ impl App {
         .await
         .unwrap_or_else(|err| Err(err.to_string()));
         match result {
-            Ok(state) => json!({ "ok": true, "nginx": state }),
+            Ok(state) => {
+                // `-t` approved the file; only the running master can say whether it took it. The
+                // check runs in the background so a save is never held waiting for the verdict.
+                let nginx = Arc::clone(&self.nginx);
+                tokio::spawn(async move { nginx.confirm_reload().await });
+                json!({ "ok": true, "nginx": state })
+            }
             Err(error) => json!({ "ok": false, "error": error, "nginx": self.nginx.status() }),
         }
     }
@@ -840,8 +881,15 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             ));
         }
         // A token is a credential: reading its state is fine, minting or revoking it is not.
-        const ADMIN_WRITES: [&str; 4] =
-            ["/api/feed", "/api/notify", "/api/cloudflare", "/api/lists"];
+        // Downloading the country table is a fetch the server makes on request: it can reach
+        // internal addresses, so it is an administrator's decision.
+        const ADMIN_WRITES: [&str; 5] = [
+            "/api/feed",
+            "/api/notify",
+            "/api/cloudflare",
+            "/api/lists",
+            "/api/system/countries",
+        ];
         if mutating && ADMIN_WRITES.iter().any(|area| path.starts_with(area)) && !is_admin {
             return Ok(json_response(
                 StatusCode::FORBIDDEN,
@@ -1414,6 +1462,52 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             })
             .unwrap_or_default(),
         ),
+        (&Method::GET, "/api/system/countries") => json_response(StatusCode::OK, {
+            let mut status = serde_json::to_value(app.countries.status()).unwrap_or_default();
+            // A code the table does not carry matches nothing: with `allow` that is a wall, and
+            // the panel has to be able to say which one is empty.
+            let mut in_use: Vec<String> = app
+                .hosts
+                .list()
+                .iter()
+                .filter(|host| host.enabled && host.countries.active())
+                .flat_map(|host| host.countries.list.iter().cloned())
+                .collect();
+            in_use.sort();
+            in_use.dedup();
+            let missing: Vec<String> = in_use
+                .iter()
+                .filter(|code| app.countries.ranges_for(code) == 0)
+                .cloned()
+                .collect();
+            if let Some(object) = status.as_object_mut() {
+                object.insert("in_use".into(), json!(in_use));
+                object.insert("missing".into(), json!(missing));
+            }
+            status
+        }),
+        (&Method::POST, "/api/system/countries") => match body_json(req).await {
+            Ok(value) => match app
+                .countries
+                .update(value["url"].as_str().unwrap_or(""))
+                .await
+            {
+                Ok(status) => {
+                    // The map the render includes has to be rewritten before `nginx -t`.
+                    let applied = app.apply().await;
+                    if applied["ok"] == json!(false) {
+                        json_response(
+                            StatusCode::BAD_REQUEST,
+                            json!({ "error": applied["error"], "countries": status }),
+                        )
+                    } else {
+                        json_response(StatusCode::OK, json!(status))
+                    }
+                }
+                Err(error) => json_response(StatusCode::BAD_REQUEST, json!({ "error": error })),
+            },
+            Err(error) => json_response(StatusCode::BAD_REQUEST, json!({ "error": error })),
+        },
         (&Method::PUT, "/api/system/network") => match body_json(req).await {
             Ok(value) => {
                 let current = app.network.get();
@@ -2231,7 +2325,23 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             json_response(StatusCode::OK, json!({ "certificates": list }))
         }
         (&Method::GET, "/api/hosts") => {
-            let hosts = app.hosts.list();
+            // Each host carries the summary of its bound rules so the list can say how a host is
+            // protected without opening it; counting them in the panel would be one request per
+            // row. All hosts are counted under one lock.
+            let summaries = app.rules.summaries();
+            let hosts: Vec<Value> = app
+                .hosts
+                .list()
+                .into_iter()
+                .map(|host| {
+                    let summary = summaries.get(&host.id).cloned().unwrap_or_default();
+                    let mut value = json!(host);
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("rules".to_string(), json!(summary));
+                    }
+                    value
+                })
+                .collect();
             json_response(
                 StatusCode::OK,
                 json!({ "hosts": hosts, "count": hosts.len() }),
@@ -2340,6 +2450,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     crate::hosts::normalize_auth(&mut host);
                     crate::hosts::normalize_origin(&mut host);
                     crate::hosts::normalize_locations(&mut host.locations);
+                    crate::hosts::normalize_countries(&mut host.countries);
                     // The self-signed certificate writes /certs/<host_id>, so the id must exist
                     // before ensure_certificate (upsert would assign it too late).
                     app.hosts.assign_id(&mut host);
@@ -2488,6 +2599,10 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     }
                     if let Some(client) = patch.client_tls {
                         host.client_tls = client;
+                    }
+                    if let Some(mut countries) = patch.countries {
+                        crate::hosts::normalize_countries(&mut countries);
+                        host.countries = countries;
                     }
                     if let Some(tunnel) = patch.tunnel {
                         host.tunnel = tunnel;
@@ -3100,6 +3215,44 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             let bans = app.rules.bans();
             json_response(StatusCode::OK, json!({ "bans": bans, "count": bans.len() }))
         }
+        (&Method::GET, "/api/challenges") => {
+            let challenges = app.rules.challenges();
+            json_response(
+                StatusCode::OK,
+                json!({ "challenges": challenges, "count": challenges.len() }),
+            )
+        }
+        (&Method::DELETE, p) if p.starts_with("/api/challenges/") => {
+            let ip = decode_component(p.trim_start_matches("/api/challenges/"));
+            if app.rules.lift_challenge(&ip) {
+                json_response(StatusCode::OK, json!({ "ok": true }))
+            } else {
+                json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": "that address is not on a challenge" }),
+                )
+            }
+        }
+        (&Method::GET, "/api/profiles") => {
+            let profiles = app.rules.profile_bans();
+            json_response(
+                StatusCode::OK,
+                json!({ "profiles": profiles, "count": profiles.len() }),
+            )
+        }
+        (&Method::DELETE, p) if p.starts_with("/api/profiles/") => {
+            let id = decode_component(p.trim_start_matches("/api/profiles/"));
+            if app.rules.lift_profile(&id) {
+                // No sink to update: a profile ban never left this process, so nginx is the only
+                // place that has to forget it and the next batch does that by itself.
+                json_response(StatusCode::OK, json!({ "ok": true }))
+            } else {
+                json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": "that visitor is not banned" }),
+                )
+            }
+        }
         (&Method::GET, "/api/bans/history") => {
             let entries = app.rules.ban_history();
             json_response(
@@ -3431,7 +3584,7 @@ fn client_ip_from(headers: &hyper::HeaderMap) -> String {
 }
 
 async fn data_plane(
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
     app: Arc<App>,
 ) -> Result<Response<proxy::ProxyBody>, Infallible> {
     let host_id = req
@@ -3456,6 +3609,18 @@ async fn data_plane(
     };
 
     let ip = client_ip_from(req.headers());
+
+    // The address is on a challenge: nginx answered 418 and handed this one request over. The
+    // core either lets it through (a pass cookie this installation signed for this address) or
+    // answers the proof-of-work page; it is the proxy anyway, so a solved request continues down
+    // the normal path with no second hop.
+    if req.headers().contains_key("x-guaita-challenge") {
+        match challenge_gate(&app, &ip, req).await {
+            Ok(passed) => req = passed,
+            Err(response) => return Ok(*response),
+        }
+    }
+
     let method = req.method().as_str().to_string();
     let path = req.uri().path().to_string();
     let query = req.uri().query().unwrap_or("").to_string();
@@ -3470,6 +3635,28 @@ async fn data_plane(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_string();
+    // Visitor identity. The cookie is read here and issued when it is missing or was not signed
+    // by this installation: from now on a ban can name the visitor instead of the address, which
+    // is what keeps one abusive browser from cutting a whole NAT. gRPC has no cookies, so it is
+    // left alone.
+    let presented = cookie_value(req.headers(), crate::profile::COOKIE)
+        .and_then(|value| app.signer.verify(value));
+    let mut profile_cookie: Option<String> = None;
+    if presented.is_none() && !host.grpc {
+        let id = crate::profile::new_id();
+        if !id.is_empty() {
+            let secure = req
+                .headers()
+                .get("x-forwarded-proto")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.eq_ignore_ascii_case("https"));
+            profile_cookie = Some(app.signer.set_cookie(&id, secure));
+        }
+    }
+    // A cookie minted on this very request does not name anybody yet: the rules see an empty
+    // profile, so a profile-scope ban challenges the address instead of banning an id the client
+    // will drop. From the next request on, the cookie is presented and the ban is real.
+    let profile_id = presented.unwrap_or_default();
     let info = crate::rules::RequestInfo {
         host_id: &host.id,
         method: &method,
@@ -3477,6 +3664,7 @@ async fn data_plane(
         query: &query,
         client_ip: &ip,
         user_agent: &user_agent,
+        profile: &profile_id,
     };
 
     // A ban cuts in before rules are evaluated: that IP has nothing to do here anymore. The one
@@ -3492,7 +3680,26 @@ async fn data_plane(
     {
         let body = format!("IP blocked until {} ({})", ban.until_ms, ban.rule_name);
         record_rule_flow(&app, &host, &method, &path_query, &ip, "ban", 403);
-        return Ok(plain_response(StatusCode::FORBIDDEN, &body));
+        return Ok(attach_profile(
+            plain_response(StatusCode::FORBIDDEN, &body),
+            &profile_cookie,
+        ));
+    }
+
+    // A profile ban names the visitor, not the address: the neighbours behind the same NAT keep
+    // working. It is checked after the address ban so the cheaper test (a `geo` map in nginx,
+    // this map here) does not hide which one cut the request.
+    if let Some(ban) = app
+        .rules
+        .is_profile_banned(&profile_id)
+        .filter(|_| !panel_host || !local_source)
+    {
+        let body = format!("Visitor blocked until {} ({})", ban.until_ms, ban.rule_name);
+        record_rule_flow(&app, &host, &method, &path_query, &ip, "ban:profile", 403);
+        return Ok(attach_profile(
+            plain_response(StatusCode::FORBIDDEN, &body),
+            &profile_cookie,
+        ));
     }
 
     let decision = app.rules.check_request(&info);
@@ -3501,7 +3708,7 @@ async fn data_plane(
         let rule_id = decision.rule_id().unwrap_or_default().to_string();
         let upstream = format!("regla:{rule_id}");
         record_rule_flow(&app, &host, &method, &path_query, &ip, &upstream, status);
-        return Ok(match decision {
+        let response = match decision {
             crate::rules::Decision::Redirect { status, to, .. } => {
                 let status = StatusCode::from_u16(status).unwrap_or(StatusCode::FOUND);
                 match HeaderValue::from_str(&to) {
@@ -3518,7 +3725,8 @@ async fn data_plane(
                 &body,
             ),
             crate::rules::Decision::Pass => unreachable!("only entered when it is not Pass"),
-        });
+        };
+        return Ok(attach_profile(response, &profile_cookie));
     }
 
     // DOM rules: they apply to the upstream response body, never on gRPC or HEAD
@@ -3551,18 +3759,141 @@ async fn data_plane(
     // fail2ban-style counters. With the traffic log on, the log is their source (it also sees the
     // `401` of nginx's basic auth, which never gets here); with it off, this is all that is left.
     if !app.logging.get().traffic
-        && let Some(ban) = app
+        && let Some(placed) = app
             .rules
             .observe_response(&info, response.status().as_u16())
     {
-        warn!(
-            ip = %ban.ip,
-            rule = %ban.rule_name,
-            until_ms = ban.until_ms,
-            "IP banned by the rules"
-        );
+        match &placed {
+            crate::rules::Placed::Ip(ban) => warn!(
+                ip = %ban.ip,
+                rule = %ban.rule_name,
+                until_ms = ban.until_ms,
+                "IP banned by the rules"
+            ),
+            crate::rules::Placed::Profile(ban) => warn!(
+                profile = %ban.id,
+                ip = %ip,
+                rule = %ban.rule_name,
+                until_ms = ban.until_ms,
+                "visitor banned by the rules"
+            ),
+        }
     }
-    Ok(response)
+    Ok(attach_profile(response, &profile_cookie))
+}
+
+/// The proof-of-work gate. `Ok(request)` means "the visitor already solved it": the request goes
+/// on to be proxied. `Err(response)` is the page, or the redirect that hands out the pass.
+async fn challenge_gate(
+    app: &Arc<App>,
+    ip: &str,
+    req: Request<Incoming>,
+) -> Result<Request<Incoming>, Box<Response<proxy::ProxyBody>>> {
+    let solved = cookie_value(req.headers(), crate::challenge::PASS_COOKIE)
+        .is_some_and(|value| crate::challenge::pass_ok(&app.signer, ip, value));
+    if solved {
+        return Ok(req);
+    }
+    let secure = req
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("https"));
+
+    if req.method() == Method::POST {
+        // The form is two short fields: anything larger is not a solution.
+        let (parts, body) = req.into_parts();
+        let body = Limited::new(body, 8 * 1024);
+        let bytes = match body.collect().await {
+            Ok(collected) => collected.to_bytes(),
+            Err(_) => return Err(Box::new(plain_response(StatusCode::BAD_REQUEST, ""))),
+        };
+        let token = form_field(&bytes, "token").unwrap_or_default();
+        let solution = form_field(&bytes, "solution").unwrap_or_default();
+        let valid = crate::challenge::token_expiry(&app.signer, ip, &token).is_some()
+            && crate::challenge::solution_ok(&token, &solution);
+        if valid {
+            // Back to exactly what was asked for: the form posts to the same URI, so a path and a
+            // query are all there is (no host to be talked into).
+            let target = parts
+                .uri
+                .path_and_query()
+                .map(|value| value.as_str().to_string())
+                .unwrap_or_else(|| "/".to_string());
+            let cookie = crate::challenge::pass_cookie(&app.signer, ip, secure);
+            let mut response = Response::builder()
+                .status(StatusCode::SEE_OTHER)
+                .header("location", target)
+                .header("cache-control", "no-store")
+                .body(empty_body())
+                .unwrap_or_else(|_| plain_response(StatusCode::FOUND, ""));
+            if let Ok(value) = HeaderValue::from_str(&cookie) {
+                response
+                    .headers_mut()
+                    .append(hyper::header::SET_COOKIE, value);
+            }
+            return Err(Box::new(response));
+        }
+        // A wrong or expired solution is not an offence: the page is served again.
+    }
+
+    let ttl = app
+        .rules
+        .is_challenged(ip)
+        .map(|entry| {
+            entry
+                .until_ms
+                .saturating_sub(crate::rules::now_ms())
+                .max(60_000)
+                / 1000
+        })
+        .unwrap_or(crate::challenge::DEFAULT_TTL_S);
+    let token = crate::challenge::token(&app.signer, ip, ttl);
+    Err(Box::new(html_response(
+        StatusCode::OK,
+        &crate::challenge::page(&token),
+    )))
+}
+
+/// One field of an `application/x-www-form-urlencoded` body.
+fn form_field(body: &[u8], name: &str) -> Option<String> {
+    let text = std::str::from_utf8(body).ok()?;
+    for pair in text.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if key == name {
+            return Some(decode_component(value));
+        }
+    }
+    None
+}
+
+fn html_response(status: StatusCode, body: &str) -> Response<proxy::ProxyBody> {
+    let bytes = Bytes::from(body.to_string());
+    let body = Full::new(bytes).map_err(|never| -> proxy::BoxError { match never {} });
+    Response::builder()
+        .status(status)
+        .header("content-type", "text/html; charset=utf-8")
+        .header("cache-control", "no-store")
+        .body(BoxBody::new(body))
+        .unwrap_or_else(|_| plain_response(status, ""))
+}
+
+/// Adds the visitor cookie to a response when the request did not carry one. Appended, never
+/// replaced: the app's own `Set-Cookie` headers keep working.
+fn attach_profile(
+    mut response: Response<proxy::ProxyBody>,
+    cookie: &Option<String>,
+) -> Response<proxy::ProxyBody> {
+    if let Some(cookie) = cookie
+        && let Ok(value) = HeaderValue::from_str(cookie)
+    {
+        response
+            .headers_mut()
+            .append(hyper::header::SET_COOKIE, value);
+    }
+    response
 }
 
 /// Rules over the traffic log.
@@ -3579,6 +3910,12 @@ fn rules_from_log(app: &Arc<App>, sample: &crate::stats::Sample<'_>) {
     let Some((host_id, inspect)) = app.hosts.route_for(sample.host) else {
         return;
     };
+    // The cookie in the log is a claim until the signature is checked: an id this installation
+    // did not sign names nobody, so a forged header cannot get a stranger banned.
+    let profile = sample
+        .vid
+        .and_then(|value| app.signer.verify(value))
+        .unwrap_or_default();
     let info = crate::rules::RequestInfo {
         host_id: &host_id,
         method,
@@ -3586,17 +3923,34 @@ fn rules_from_log(app: &Arc<App>, sample: &crate::stats::Sample<'_>) {
         query: sample.query.unwrap_or(""),
         client_ip: ip,
         user_agent: sample.agent.unwrap_or(""),
+        profile: &profile,
     };
-    if let Some(ban) = app.rules.observe_log(&info, sample.status, inspect) {
-        warn!(
-            ip = %ban.ip,
-            rule = %ban.rule_name,
-            until_ms = ban.until_ms,
-            "IP banned by the rules (from the log)"
-        );
-        app.notify.dispatch(crate::notify::Event::ban(&ban));
-        app.kernel_ban(&ban);
-        app.cloudflare.mark_dirty();
+    if let Some(placed) = app.rules.observe_log(&info, sample.status, inspect) {
+        match &placed {
+            // The kernel, Cloudflare and the feed speak addresses: a profile ban cannot leave
+            // this host, and pretending otherwise would block an innocent NAT at the edge.
+            crate::rules::Placed::Ip(ban) => {
+                warn!(
+                    ip = %ban.ip,
+                    rule = %ban.rule_name,
+                    until_ms = ban.until_ms,
+                    "IP banned by the rules (from the log)"
+                );
+                app.notify.dispatch(crate::notify::Event::ban(ban));
+                app.kernel_ban(ban);
+                app.cloudflare.mark_dirty();
+            }
+            crate::rules::Placed::Profile(ban) => {
+                warn!(
+                    profile = %ban.id,
+                    host = %ban.host_id,
+                    rule = %ban.rule_name,
+                    until_ms = ban.until_ms,
+                    "visitor banned by the rules (from the log)"
+                );
+                app.notify.dispatch(crate::notify::Event::profile_ban(ban));
+            }
+        }
     }
 }
 
@@ -3617,6 +3971,7 @@ fn log_samples(
             method: entry.method,
             path: entry.path,
             query: entry.query,
+            profile: app.signer.verify(&entry.vid).unwrap_or_default(),
             client_ip: entry.ip,
             agent: entry.agent,
             status: Some(entry.status),
@@ -3636,6 +3991,7 @@ fn flow_samples(flows: Vec<crate::flows::FlowSummary>) -> Vec<crate::rules::Requ
             // The flow carries the query inside `path`; the simulator splits it.
             path: flow.path,
             query: String::new(),
+            profile: String::new(),
             client_ip: flow.client_ip,
             agent: String::new(),
             status: flow.status,
@@ -4024,9 +4380,13 @@ async fn bans_loop(app: Arc<App>) {
             continue;
         }
         let ips: Vec<String> = app.rules.bans().into_iter().map(|ban| ban.ip).collect();
+        let profiles = app.rules.profile_ids();
+        let challenges = app.rules.challenged_ips();
         let count = ips.len();
         let nginx = app.nginx.clone();
-        match tokio::task::spawn_blocking(move || nginx.apply_bans(&ips)).await {
+        match tokio::task::spawn_blocking(move || nginx.apply_bans(&ips, &profiles, &challenges))
+            .await
+        {
             Ok(Ok(Some(state))) => {
                 reloads.push(Instant::now());
                 info!(

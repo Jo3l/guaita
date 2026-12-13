@@ -3,6 +3,13 @@
 
 export type ActionKind = "block" | "status" | "redirect" | "ban" | "log" | "dom";
 
+/**
+ * What a ban names. `ip` is the address the request came from; `profile` is the visitor's signed
+ * cookie, so one abusive browser behind a shared NAT does not cut its neighbours. A profile ban
+ * needs `inspect: on`: the core issues and reads that cookie.
+ */
+export type BanScope = "ip" | "profile";
+
 export interface RuleConditions {
   path: string;
   query: string;
@@ -25,6 +32,8 @@ export interface RuleAction {
   ttl_s: number;
   escalate: number[];
   max_per_day: number;
+  /** `ip` (default) or `profile`. */
+  ban_scope: BanScope;
 }
 
 export interface Rule {
@@ -56,6 +65,44 @@ export interface RuleImportReport {
   skipped: RuleImportSkip[];
 }
 
+export interface Evidence {
+  ts_ms: number;
+  host_id: string;
+  ip: string;
+  method: string;
+  path: string;
+  status: number | null;
+}
+
+/** A ban that names a visitor instead of an address (`profiles.json`). */
+export interface ProfileBan {
+  /** The cookie's id; the HMAC is not stored. */
+  id: string;
+  host_id: string;
+  rule_id: string;
+  rule_name: string;
+  reason: string;
+  manual: boolean;
+  created_at_ms: number;
+  until_ms: number;
+  strikes: number;
+  /** Addresses this visitor was seen from (bounded). */
+  ips: string[];
+  evidence: Evidence[];
+}
+
+/**
+ * An address on a challenge instead of a ban: nginx answers 418 and the core asks for the proof of
+ * work. It lasts minutes and lives in memory.
+ */
+export interface Challenge {
+  ip: string;
+  created_at_ms: number;
+  until_ms: number;
+  rule_id: string;
+  rule_name: string;
+}
+
 export interface Ban {
   ip: string;
   rule_id: string;
@@ -65,7 +112,7 @@ export interface Ban {
   created_at_ms: number;
   until_ms: number;
   strikes: number;
-  evidence: { ts_ms: number; host_id: string; ip: string; method: string; path: string; status: number | null }[];
+  evidence: Evidence[];
 }
 
 export interface Hit {
@@ -92,6 +139,8 @@ export interface BanRecord {
   created_at_ms: number;
   until_ms: number;
   strikes: number;
+  /** Visitor id when the ban named one; empty for an address ban. */
+  profile: string;
 }
 
 export interface BanHistory {
@@ -118,6 +167,8 @@ export interface RulesOverview {
   activity: Record<string, { hits: number; last_ms: number }>;
   recent: Hit[];
   bans: Ban[];
+  /** Bans keyed by the visitor cookie. */
+  profiles: ProfileBan[];
   stats: RuleStats;
 }
 
@@ -130,7 +181,14 @@ export interface SimulateResult {
   window_s: number;
   /** Where the lines came from: nginx's log covers every host, the flows only the inspected one. */
   source: "log" | "flows";
-  offenders: { ip: string; hits: number; first_ms: number; last_ms: number }[];
+  offenders: {
+    ip: string;
+    /** The visitor the rule names, when its scope is `profile`; empty otherwise. */
+    visitor: string;
+    hits: number;
+    first_ms: number;
+    last_ms: number;
+  }[];
 }
 
 /** Library rule enabled on a host, with its own parameters. */

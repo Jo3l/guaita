@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
 // Firewall: automatic bans from the rules, manual blocks and the feed other firewalls pull.
-import type { Ban, BanHistory, BanRecord, RulesOverview } from "~/types/rules";
+import type { Ban, BanHistory, BanRecord, Challenge, ProfileBan, RulesOverview } from "~/types/rules";
 import type { ListMode, ListPayload, ListSource } from "~/composables/useLists";
 import { actionLabelKey, formatDuration } from "~/utils/rules";
 
@@ -21,6 +21,18 @@ const manualTtl = ref(3600);
 const manualBusy = ref(false);
 
 const bans = computed(() => overview.value?.bans ?? []);
+/** Bans that name the visitor's cookie instead of the address. */
+const profiles = computed(() => overview.value?.profiles ?? []);
+
+/** Addresses solving a proof of work instead of being banned (a shared NAT is innocent). */
+const challenges = ref<Challenge[]>([]);
+const challengeColumns = computed(() => [
+  { key: "ip", label: t("actions.colIp"), width: 150 },
+  { key: "rule_name", label: t("actions.colRule"), width: "30%" },
+  { key: "created_at_ms", label: t("actions.colSince"), width: 118 },
+  { key: "until_ms", label: t("actions.colUntil"), width: 118 },
+  { key: "row-actions", label: "", width: 82, align: "right" as const },
+]);
 const recent = computed(() => overview.value?.recent ?? []);
 
 const ttls = computed(() =>
@@ -36,6 +48,17 @@ const banColumns = computed(() => [
   { key: "created_at_ms", label: t("actions.colSince"), width: 118 },
   { key: "until_ms", label: t("actions.colUntil"), width: 118 },
   { key: "evidence", label: t("actions.colEvidence"), width: 74 },
+  { key: "row-actions", label: "", width: 82, align: "right" as const },
+]);
+
+const profileColumns = computed(() => [
+  { key: "id", label: t("actions.colVisitor"), width: 116 },
+  { key: "host", label: t("actions.colHost"), width: 130 },
+  { key: "rule_name", label: t("actions.colRule"), width: "24%" },
+  { key: "ips", label: t("actions.colSeenFrom"), width: 150 },
+  { key: "created_at_ms", label: t("actions.colSince"), width: 118 },
+  { key: "until_ms", label: t("actions.colUntil"), width: 118 },
+  { key: "strikes", label: t("actions.colStrikes"), width: 84 },
   { key: "row-actions", label: "", width: 82, align: "right" as const },
 ]);
 
@@ -83,15 +106,17 @@ function hostLabel(id: string) {
 async function load(quiet = false) {
   if (!quiet) loading.value = true;
   try {
-    const [data, hostData, history] = await Promise.all([
+    const [data, hostData, history, pending] = await Promise.all([
       apiJson<RulesOverview>("/admin/api/rules"),
       apiJson<{ hosts: { id: string; hostname: string }[] }>("/admin/api/hosts"),
       apiJson<BanHistory>("/admin/api/bans/history"),
+      apiJson<{ challenges: Challenge[] }>("/admin/api/challenges"),
     ]);
     overview.value = data;
     hosts.value = hostData.hosts;
     banHistory.value = history.entries;
     historyOnDisk.value = history.on_disk;
+    challenges.value = pending.challenges;
     error.value = null;
   } catch (err) {
     error.value = message(err);
@@ -117,6 +142,29 @@ function formatTime(ms: number) {
 async function unban(ban: Ban) {
   try {
     await apiJson(`/admin/api/bans/${encodeURIComponent(ban.ip)}`, { method: "DELETE" });
+    await load();
+  } catch (err) {
+    error.value = message(err);
+  }
+}
+
+function visitor(id: string) {
+  // The full id is in the title: it is 32 hex characters and would break every column.
+  return id ? `…${id.slice(-8)}` : "—";
+}
+
+async function liftChallenge(entry: Challenge) {
+  try {
+    await apiJson(`/admin/api/challenges/${encodeURIComponent(entry.ip)}`, { method: "DELETE" });
+    await load();
+  } catch (err) {
+    error.value = message(err);
+  }
+}
+
+async function unbanProfile(ban: ProfileBan) {
+  try {
+    await apiJson(`/admin/api/profiles/${encodeURIComponent(ban.id)}`, { method: "DELETE" });
     await load();
   } catch (err) {
     error.value = message(err);
@@ -838,6 +886,64 @@ curl -s "{{ feedUrl || "https://guaita.example/admin/api/bans/feed?token=…" }}
       </STable>
     </AppPanel>
 
+    <AppPanel :title="$t('actions.profilesTitle')" :subtitle="$t('actions.profilesSub')">
+      <STable
+        :data="profiles"
+        :columns="profileColumns"
+        row-key="id"
+        :max-height="380"
+        :loading="loading"
+      >
+        <template #cell-id="{ row }">
+          <span class="mono" :title="row.id">{{ visitor(row.id) }}</span>
+        </template>
+        <template #cell-host="{ row }">
+          <span class="mono">{{ hostLabel(row.host_id) }}</span>
+        </template>
+        <template #cell-rule_name="{ row }">
+          <span>{{ row.rule_name }}</span>
+          <span class="muted block small">{{ row.reason }}</span>
+        </template>
+        <template #cell-ips="{ row }">
+          <span class="mono">{{ row.ips.join(", ") }}</span>
+        </template>
+        <template #cell-created_at_ms="{ row }">
+          <span class="mono muted">{{ formatDateTime(row.created_at_ms) }}</span>
+        </template>
+        <template #cell-until_ms="{ row }">
+          <span class="mono">{{ formatDateTime(row.until_ms) }}</span>
+        </template>
+        <template #cell-strikes="{ row }"><span class="mono">{{ row.strikes }}</span></template>
+        <template #cell-row-actions="{ row }">
+          <SButton size="mini" :label="$t('actions.unban')" @click="unbanProfile(row)" />
+        </template>
+        <template #empty>{{ $t("actions.emptyProfiles") }}</template>
+      </STable>
+    </AppPanel>
+
+    <AppPanel :title="$t('actions.challengesTitle')" :subtitle="$t('actions.challengesSub')">
+      <STable
+        :data="challenges"
+        :columns="challengeColumns"
+        row-key="ip"
+        :max-height="260"
+        :loading="loading"
+      >
+        <template #cell-ip="{ row }"><IpDetails class="mono" :ip="row.ip" /></template>
+        <template #cell-rule_name="{ row }"><span>{{ row.rule_name }}</span></template>
+        <template #cell-created_at_ms="{ row }">
+          <span class="mono muted">{{ formatDateTime(row.created_at_ms) }}</span>
+        </template>
+        <template #cell-until_ms="{ row }">
+          <span class="mono">{{ formatDateTime(row.until_ms) }}</span>
+        </template>
+        <template #cell-row-actions="{ row }">
+          <SButton size="mini" :label="$t('actions.liftChallenge')" @click="liftChallenge(row)" />
+        </template>
+        <template #empty>{{ $t("actions.emptyChallenges") }}</template>
+      </STable>
+    </AppPanel>
+
     <AppPanel :title="$t('actions.historyTitle')" :subtitle="$t('actions.historySub')">
       <p v-if="!historyOnDisk" class="muted small block history-note">
         {{ $t("actions.historyOff") }}
@@ -849,7 +955,7 @@ curl -s "{{ feedUrl || "https://guaita.example/admin/api/bans/feed?token=…" }}
         :max-height="380"
         :loading="loading && !historyRows.length"
       >
-        <template #cell-ip="{ row }"><IpDetails class="mono" :ip="row.ip" /><STag v-if="row.manual" size="sm" variant="danger">{{ $t("actions.manual") }}</STag></template>
+        <template #cell-ip="{ row }"><IpDetails class="mono" :ip="row.ip" /><STag v-if="row.profile" size="sm" variant="warning" :title="row.profile">{{ $t("actions.visitorBan") }}</STag><STag v-else-if="row.manual" size="sm" variant="danger">{{ $t("actions.manual") }}</STag></template>
         <template #cell-host_id="{ row }"><span class="mono">{{ hostLabel(row.host_id) }}</span></template>
         <template #cell-rule_name="{ row }"><span>{{ row.rule_name }}</span><span class="muted block small">{{ row.reason }}</span></template>
         <template #cell-created_at_ms="{ row }"><span class="mono muted">{{ formatDateTime(row.created_at_ms) }}</span></template>

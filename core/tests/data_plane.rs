@@ -599,6 +599,63 @@ async fn el_estado_de_nginx_publica_los_puertos_del_borde() {
     assert_eq!(body["https_port"], 8443);
 }
 
+/// The list carries each host's rule summary: the panel shows how a host is protected without
+/// opening it, so the count has to match the bindings the host really has.
+#[tokio::test]
+async fn la_lista_de_hosts_lleva_el_resumen_de_sus_reglas() {
+    let (_addr, api, _app, _dir) = start_core(vec![]).await;
+    let cookie = setup_session(api, "contraseña-larga-123").await;
+
+    let created = serde_json::json!({
+        "id": "resumen",
+        "hostname": "resumen.local",
+        "upstream": "http://127.0.0.1:9",
+        "inspect": true,
+        "enabled": true,
+        "snippet": ""
+    });
+    let (status, _) = api_json(api, Method::POST, "/api/hosts", &cookie, Some(created)).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, actions) = api_json(
+        api,
+        Method::GET,
+        "/api/hosts/resumen/actions",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rules = actions["rules"].as_array().expect("rules");
+    let enabled = actions["bindings"]
+        .as_array()
+        .expect("bindings")
+        .iter()
+        .filter(|binding| binding["enabled"].as_bool().unwrap_or(true))
+        .filter(|binding| {
+            let id = binding["rule_id"].as_str().unwrap_or("");
+            rules
+                .iter()
+                .any(|rule| rule["id"] == id && rule["enabled"] == true)
+        })
+        .count();
+    assert!(enabled > 0, "a new host inherits the builtin set");
+
+    let (status, list) = api_json(api, Method::GET, "/api/hosts", &cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let host = list["hosts"]
+        .as_array()
+        .expect("hosts")
+        .iter()
+        .find(|host| host["id"] == "resumen")
+        .expect("the new host");
+    let summary = host.get("rules").expect("the list carries the summary");
+    assert_eq!(summary["active"].as_u64(), Some(enabled as u64));
+    assert!(summary["dry_run"].as_u64().is_some());
+    assert!(summary["profile"].as_u64().is_some());
+    assert!(summary["needs_inspection"].as_u64().is_some());
+}
+
 #[tokio::test]
 async fn el_historial_guarda_cada_guardado_y_permite_volver() {
     let count = Arc::new(AtomicUsize::new(0));
@@ -1737,22 +1794,75 @@ async fn data_request(
     path: &str,
     ip: &str,
 ) -> (StatusCode, String) {
+    let (status, _cookie, body) = data_request_cookie(addr, method, path, ip, None).await;
+    (status, body)
+}
+
+/// The same, carrying a cookie and returning the `Set-Cookie` the core answered with: that is how
+/// the visitor identity is handed out and how a profile ban is proved.
+async fn data_request_cookie(
+    addr: SocketAddr,
+    method: Method,
+    path: &str,
+    ip: &str,
+    cookie: Option<&str>,
+) -> (StatusCode, Option<String>, String) {
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    if let Some(cookie) = cookie {
+        headers.push(("cookie", cookie));
+    }
+    let (status, response_headers, body) =
+        data_request_full(addr, method, path, ip, &headers, "").await;
+    let set_cookie = response_headers
+        .iter()
+        .find(|(name, _)| name == "set-cookie")
+        .map(|(_, value)| value.clone());
+    (status, set_cookie, body)
+}
+
+/// The raw shape: extra headers and a body, for the challenge gate and the form it expects.
+async fn data_request_full(
+    addr: SocketAddr,
+    method: Method,
+    path: &str,
+    ip: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (StatusCode, Vec<(String, String)>, String) {
     let stream = TcpStream::connect(addr).await.expect("front");
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .expect("handshake");
     tokio::spawn(conn);
-    let req = Request::builder()
+    let mut builder = Request::builder()
         .method(method)
         .uri(format!("http://app.local{path}"))
         .header("x-host-id", "app")
-        .header("x-forwarded-for", ip)
-        .body(Full::new(Bytes::new()))
+        .header("x-forwarded-for", ip);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let req = builder
+        .body(Full::new(Bytes::from(body.to_string())))
         .expect("request");
     let resp = sender.send_request(req).await.expect("response");
     let status = resp.status();
+    let response_headers: Vec<(String, String)> = resp
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_string(),
+                String::from_utf8_lossy(value.as_bytes()).to_string(),
+            )
+        })
+        .collect();
     let body = resp.into_body().collect().await.expect("body").to_bytes();
-    (status, String::from_utf8_lossy(&body).to_string())
+    (
+        status,
+        response_headers,
+        String::from_utf8_lossy(&body).to_string(),
+    )
 }
 
 #[tokio::test]
@@ -1784,6 +1894,209 @@ async fn las_reglas_bloquean_antes_de_llegar_al_upstream() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "ok");
     assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn un_ban_por_visita_no_corta_la_direccion_compartida() {
+    let upstream = upstream_h1(Arc::new(AtomicUsize::new(0))).await;
+    let (addr, api, app, _dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let ip = "203.0.113.70";
+
+    // The first visit hands out the identity: without it there is nothing to name.
+    let (status, cookie, _) = data_request_cookie(addr, Method::GET, "/", ip, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.expect("the core issues the visitor cookie");
+    assert!(cookie.starts_with("guaita_vid=v1."), "{cookie}");
+    assert!(cookie.contains("HttpOnly"), "{cookie}");
+    assert!(cookie.contains("SameSite=Lax"), "{cookie}");
+    assert!(cookie.contains("Max-Age="), "{cookie}");
+    let pair = cookie.split(';').next().expect("name=value").to_string();
+
+    // A cookie this installation signed is not reissued.
+    let (status, again, _) = data_request_cookie(addr, Method::GET, "/", ip, Some(&pair)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again, None, "a valid cookie is not replaced");
+
+    // A rule that names the visitor, pinned to this host.
+    let session = setup_session(api, "contraseña-larga-123").await;
+    let (status, body) = api_json(
+        api,
+        Method::POST,
+        "/api/rules",
+        &session,
+        Some(serde_json::json!({
+            "name": "login por visita",
+            "host_id": "app",
+            "when": { "path": "^/login$" },
+            "threshold": 2,
+            "window_s": 600,
+            "action": {
+                "kind": "ban",
+                "ban_scope": "profile",
+                "ttl_s": 3600,
+                "escalate": [3600],
+                "max_per_day": 10
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // The cookie minted on the first request does not name anybody yet, so that hit counted
+    // against the address and did nothing. With the cookie in hand the visitor is named.
+    let (status, _, _) = data_request_cookie(addr, Method::GET, "/login", ip, Some(&pair)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = data_request_cookie(addr, Method::GET, "/login", ip, Some(&pair)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // ...and the address is not: another browser sharing that NAT keeps working.
+    let (status, neighbour, _) = data_request_cookie(addr, Method::GET, "/login", ip, None).await;
+    assert_eq!(status, StatusCode::OK, "{neighbour:?}");
+    assert!(
+        app.rules().is_banned(ip).is_none(),
+        "a profile ban must not name the address"
+    );
+
+    // The panel lists it, and lifting it frees the visitor.
+    let (status, body) = api_json(api, Method::GET, "/api/profiles", &session, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["count"], 1, "{body}");
+    let id = body["profiles"][0]["id"].as_str().expect("id").to_string();
+    let (status, _) = api_json(
+        api,
+        Method::DELETE,
+        &format!("/api/profiles/{id}"),
+        &session,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = api_json(api, Method::GET, "/api/profiles", &session, None).await;
+    assert_eq!(body["count"], 0, "{body}");
+    assert!(app.rules().is_profile_banned(&id).is_none());
+}
+
+#[tokio::test]
+async fn an_unnamed_visitor_gets_a_challenge_instead_of_a_ban() {
+    let upstream = upstream_h1(Arc::new(AtomicUsize::new(0))).await;
+    let (addr, api, app, _dir) =
+        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let ip = "203.0.113.71";
+
+    let session = setup_session(api, "contraseña-larga-123").await;
+    let (status, body) = api_json(
+        api,
+        Method::POST,
+        "/api/rules",
+        &session,
+        Some(serde_json::json!({
+            "name": "reto",
+            "host_id": "app",
+            "when": { "path": "^/retos$" },
+            "threshold": 1,
+            "window_s": 600,
+            "action": { "kind": "ban", "ban_scope": "profile", "ttl_s": 600, "max_per_day": 10 }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // Nobody to name: the address is challenged, and no ban names it.
+    let (status, _, _) = data_request_cookie(addr, Method::GET, "/retos", ip, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        app.rules().is_banned(ip).is_none(),
+        "the address is innocent"
+    );
+    let entry = app
+        .rules()
+        .is_challenged(ip)
+        .expect("the address is on a challenge");
+    assert_eq!(entry.rule_name, "reto");
+
+    // nginx answered 418 and handed the request over: the page comes back with a token.
+    let (status, _, page) = data_request_full(
+        addr,
+        Method::GET,
+        "/retos",
+        ip,
+        &[("x-guaita-challenge", "1")],
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("crypto.subtle.digest"), "{page}");
+    let token = page
+        .split("var token = \"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("token")
+        .to_string();
+
+    // Solve it the way the page does: a digest with enough leading zeroes.
+    let counter = (0..2_000_000u32)
+        .find(|value| guaita::challenge::solution_ok(&token, &value.to_string()))
+        .expect("a solution");
+    let form = format!("token={token}&solution={counter}");
+    let (status, headers, _) = data_request_full(
+        addr,
+        Method::POST,
+        "/retos",
+        ip,
+        &[
+            ("x-guaita-challenge", "1"),
+            ("content-type", "application/x-www-form-urlencoded"),
+        ],
+        &form,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "the pass is handed out");
+    let pass = headers
+        .iter()
+        .find(|(name, _)| name == "set-cookie")
+        .map(|(_, value)| value.clone())
+        .expect("guaita_pass");
+    assert!(pass.contains("guaita_pass=p1."), "{pass}");
+    let pair = pass.split(';').next().unwrap().to_string();
+
+    // With the pass the same request reaches the app, even while the address stays challenged.
+    let (status, _, body) = data_request_full(
+        addr,
+        Method::GET,
+        "/ok",
+        ip,
+        &[("x-guaita-challenge", "1"), ("cookie", &pair)],
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "ok");
+
+    // A wrong solution is answered with the page again, never with a ban.
+    let (status, _, page) = data_request_full(
+        addr,
+        Method::POST,
+        "/retos",
+        ip,
+        &[("x-guaita-challenge", "1")],
+        "token=nonsense&solution=1",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("crypto.subtle.digest"), "{page}");
+
+    // The panel lifts it.
+    let (status, _) = api_json(
+        api,
+        Method::DELETE,
+        &format!("/api/challenges/{ip}"),
+        &session,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(app.rules().is_challenged(ip).is_none());
 }
 
 #[tokio::test]
@@ -2770,6 +3083,8 @@ async fn la_api_gestiona_las_acciones_por_host() {
         query: "",
         client_ip: "203.0.113.70",
         user_agent: "curl/8",
+
+        profile: "",
     };
     assert_eq!(app.rules().check_request(&info), Decision::Pass);
 
@@ -2849,6 +3164,50 @@ async fn la_api_de_red_valida_los_puertos_publicos() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["hosts_port"], 18091);
     assert_eq!(body["https_port"], 8443);
+}
+
+#[tokio::test]
+async fn cada_guardado_sella_la_configuracion_con_su_generacion() {
+    if std::process::Command::new("nginx")
+        .arg("-v")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let (_addr, api, _app, dir) = start_core(vec![]).await;
+    let cookie = setup_session(api, "clave-de-prueba-1234").await;
+
+    let (status, body) = api_json(
+        api,
+        Method::PUT,
+        "/api/system/network",
+        &cookie,
+        Some(serde_json::json!({ "hosts_port": 8092, "https_port": 8443 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The running master is asked for this on every reload: the placeholder must be replaced by
+    // a fresh token, or the core would be comparing against a constant.
+    let conf = std::fs::read_to_string(dir.path().join("nginx.conf")).expect("nginx.conf");
+    assert!(conf.contains("location = /_guaita/version {"), "{conf}");
+    assert!(
+        !conf.contains("GUAITA_PENDING_VERSION"),
+        "the placeholder must never reach nginx: {conf}"
+    );
+    let token = conf
+        .split("return 200 \"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("marker");
+    assert_eq!(token.len(), 32, "128-bit token, got {token:?}");
+    assert!(token.bytes().all(|b| b.is_ascii_hexdigit()), "{token}");
+
+    // No master is running here: there is nothing to confirm, and that is not an error.
+    let (_, state) = api_json(api, Method::GET, "/api/nginx/status", &cookie, None).await;
+    assert!(state["served_version"].is_null(), "{state}");
+    assert!(state["reload_error"].is_null(), "{state}");
 }
 
 #[tokio::test]

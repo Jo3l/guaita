@@ -374,7 +374,12 @@ onBeforeUnmount(() => {
           {{ $t(simulation.source === "log" ? "actions.simulateFromLog" : "actions.simulateFromFlows") }}
         </p>
         <STable :data="simulation.offenders" :columns="offenderColumns" :max-height="320">
-          <template #cell-ip="{ row }"><IpDetails class="mono" :ip="row.ip" /></template>
+          <template #cell-ip="{ row }">
+            <IpDetails class="mono" :ip="row.ip" />
+            <span v-if="row.visitor" class="mono muted block small" :title="row.visitor">
+              {{ row.visitor.slice(0, 8) }}…
+            </span>
+          </template>
           <template #cell-hits="{ row }"><span class="mono">{{ row.hits }}</span></template>
           <template #cell-first_ms="{ row }"><span class="mono muted">{{ formatTime(row.first_ms) }}</span></template>
           <template #cell-last_ms="{ row }"><span class="mono muted">{{ formatTime(row.last_ms) }}</span></template>

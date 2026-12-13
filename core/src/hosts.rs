@@ -211,12 +211,28 @@ pub struct Limits {
     /// Counts and logs without rejecting (only affects the request rate).
     #[serde(default)]
     pub dry_run: bool,
+    /// Requests per second **per visitor** (the `guaita_vid` cookie), in its own zone. A house
+    /// behind one address and a whole CGNAT share the per-IP counter, so the per-IP rate has to be
+    /// loose enough for a family; this one can be tight.
+    #[serde(default)]
+    pub profile_rps: u32,
+    /// Extra requests accepted at once, per visitor.
+    #[serde(default)]
+    pub profile_burst: u32,
+    /// Simultaneous connections per visitor.
+    #[serde(default)]
+    pub profile_connections: u32,
 }
 
 impl Limits {
-    /// Any limit is active: zones must be declared in `http{}`.
+    /// Any per-address limit is active: zones must be declared in `http{}`.
     pub fn rates(&self) -> bool {
         self.rps > 0 || self.connections > 0
+    }
+
+    /// Any per-visitor limit is active: its own zones, its own key.
+    pub fn profile_rates(&self) -> bool {
+        self.profile_rps > 0 || self.profile_connections > 0
     }
 }
 
@@ -269,6 +285,64 @@ impl ClientTls {
     /// A mode with no CA has nothing to verify against: the render would fail.
     pub fn enabled(&self) -> bool {
         self.mode != ClientTlsMode::Off && !self.ca_pem.trim().is_empty()
+    }
+}
+
+/// Who may reach the host, by the country of the client address.
+///
+/// `Allow` fails closed — an address the table does not cover is outside the list — and `Block`
+/// fails open. The action decides what the visitor gets: a plain `403`, or the same challenge the
+/// per-visitor bans use, which is cheaper to explain to a person than a wall.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CountryPolicy {
+    #[serde(default)]
+    pub mode: CountryMode,
+    /// ISO 3166-1 alpha-2 codes, upper case.
+    #[serde(default)]
+    pub list: Vec<String>,
+    #[serde(default)]
+    pub action: CountryAction,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CountryMode {
+    #[default]
+    Off,
+    Allow,
+    Block,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CountryAction {
+    #[default]
+    Block,
+    Challenge,
+}
+
+impl CountryPolicy {
+    /// A mode with no codes has nothing to match: the render emits nothing for it.
+    pub fn active(&self) -> bool {
+        self.mode != CountryMode::Off && !self.list.is_empty()
+    }
+}
+
+/// Upper-cases, de-duplicates and drops what is not an ISO code: the render and the maps have to
+/// agree on one spelling, and a typo must not quietly become a rule.
+pub fn normalize_countries(policy: &mut CountryPolicy) {
+    let mut codes: Vec<String> = policy
+        .list
+        .iter()
+        .map(|code| code.trim().to_uppercase())
+        .filter(|code| code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()))
+        .collect();
+    codes.sort();
+    codes.dedup();
+    codes.truncate(250);
+    policy.list = codes;
+    if policy.list.is_empty() {
+        policy.mode = CountryMode::Off;
     }
 }
 
@@ -338,6 +412,9 @@ pub struct Host {
     /// Require a client certificate (mTLS) on the TLS listener.
     #[serde(default)]
     pub client_tls: ClientTls,
+    /// Who may reach the host, by the country of the client address.
+    #[serde(default)]
+    pub countries: CountryPolicy,
     /// Published through Cloudflare Tunnel: nginx serves it over plain HTTP and Cloudflare adds
     /// the certificate. It suppresses `force_https`, which would loop behind the tunnel.
     #[serde(default)]
@@ -394,6 +471,7 @@ impl Default for Host {
             limits: Limits::default(),
             forward_auth: ForwardAuth::default(),
             client_tls: ClientTls::default(),
+            countries: CountryPolicy::default(),
             tunnel: false,
             locations: Vec::new(),
             upstream_options: UpstreamOptions::default(),
@@ -525,6 +603,8 @@ pub struct HostPatch {
     #[serde(default)]
     pub client_tls: Option<ClientTls>,
     #[serde(default)]
+    pub countries: Option<CountryPolicy>,
+    #[serde(default)]
     pub tunnel: Option<bool>,
     #[serde(default)]
     pub locations: Option<Vec<Location>>,
@@ -581,6 +661,11 @@ impl HostStore {
             let should = Some(index) == canonical;
             if host.is_default != should {
                 host.is_default = should;
+                changed = true;
+            }
+            let countries = host.countries.clone();
+            normalize_countries(&mut host.countries);
+            if host.countries != countries {
                 changed = true;
             }
         }

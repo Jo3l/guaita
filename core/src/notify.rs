@@ -24,7 +24,7 @@ use hyper_util::rt::TokioExecutor;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
 
-use crate::rules::Ban;
+use crate::rules::{Ban, ProfileBan};
 
 type HttpsClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, Full<Bytes>>;
 
@@ -120,6 +120,37 @@ impl Event {
             )
         };
         Self::new("ban", "warning", format!("Banned {}", ban.ip), detail)
+    }
+
+    /// A ban that named a visitor. The id is not readable and would not help an operator, so the
+    /// message carries the address it was seen from plus the last four characters, which is
+    /// enough to find it in the panel.
+    pub fn profile_ban(ban: &ProfileBan) -> Self {
+        let minutes = ban.until_ms.saturating_sub(now_ms()) / 60_000;
+        let since = ban
+            .ips
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "an unknown address".to_string());
+        let tail: String = ban
+            .id
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let detail = format!(
+            "{} — {} on {} ({} min left, visitor …{tail})",
+            ban.reason, ban.rule_name, ban.host_id, minutes
+        );
+        Self::new(
+            "ban",
+            "warning",
+            format!("Banned a visitor from {since}"),
+            detail,
+        )
     }
 
     pub fn test() -> Self {

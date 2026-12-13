@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
 // Parameters of a library rule, for this host only.
-import type { Binding, Rule, RuleAction } from "~/types/rules";
+import type { BanScope, Binding, Rule, RuleAction } from "~/types/rules";
 
 const props = defineProps<{ hostId: string; rule: Rule; binding: Binding }>();
 const emit = defineEmits<{ saved: []; close: [] }>();
@@ -12,6 +12,10 @@ const saving = ref(false);
 
 const base = computed<RuleAction>(() => props.binding.action ?? props.rule.action);
 const kind = computed(() => props.rule.action.kind);
+const banScopes = computed(() => [
+  { label: t("actions.scopeIp"), value: "ip" },
+  { label: t("actions.scopeProfile"), value: "profile" },
+]);
 
 const draft = ref({
   enabled: props.binding.enabled,
@@ -22,6 +26,7 @@ const draft = ref({
   ttlMin: Math.max(1, Math.round(base.value.ttl_s / 60)),
   maxPerDay: base.value.max_per_day,
   escalate: base.value.escalate.join(", "),
+  banScope: (base.value.ban_scope ?? "ip") as BanScope,
   find: base.value.find,
   replace: base.value.replace,
 });
@@ -58,6 +63,7 @@ async function submit() {
       action.ttl_s = Math.max(60, Math.round((Number(draft.value.ttlMin) || 60) * 60));
       action.max_per_day = Math.max(0, Number(draft.value.maxPerDay) || 0);
       action.escalate = parseList(draft.value.escalate);
+      action.ban_scope = draft.value.banScope;
       break;
     case "dom":
       action.find = draft.value.find.trim();
@@ -122,6 +128,10 @@ async function submit() {
     </div>
 
     <template v-if="kind === 'ban'">
+      <SFormItem :label="$t('actions.fBanScope')">
+        <SSelect v-model="draft.banScope" :options="banScopes" />
+      </SFormItem>
+      <p class="muted small">{{ $t(`actions.scope${draft.banScope === "profile" ? "Profile" : "Ip"}Help`) }}</p>
       <div class="two">
         <SFormItem :label="$t('actions.fTtl')">
           <SInputNumber v-model="draft.ttlMin" :min="1" :max="525600" />

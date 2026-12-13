@@ -99,7 +99,7 @@ The public ports are also changed at runtime from **Networking** (they are store
 ├── ban-history.json the bans that already happened, expired or not
 ├── certs/<id>/     fullchain.pem + privkey.pem
 ├── acme/           ACME account and http-01 challenges
-├── nginx/          generated nginx.conf, bans.map, access htpasswd
+├── nginx/          generated nginx.conf, bans.map, profiles.map, access htpasswd
 ├── history/        versions of each host
 └── logs/           nginx-access.log, nginx-error.log, stream-access.log
 ```
@@ -230,6 +230,70 @@ your own monitors until you give them a name. Turn the simulation off once the h
 Banning and logging work on **every** host because they read nginx's traffic log; blocking,
 answering, redirecting and rewriting need the core in the path (`inspect: on`).
 
+### Ban by address or by visitor
+
+A home router or a mobile carrier puts many people behind one address (CGNAT is `100.64.0.0/10`),
+so banning an address for one person cuts everybody else in the house or the neighbourhood. A ban
+rule therefore has a **Ban by** switch, in the library and again in the host's *Actions* tab:
+
+- **IP address** (default): what has always happened — `bans.json`, `nginx/bans.map` and the
+  `geo $guaita_blocked` map cut before the socket. The right choice for what looks like a machine
+  (exploits, scanners, malformed requests): a person never walks those paths, so the collateral is
+  acceptable.
+- **Visitor (cookie)**: the cut names a signed first-party cookie (`guaita_vid`), so the neighbours
+  keep browsing and the ban follows the browser even when it comes back on another address. It is
+  the right choice for login brute force, 401/403 waves and 429 floods — the cases where the
+  offender is a person sharing an address.
+
+What to know before turning it on:
+
+- A profile ban **needs `inspect: on`**: the core issues the cookie on the first response of the
+  host and reads it on every request; nginx alone cannot verify the signature. The panel labels
+  such rules *needs inspection* and shows them inactive on a host without it.
+- The first offence only hands the cookie out; the second is what can be banned. A client that
+  throws cookies away is never named — for those, keep the rule on the address, or combine it with
+  the address scope.
+- The cookie is per hostname: the same person on two hosts is two different visitors.
+- **A visitor ban never leaves the process.** The kernel set (nftables), Cloudflare Lists and the
+  ban feed take addresses; a profile ban is enforced by this core and by its nginx map only. The
+  Firewall page shows them in *Bans by visitor*, with the addresses the visitor was seen from and
+  a lift button.
+- `profiles.json` (next to `bans.json`) is live state: it is not deleted when *History on disk* is
+  turned off, exactly like `bans.json`.
+- The key that signs the cookie is `/data/profile.key` (0600, generated on first boot). Losing it
+  invalidates the cookies already handed out: they simply stop naming anyone, which breaks no
+  request.
+
+### The challenge (instead of a ban)
+
+When a rule with **Visitor (cookie)** fires for a client that presents no cookie, banning the
+address would cut every neighbour — and banning the freshly minted id would be theatre, because a
+client that drops cookies drops that one too. The address is challenged instead:
+
+1. The core marks the address in memory (`challenge.map` in nginx, same batch and reload as the
+   bans).
+2. Every request from that address gets `418` from nginx, which the `error_page` turns into a
+   named location that proxies **to the core** with `X-Guaita-Challenge: 1`. There is no second hop
+   for the rest of the site: the core is already the proxy.
+3. The core answers a small page that computes a SHA-256 with three leading zero nibbles in
+   JavaScript (~a few thousand hashes, well under a second). A script that only fires requests does
+   not run it.
+4. The solution comes back as a form post; the core verifies it, sets `guaita_pass` (HMAC over the
+   address, 30 minutes) and redirects with `303` to exactly the path and query that was asked for.
+5. With the pass, the same requests go through to the upstream while the address stays challenged.
+
+What to know:
+
+- It only exists on hosts in **proxy** mode: a host that answers with `return` has nothing to hand
+  over, and a gRPC service has no browser to solve anything. Those keep the address scope.
+- State is in memory on purpose: a challenge lasts ten minutes and a restart clears it.
+- A wrong or expired solution serves the page again. It is never a ban, never a strike.
+- **Firewall → Challenges in progress** lists what is being asked and can lift an address.
+
+**Known limit:** while the address is challenged, every request from it takes the named location
+until the pass is presented — that is the cost of not banning the whole NAT, and it only lasts as
+long as the challenge does.
+
 **Export and import** (top of the Actions page) carry your own rules as a JSON pack:
 `{"format":"guaita-rules", "version":1, "rules":[…]}`. Only the rules somebody made here travel —
 the builtins ship with the product — and importing never binds anything to a host, never touches a
@@ -240,6 +304,73 @@ decision alone). `GET /api/rules/export?builtins=1` writes the whole set, for re
 The behaviours of the probe, flood, malformed-request, 444, 429 and user-agent rules follow the
 filters of [hexydec/fail2ban-rules](https://github.com/hexydec/fail2ban-rules) (MIT); the conditions
 are written for this engine, which sees the request and the response status instead of a log line.
+
+## Limits per address and per visitor
+
+A host can cap the request rate and the simultaneous connections, and it can do it twice:
+
+| Field | Counted by | Use |
+|---|---|---|
+| `rps`, `burst`, `connections` | client address | the machine: a scraper, a broken client, a loop |
+| `profile_rps`, `profile_burst`, `profile_connections` | visitor cookie | the person: one browser inside a house or a CGNAT |
+
+The reason for the second pair is the same one behind a ban by visitor: a home router puts a family
+behind one address and a carrier-grade NAT (`100.64.0.0/10`) puts a neighbourhood there. A per-IP
+rate has to be loose enough for all of them; a per-visitor rate can be tight.
+
+What to know:
+
+- Both use separate zones (`guaita_rl_<host>` / `guaita_prl_<host>`), so raising one never loosens
+  the other. Both answer **429**.
+- The per-visitor key is the `guaita_vid` cookie, which the **core** hands out: it needs
+  `inspect: on`. Without inspection there is no cookie and nothing is counted — the panel says so in
+  the form.
+- An empty key is not counted by nginx at all, and the key is empty for two cases: a request with no
+  cookie yet, and loopback and private ranges. The allowlist wins here exactly as it does for the
+  rules.
+- `dry_run` covers both pairs: it is "measure, do not cut", and it means the same for every zone in
+  that host.
+- A 429 from either zone lands in the traffic log with the visitor cookie, so the *429 flood* rule
+  can ban the visitor instead of the address it shares. Use **Ban by visitor** on it.
+
+## Reachability by country
+
+A site with an audience in one country can cut the rest of the world without a WAF and without an
+interpreter in the request path. It takes two pieces: a **table of ranges** you load, and a
+**per-host decision** that nginx resolves itself (`geo` + `map` + one `if`).
+
+The host's **Countries** card has three fields:
+
+| Field | Values | Meaning |
+|---|---|---|
+| Who may come in | Everyone / Only these countries / Everyone except these | `off`, `allow`, `block` |
+| ISO codes | `ES, FR, PT` | upper-cased, two letters only, 250 maximum |
+| For the rest | 403 and done / Proof-of-work challenge | what an address caught by the policy gets |
+
+`allow` **fails closed** and `block` **fails open**: an address the table does not cover is outside an
+allow-list and inside a block-list. That is the honest reading of both, and it is why an incomplete
+table is dangerous for `allow`.
+
+The table itself lives in **Settings → Countries**: paste a URL (`https://…`) and the core downloads
+it (an address the server fetches for you — the button is admin-only), or drop the file at
+`/data/geo/countries.txt` by hand. Format: one `1.2.3.0/24,ES` per line (a space works too), `#`
+comments, IPv4 and IPv6, unparsable lines skipped. The product ships no copy: the ranges come from
+the RIRs and you pick whose copy to trust. **No table means no enforcement** — the panel says so, and
+the status line lists any code a host asks for that the table does not carry (under `allow` those are
+walls nobody can pass).
+
+What to know:
+
+- The download is capped at 64 MiB and the core keeps only the codes an enabled host names, writing
+  `/data/nginx/countries.map` inside the usual render → `nginx -t` → reload.
+- **The ACME challenge is never gated** — a certificate authority validates from wherever it likes,
+  so an allow-list that covered it would break every renewal.
+- **The challenge needs a proxy to hand the request to.** Hosts that answer with `return` (HTML,
+  redirect, 404, 444) and gRPC hosts get the 403 instead. It also needs a real browser: a bot that
+  does not run JavaScript never passes.
+- A country rule is an edge decision, not evidence: it does not ban, does not reach the sinks and
+  does not appear in the Firewall page. The traffic log still records the request.
+- Change the codes and the map is rewritten in the same apply, so a reload is the only delay.
 
 ## Community lists (incoming)
 

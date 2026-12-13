@@ -1,12 +1,14 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-import type { HostConfig, NginxStatus, Preflight } from "~/types/hosts";
+import type { HostConfig, HostCertificate, NginxStatus, Preflight } from "~/types/hosts";
 import { reactive } from "vue";
 
 const { t, locale } = useI18n();
 const { state: auth } = useAuth();
 
 const hosts = ref<HostConfig[]>([]);
+/** Certificate state per host, for the line under the hostname. */
+const certs = ref<Record<string, HostCertificate>>({});
 const status = ref<NginxStatus | null>(null);
 const loading = ref(true);
 const error = ref<string | null>(null);
@@ -22,10 +24,11 @@ const preflight = ref<Preflight | null>(null);
 const columns = computed(() => [
   { key: "hostname", label: t("hosts.colHostname") },
   { key: "response", label: t("hosts.colResponse") },
-  { prop: "id", label: t("hosts.colId"), width: 100 },
-  { key: "inspect", label: t("hosts.colInspect"), width: 172 },
+  { key: "protection", label: t("hosts.colProtection"), width: 300 },
+  { prop: "id", label: t("hosts.colId"), width: 120 },
+  { key: "inspect", label: t("hosts.colInspect"), width: 140 },
   { key: "enabled", label: t("hosts.colStatus"), width: 100 },
-  { key: "row-actions", label: "", width: 92, align: "right" as const },
+  { key: "row-actions", label: "", width: 80, align: "right" as const },
 ]);
 
 const menu = reactive({ visible: false, x: 0, y: 0, row: null as HostConfig | null });
@@ -33,12 +36,18 @@ const menu = reactive({ visible: false, x: 0, y: 0, row: null as HostConfig | nu
 async function load(quiet = false) {
   if (!quiet) loading.value = true;
   try {
-    const [list, nginx] = await Promise.all([
+    const [list, nginx, certificates] = await Promise.all([
       apiJson<{ hosts: HostConfig[] }>("/admin/api/hosts"),
       apiJson<NginxStatus>("/admin/api/nginx/status"),
+      // Decoration only: a host list that will not draw because the certificates endpoint
+      // stumbled would be worse than one without the certificate line.
+      apiJson<{ certificates: HostCertificate[] }>("/admin/api/certificates").catch(() => ({
+        certificates: [] as HostCertificate[],
+      })),
     ]);
     hosts.value = list.hosts;
     status.value = nginx;
+    certs.value = Object.fromEntries(certificates.certificates.map((cert) => [cert.id, cert]));
     error.value = null;
   } catch (err) {
     error.value = message(err);
@@ -110,6 +119,103 @@ function responseVariant(host: HostConfig) {
   if (host.response === "no_response") return "danger";
   return "info";
 }
+
+/** How a protection badge is drawn; `title` explains it on hover. */
+type ProtectionBadge = {
+  label: string;
+  variant: "default" | "info" | "warning" | "danger";
+  title: string;
+};
+
+/**
+ * Certificate line under the hostname: type and days left, with a tone that asks for action.
+ * `null` for the wildcard default host, which never carries one.
+ */
+function certState(host: HostConfig) {
+  if (host.default) return null;
+  if (!host.tls) return { label: t("hosts.badgeNoTls"), tone: "muted", icon: "mdi-lock-open-variant-outline" };
+  const cert = certs.value[host.id];
+  if (!cert?.present) return { label: t("certificates.missing"), tone: "warning", icon: "mdi-lock-alert" };
+  const days = cert.days_left ?? 0;
+  const type = cert.info?.self_signed ? t("hosts.selfSigned") : cert.acme ? "ACME" : t("certificates.manual");
+  // A self-signed certificate from rcgen is valid until 4096: "755705 days" tells nobody
+  // anything, so past ten years the type is the whole label.
+  const left =
+    days < 0
+      ? ` · ${t("certificates.expired")}`
+      : days > 3650
+        ? ""
+        : ` · ${t("certificates.days", { n: days })}`;
+  const tone = days < 0 ? "danger" : days <= 30 ? "warning" : "muted";
+  return { label: `${type}${left}`, tone, icon: cert.info?.self_signed ? "mdi-lock-outline" : "mdi-lock" };
+}
+
+/**
+ * What protects the host, as badges: the list answers "what is on this host" without opening
+ * it. Only what is actually on: an empty list is a host with nothing in front of the app.
+ */
+function protection(host: HostConfig): ProtectionBadge[] {
+  const badges: ProtectionBadge[] = [];
+  const lists = host.access_lists?.length ?? 0;
+  const users = host.access_users?.length ?? 0;
+  if (lists + users > 0) {
+    badges.push({
+      label: t("hosts.badgeAccess", { n: lists + users }),
+      variant: "info",
+      title: t("hosts.badgeAccessTitle", { lists, users }),
+    });
+  }
+  if (host.forward_auth?.url) {
+    badges.push({ label: t("hosts.badgeSso"), variant: "info", title: host.forward_auth.url });
+  }
+  if (host.client_tls?.mode && host.client_tls.mode !== "off") {
+    badges.push({ label: t("hosts.badgeMtls"), variant: "info", title: t("hosts.badgeMtlsTitle") });
+  }
+  if (host.countries?.mode && host.countries.mode !== "off" && host.countries.list?.length) {
+    badges.push({
+      label: t("hosts.badgeCountry", { codes: host.countries.list.join(" ") }),
+      variant: host.countries.mode === "allow" ? "info" : "warning",
+      title: t("hosts.badgeCountryTitle"),
+    });
+  }
+  const limits = host.limits;
+  if (limits?.rps || limits?.connections) {
+    badges.push({
+      label: limits.rps ? t("hosts.badgeRps", { n: limits.rps }) : t("hosts.badgeConn", { n: limits.connections }),
+      variant: limits.dry_run ? "warning" : "info",
+      title: limits.dry_run ? t("hosts.badgeLimitDryTitle") : t("hosts.badgeLimitTitle"),
+    });
+  }
+  if (limits?.profile_rps || limits?.profile_connections) {
+    badges.push({
+      label: t("hosts.badgeProfile", { n: limits.profile_rps || limits.profile_connections }),
+      variant: limits.dry_run ? "warning" : "info",
+      title: t("hosts.badgeProfileTitle"),
+    });
+  }
+  const rules = host.rules;
+  if (rules?.active) {
+    badges.push({
+      label: rules.dry_run ? t("hosts.badgeRulesDry", { n: rules.active, dry: rules.dry_run }) : t("hosts.badgeRules", { n: rules.active }),
+      variant: rules.dry_run === rules.active ? "warning" : "default",
+      title: t("hosts.badgeRulesTitle", { needs: rules.needs_inspection }),
+    });
+    if (rules.profile) {
+      badges.push({ label: t("hosts.badgeVisitor"), variant: "warning", title: t("hosts.badgeVisitorTitle") });
+    }
+  }
+  if (host.tunnel) {
+    badges.push({ label: t("hosts.badgeTunnel"), variant: "info", title: t("hosts.badgeTunnelTitle") });
+  }
+  if (host.snippet?.trim()) {
+    badges.push({ label: t("hosts.badgeSnippet"), variant: "default", title: t("hosts.badgeSnippetTitle") });
+  }
+  return badges;
+}
+
+/** Per-row decoration, computed once per load instead of once per cell. */
+const certLabels = computed(() => Object.fromEntries(hosts.value.map((host) => [host.id, certState(host)])));
+const rowBadges = computed(() => Object.fromEntries(hosts.value.map((host) => [host.id, protection(host)])));
 
 /** Edge URL: the port is only rendered if it is not the scheme's default. */
 function edgeUrl(scheme: "http" | "https", target: string) {
@@ -208,9 +314,15 @@ onUnmounted(() => {
             <span class="muted small ml">{{ $t("hosts.defaultHint") }}</span>
           </template>
           <template v-else>
-            <a v-if="hostUrl(row)" :href="hostUrl(row)!" target="_blank" rel="noopener" class="hostname" :title="hostUrl(row)!">{{ row.hostname }}</a>
-            <span v-else class="hostname">{{ row.hostname }}</span>
-            <span v-if="row.aliases.length" class="muted small"> + {{ row.aliases.join(", ") }}</span>
+            <div>
+              <a v-if="hostUrl(row)" :href="hostUrl(row)!" target="_blank" rel="noopener" class="hostname" :title="hostUrl(row)!">{{ row.hostname }}</a>
+              <span v-else class="hostname">{{ row.hostname }}</span>
+              <span v-if="row.aliases.length" class="muted small"> + {{ row.aliases.join(", ") }}</span>
+            </div>
+            <div v-if="certLabels[row.id]" class="cert" :class="`cert--${certLabels[row.id]?.tone}`">
+              <span class="mdi" :class="certLabels[row.id]?.icon" />
+              {{ certLabels[row.id]?.label }}
+            </div>
           </template>
         </template>
         <template #cell-response="{ row }">
@@ -224,11 +336,18 @@ onUnmounted(() => {
           </a>
           <STag v-else :variant="responseVariant(row)">{{ responseText(row) }}</STag>
         </template>
+        <template #cell-protection="{ row }">
+          <div v-if="rowBadges[row.id]?.length" class="badges">
+            <span v-for="badge in rowBadges[row.id]" :key="badge.label" :title="badge.title">
+              <STag :variant="badge.variant">{{ badge.label }}</STag>
+            </span>
+          </div>
+          <span v-else class="muted small">—</span>
+        </template>
         <template #cell-inspect="{ row }">
           <template v-if="row.response === 'proxy'">
             <STag :variant="row.inspect ? 'info' : 'default'">{{ row.inspect ? $t("hosts.core") : $t("hosts.direct") }}</STag>
             <STag v-if="row.grpc" variant="warning" class="ml">gRPC</STag>
-            <STag v-if="row.tls" variant="success" class="ml">TLS</STag>
           </template>
           <span v-else class="muted small">—</span>
         </template>
@@ -295,11 +414,21 @@ onUnmounted(() => {
 
 <style scoped>
 .page { display: grid; gap: 14px; }
-.card { background: var(--s-bg-surface); border: 1px solid var(--s-border); border-radius: 14px; box-shadow: var(--s-shadow); padding: 16px 18px; }
+.card { background: var(--s-bg-surface); border: 1px solid var(--s-border); border-radius: 14px; box-shadow: var(--s-shadow); padding: 16px 18px; min-width: 0; }
 .block-alert { margin-bottom: 14px; }
 .status { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; font-size: 12px; color: var(--s-text-secondary); margin-bottom: 14px; }
 .kv b { color: var(--s-text); font-weight: 600; }
 .hostname { font-weight: 500; }
+/* Under the hostname: certificate type and days left, so a row answers it without opening. */
+.cert { display: flex; align-items: center; gap: 4px; margin-top: 2px; font-size: 11px; line-height: 1.3; white-space: nowrap; }
+.cert--muted { color: var(--s-text-secondary); }
+.cert--warning { color: var(--s-warning); }
+.cert--danger { color: var(--s-danger); }
+/* Several protections on one host wrap inside the column instead of widening the table. */
+.badges { display: flex; flex-wrap: wrap; gap: 4px 6px; white-space: normal; }
+/* Seven columns do not fit on a narrow laptop: the table scrolls sideways inside its wrapper
+   (`.s-table-wrap` already scrolls) instead of splitting 47 px between hostname and response. */
+.card :deep(.s-table) { min-width: 1100px; }
 .link { color: inherit; text-decoration: none; }
 .hostname:hover, .link:hover { text-decoration: underline; }
 .muted { color: var(--s-text-secondary); }

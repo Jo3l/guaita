@@ -440,6 +440,9 @@ pub struct Sample<'a> {
     pub agent: Option<&'a str>,
     /// `$args`: the query string without the `?`, for the query conditions.
     pub query: Option<&'a str>,
+    /// `$cookie_guaita_vid` as it arrived. The rules verify it before believing it: an id that
+    /// this installation did not sign names nobody.
+    pub vid: Option<&'a str>,
 }
 
 /// Called for every line the tailer reads, after the counters have taken it. The rules engine
@@ -477,6 +480,8 @@ struct Line<'a> {
     ua: Option<&'a str>,
     #[serde(default)]
     qs: Option<&'a str>,
+    #[serde(default)]
+    vid: Option<&'a str>,
     /// `$msec`: seconds since the epoch with milliseconds. Required to place a line in time.
     #[serde(default)]
     ts: Option<f64>,
@@ -545,6 +550,7 @@ fn parse_line(line: &str) -> Option<Sample<'_>> {
                 .map(|seconds| (seconds * 1000.0) as u64),
             agent: parsed.ua,
             query: parsed.qs,
+            vid: parsed.vid.filter(|value| !value.is_empty()),
         });
     }
     let mut parts = line.split_whitespace();
@@ -571,6 +577,7 @@ fn parse_line(line: &str) -> Option<Sample<'_>> {
         ts_ms: None,
         agent: None,
         query: None,
+        vid: None,
     })
 }
 
@@ -586,6 +593,8 @@ pub struct LogEntry {
     pub query: String,
     pub ip: String,
     pub agent: String,
+    /// The visitor cookie, unsigned: the caller verifies it before trusting it.
+    pub vid: String,
 }
 
 /// The last `limit` lines of the traffic log that carry a timestamp, oldest first. This is what the
@@ -635,6 +644,7 @@ pub fn log_entries(path: &Path, limit: usize) -> Vec<LogEntry> {
             query: sample.query.unwrap_or("").to_string(),
             ip: ip.to_string(),
             agent: sample.agent.unwrap_or("").to_string(),
+            vid: sample.vid.unwrap_or("").to_string(),
         });
         while entries.len() > limit {
             entries.pop_front();
@@ -1143,6 +1153,7 @@ mod tests {
             ts_ms: None,
             agent: None,
             query: None,
+            vid: None,
         }
     }
 
@@ -1280,6 +1291,7 @@ mod tests {
                 ts_ms: None,
                 agent: None,
                 query: None,
+                vid: None,
             };
             stats.record(&sample, second);
         }
@@ -1299,6 +1311,7 @@ mod tests {
             ts_ms: None,
             agent: None,
             query: None,
+            vid: None,
         };
         stats.record(&sample, second);
 
@@ -1335,6 +1348,7 @@ mod tests {
                 ts_ms: None,
                 agent: None,
                 query: None,
+                vid: None,
             };
             stats.record(&sample, second);
         }
@@ -1395,6 +1409,7 @@ mod tests {
             ts_ms: None,
             agent: None,
             query: None,
+            vid: None,
         }
     }
 

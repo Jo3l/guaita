@@ -50,7 +50,7 @@ const EVIDENCE: usize = 5;
 const MIN_WINDOW_S: u64 = 5;
 const MAX_WINDOW_S: u64 = 7 * 24 * 3600;
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -142,6 +142,20 @@ impl Conditions {
     }
 }
 
+/// What a ban names.
+///
+/// `Ip` is the address the request came from. `Profile` is the visitor's signed cookie: one home
+/// NAT or a carrier's CGNAT can put hundreds of people behind one address, and banning the
+/// address for one of them cuts all the rest. A profile ban needs the core in the request path
+/// (`inspect: on`), because issuing and reading the cookie is the core's job.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BanScope {
+    #[default]
+    Ip,
+    Profile,
+}
+
 /// Concrete effect.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Action {
@@ -173,6 +187,9 @@ pub struct Action {
     /// Cap on automatic bans per day for a single IP (0 = no cap).
     #[serde(default = "default_max_per_day")]
     pub max_per_day: u32,
+    /// What the ban names: the address (default) or the visitor behind it. See [`BanScope`].
+    #[serde(default)]
+    pub ban_scope: BanScope,
 }
 
 fn default_ttl() -> u64 {
@@ -185,6 +202,17 @@ fn default_escalate() -> Vec<u64> {
 
 fn default_max_per_day() -> u32 {
     3
+}
+
+impl Action {
+    /// Whether the core has to be in the request path for this action to be possible. A ban on a
+    /// visitor is one: the cookie is issued and read there, and nginx alone cannot verify it.
+    pub fn needs_inspection(&self) -> bool {
+        // A ban by visitor used to need the core in the path, because the cookie was only
+        // visible there. The traffic log carries it now (`vid`), so both scopes work from the
+        // log like any other ban: the edge enforces it, the core never has to see the request.
+        self.kind.needs_inspection()
+    }
 }
 
 impl Default for Action {
@@ -200,6 +228,7 @@ impl Default for Action {
             ttl_s: default_ttl(),
             escalate: default_escalate(),
             max_per_day: default_max_per_day(),
+            ban_scope: BanScope::Ip,
         }
     }
 }
@@ -322,6 +351,20 @@ pub struct Binding {
     pub action: Option<Action>,
 }
 
+/// What a host's bindings add up to, so the hosts list can say at a glance how a host is
+/// protected without opening it. Counts only rules that are switched on in both places.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct HostRuleSummary {
+    /// Active bindings (rule enabled in the library and not switched off on the host).
+    pub active: usize,
+    /// Of those, the ones only measuring.
+    pub dry_run: usize,
+    /// Of those, the ones that ban the visitor instead of the address.
+    pub profile: usize,
+    /// Of those, the ones that cannot run without `inspect: on`.
+    pub needs_inspection: usize,
+}
+
 /// An already compiled DOM rewrite, ready to be applied to a response body.
 #[derive(Clone)]
 pub struct Rewrite {
@@ -361,6 +404,8 @@ pub struct RequestSample {
     pub query: String,
     pub client_ip: String,
     pub agent: String,
+    /// The visitor id this line carries, already verified: empty when it names nobody.
+    pub profile: String,
     pub status: Option<u16>,
     pub at_ms: u64,
 }
@@ -435,6 +480,35 @@ fn effective(rule: &Rule, binding: Option<&Binding>) -> Rule {
     effective
 }
 
+/// Counts one host's bindings. Shared by [`RuleStore::host_summary`] and the list-wide pass.
+fn summarize(inner: &Inner, bindings: &[Binding]) -> HostRuleSummary {
+    let mut summary = HostRuleSummary::default();
+    for binding in bindings {
+        let Some(compiled) = inner
+            .rules
+            .iter()
+            .find(|compiled| compiled.rule.id == binding.rule_id)
+        else {
+            continue;
+        };
+        if !compiled.rule.enabled || !binding.enabled {
+            continue;
+        }
+        let rule = effective(&compiled.rule, Some(binding));
+        summary.active += 1;
+        if rule.dry_run {
+            summary.dry_run += 1;
+        }
+        if rule.action.kind == ActionKind::Ban && rule.action.ban_scope == BanScope::Profile {
+            summary.profile += 1;
+        }
+        if rule.action.needs_inspection() {
+            summary.needs_inspection += 1;
+        }
+    }
+    summary
+}
+
 /// Engine decision for a request.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Decision {
@@ -483,6 +557,9 @@ pub struct RequestInfo<'a> {
     pub query: &'a str,
     pub client_ip: &'a str,
     pub user_agent: &'a str,
+    /// The visitor id from the signed cookie; empty when the request carried none. A profile ban
+    /// names this, not the address.
+    pub profile: &'a str,
 }
 
 /// An active ban.
@@ -514,6 +591,43 @@ pub struct Evidence {
     pub method: String,
     pub path: String,
     pub status: Option<u16>,
+}
+
+/// A ban that names a visitor instead of an address.
+///
+/// `id` is the cookie value's id (the HMAC is not stored). `ips` keeps the addresses it was seen
+/// from, for the panel: the ban follows the cookie, not the address, so it survives a reconnect
+/// on a different IP — and does not touch the neighbours sharing the old one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileBan {
+    pub id: String,
+    #[serde(default)]
+    pub host_id: String,
+    #[serde(default)]
+    pub rule_id: String,
+    #[serde(default)]
+    pub rule_name: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub manual: bool,
+    pub created_at_ms: u64,
+    pub until_ms: u64,
+    #[serde(default)]
+    pub strikes: u32,
+    /// Addresses this visitor was seen from (bounded).
+    #[serde(default)]
+    pub ips: Vec<String>,
+    #[serde(default)]
+    pub evidence: Vec<Evidence>,
+}
+
+/// What a rule placed. The two live in different stores and only one of them can leave the
+/// process: the kernel, Cloudflare and the feed speak addresses.
+#[derive(Debug, Clone)]
+pub enum Placed {
+    Ip(Ban),
+    Profile(ProfileBan),
 }
 
 /// Recent sample for the activity tab.
@@ -553,6 +667,16 @@ struct BanFile {
     strikes: HashMap<String, Strike>,
 }
 
+/// `/data/profiles.json`: bans that name a visitor, kept apart from the address bans so
+/// deleting one can never take the other with it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct ProfileFile {
+    #[serde(default)]
+    bans: Vec<ProfileBan>,
+    #[serde(default)]
+    strikes: HashMap<String, Strike>,
+}
+
 /// How many bans stay in the log, and for how long. A ban that expired yesterday is still the
 /// answer to "why did that address stop working?", but the file must not grow without bound.
 const BAN_HISTORY: usize = 500;
@@ -578,6 +702,9 @@ pub struct BanRecord {
     pub until_ms: u64,
     #[serde(default)]
     pub strikes: u32,
+    /// Id of the banned visitor, when the ban named one; empty for an address ban.
+    #[serde(default)]
+    pub profile: String,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -599,6 +726,12 @@ struct Inner {
     counters: HashMap<(String, String), VecDeque<Instant>>,
     bans: HashMap<String, Ban>,
     strikes: HashMap<String, Strike>,
+    /// Bans keyed by visitor id.
+    profiles: HashMap<String, ProfileBan>,
+    /// Escalation per visitor, independent from the address it comes from.
+    profile_strikes: HashMap<String, Strike>,
+    /// Addresses serving a challenge instead of a ban (in memory: it lasts minutes).
+    challenges: crate::challenge::Store,
     activity: HashMap<String, RuleActivity>,
     recent: VecDeque<Hit>,
     /// Bans already placed, newest last. Bounded by count and age, written next to `bans.json`.
@@ -623,6 +756,8 @@ struct Compiled {
 pub struct RuleStore {
     rules_path: PathBuf,
     bans_path: PathBuf,
+    /// `/data/profiles.json`: bans that name a visitor instead of an address.
+    profiles_path: PathBuf,
     /// `/data/ban-history.json`: the bans that already happened, expired or not.
     history_path: PathBuf,
     /// Off when the operator turned the on-disk history off: nothing is written and the file
@@ -691,6 +826,18 @@ impl RuleStore {
                 .collect();
             inner.strikes = file.strikes;
         }
+        let profiles_path = bans_path.with_file_name("profiles.json");
+        if let Ok(raw) = std::fs::read_to_string(&profiles_path)
+            && let Ok(file) = serde_json::from_str::<ProfileFile>(&raw)
+        {
+            inner.profiles = file
+                .bans
+                .into_iter()
+                .filter(|ban| ban.until_ms > now_ms())
+                .map(|ban| (ban.id.clone(), ban))
+                .collect();
+            inner.profile_strikes = file.strikes;
+        }
         let history_path = bans_path.with_file_name("ban-history.json");
         if let Ok(raw) = std::fs::read_to_string(&history_path)
             && let Ok(file) = serde_json::from_str::<BanHistoryFile>(&raw)
@@ -711,6 +858,7 @@ impl RuleStore {
         let store = RuleStore {
             rules_path: rules_path.to_path_buf(),
             bans_path: bans_path.to_path_buf(),
+            profiles_path,
             history_path,
             persist_history: AtomicBool::new(true),
             inner: Mutex::new(inner),
@@ -791,6 +939,29 @@ impl RuleStore {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Counts a host's active bindings for the hosts list: what protects it, without opening it.
+    /// A binding counts only when the rule is enabled in the library and it is not switched off
+    /// on the host; `dry_run` and the action come from the host's override when it has one.
+    pub fn host_summary(&self, host_id: &str) -> HostRuleSummary {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .bindings
+            .get(host_id)
+            .map(|bindings| summarize(&inner, bindings))
+            .unwrap_or_default()
+    }
+
+    /// The same for every host at once: the list asks for all of them on every refresh, and one
+    /// lock is cheaper than one per row when an installation has hundreds of hosts.
+    pub fn summaries(&self) -> HashMap<String, HostRuleSummary> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .bindings
+            .iter()
+            .map(|(host_id, bindings)| (host_id.clone(), summarize(&inner, bindings)))
+            .collect()
     }
 
     /// Enables or reconfigures a rule on a host. The action kind cannot be changed:
@@ -922,6 +1093,7 @@ impl RuleStore {
             query: "",
             client_ip: event.ip,
             user_agent: "",
+            profile: "",
         };
         record_hit(&mut inner, &rule, &req, Some(event.status), event.simulated);
     }
@@ -1195,7 +1367,7 @@ impl RuleStore {
             let binding =
                 binding_for(&inner.bindings, &inner.rules[index].rule.id, req.host_id).cloned();
             let rule = effective(&inner.rules[index].rule, binding.as_ref());
-            if !crosses_threshold(&mut inner, &rule, req.client_ip, now) {
+            if !crosses_threshold(&mut inner, &rule, counter_key(&rule, req), now) {
                 continue;
             }
             record_hit(&mut inner, &rule, req, None, rule.dry_run);
@@ -1253,7 +1425,7 @@ impl RuleStore {
     ///
     /// This is the fallback used while the traffic log is off: with the log on,
     /// [`Self::observe_log`] is the one that counts and this path would double every hit.
-    pub fn observe_response(&self, req: &RequestInfo<'_>, status: u16) -> Option<Ban> {
+    pub fn observe_response(&self, req: &RequestInfo<'_>, status: u16) -> Option<Placed> {
         self.count(req, status, false)
     }
 
@@ -1265,18 +1437,23 @@ impl RuleStore {
     /// response (ban, log) are evaluated here too, but only for hosts the core does not inspect:
     /// on an inspected host the request already went through [`Self::check_request`] and would
     /// count twice.
-    pub fn observe_log(&self, req: &RequestInfo<'_>, status: u16, inspected: bool) -> Option<Ban> {
+    pub fn observe_log(
+        &self,
+        req: &RequestInfo<'_>,
+        status: u16,
+        inspected: bool,
+    ) -> Option<Placed> {
         self.count(req, status, !inspected)
     }
 
     /// `attribute`: also the request rules whose action is decided after the response.
-    fn count(&self, req: &RequestInfo<'_>, status: u16, attribute: bool) -> Option<Ban> {
+    fn count(&self, req: &RequestInfo<'_>, status: u16, attribute: bool) -> Option<Placed> {
         if is_allowlisted(req.client_ip) {
             return None;
         }
         let mut inner = self.inner.lock().unwrap();
         let now = Instant::now();
-        let mut placed: Option<Ban> = None;
+        let mut placed: Option<Placed> = None;
         let indexes: Vec<usize> = inner
             .rules
             .iter()
@@ -1289,7 +1466,7 @@ impl RuleStore {
                 if rule.is_response_rule() {
                     return rule.when.status.contains(&status);
                 }
-                attribute && !rule.action.kind.needs_inspection()
+                attribute && !rule.action.needs_inspection()
             })
             .map(|(index, _)| index)
             .collect();
@@ -1301,7 +1478,7 @@ impl RuleStore {
             let binding =
                 binding_for(&inner.bindings, &inner.rules[index].rule.id, req.host_id).cloned();
             let rule = effective(&inner.rules[index].rule, binding.as_ref());
-            if !crosses_threshold(&mut inner, &rule, req.client_ip, now) {
+            if !crosses_threshold(&mut inner, &rule, counter_key(&rule, req), now) {
                 continue;
             }
             record_hit(&mut inner, &rule, req, Some(status), rule.dry_run);
@@ -1322,6 +1499,69 @@ impl RuleStore {
         let mut list: Vec<Ban> = inner.bans.values().cloned().collect();
         list.sort_by_key(|ban| std::cmp::Reverse(ban.created_at_ms));
         list
+    }
+
+    /// The active profile bans, newest first.
+    pub fn profile_bans(&self) -> Vec<ProfileBan> {
+        let mut inner = self.inner.lock().unwrap();
+        let now = now_ms();
+        inner.profiles.retain(|_, ban| ban.until_ms > now);
+        let mut list: Vec<ProfileBan> = inner.profiles.values().cloned().collect();
+        list.sort_by_key(|ban| std::cmp::Reverse(ban.created_at_ms));
+        list
+    }
+
+    /// The ids to write into nginx's cookie map. Kept apart from `profile_bans()` so the reload
+    /// does not build a struct it does not need.
+    pub fn profile_ids(&self) -> Vec<String> {
+        let mut inner = self.inner.lock().unwrap();
+        let now = now_ms();
+        inner.profiles.retain(|_, ban| ban.until_ms > now);
+        inner.profiles.keys().cloned().collect()
+    }
+
+    /// The profile ban in force for a visitor id, if any.
+    pub fn is_profile_banned(&self, id: &str) -> Option<ProfileBan> {
+        if id.trim().is_empty() {
+            return None;
+        }
+        let mut inner = self.inner.lock().unwrap();
+        match inner.profiles.get(id) {
+            Some(ban) if ban.until_ms > now_ms() => Some(ban.clone()),
+            Some(_) => {
+                inner.profiles.remove(id);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Lifts a profile ban. Returns `false` if it did not exist.
+    pub fn lift_profile(&self, id: &str) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let removed = inner.profiles.remove(id).is_some();
+        if removed {
+            self.persist_profiles_locked(&inner);
+        }
+        removed
+    }
+
+    /// The addresses a rule asked to challenge, and the reason.
+    pub fn challenges(&self) -> Vec<crate::challenge::Entry> {
+        self.inner.lock().unwrap().challenges.active()
+    }
+
+    /// The addresses to write into nginx's challenge map.
+    pub fn challenged_ips(&self) -> Vec<String> {
+        self.inner.lock().unwrap().challenges.ips()
+    }
+
+    pub fn is_challenged(&self, ip: &str) -> Option<crate::challenge::Entry> {
+        self.inner.lock().unwrap().challenges.is_challenged(ip)
+    }
+
+    pub fn lift_challenge(&self, ip: &str) -> bool {
+        self.inner.lock().unwrap().challenges.lift(ip)
     }
 
     /// Lifts a ban. Returns `false` if it did not exist.
@@ -1490,6 +1730,9 @@ impl RuleStore {
         let enabled = rules.iter().filter(|rule| rule.enabled).count();
         let mut bans: Vec<Ban> = inner.bans.values().cloned().collect();
         bans.sort_by_key(|ban| std::cmp::Reverse(ban.created_at_ms));
+        inner.profiles.retain(|_, ban| ban.until_ms > now);
+        let mut profiles: Vec<ProfileBan> = inner.profiles.values().cloned().collect();
+        profiles.sort_by_key(|ban| std::cmp::Reverse(ban.created_at_ms));
         let recent: Vec<Hit> = inner.recent.iter().rev().cloned().collect();
         let hits_24h = recent.len();
         let blocked = recent
@@ -1504,6 +1747,7 @@ impl RuleStore {
             "activity": inner.activity,
             "recent": recent,
             "bans": bans,
+            "profiles": profiles,
             "stats": {
                 "rules": rules.len(),
                 "enabled": enabled,
@@ -1531,7 +1775,9 @@ impl RuleStore {
         let rule = &compiled.rule;
         let window_ms = rule.window_s * 1000;
 
-        let mut per_ip: HashMap<String, Vec<u64>> = HashMap::new();
+        // One bucket per whoever the rule names: the visitor for a `profile` rule, the address
+        // otherwise. The address a visitor used is kept for the listing, never as the key.
+        let mut per_key: HashMap<String, (Vec<u64>, String)> = HashMap::new();
         let mut matches = 0usize;
         for sample in samples {
             if !applies(&bindings, rule, &sample.host_id) {
@@ -1554,6 +1800,7 @@ impl RuleStore {
                 query,
                 client_ip: &sample.client_ip,
                 user_agent: &sample.agent,
+                profile: &sample.profile,
             };
             if !matches_request(&compiled, &req) {
                 continue;
@@ -1574,22 +1821,29 @@ impl RuleStore {
             if is_allowlisted(&sample.client_ip) {
                 continue;
             }
-            per_ip
-                .entry(sample.client_ip.clone())
-                .or_default()
-                .push(sample.at_ms);
+            let key = counter_key(rule, &req).to_string();
+            let entry = per_key
+                .entry(key)
+                .or_insert_with(|| (Vec::new(), sample.client_ip.clone()));
+            entry.0.push(sample.at_ms);
         }
 
         let mut offenders: Vec<Value> = Vec::new();
-        for (ip, mut times) in per_ip {
+        for (key, (mut times, ip)) in per_key {
             times.sort_unstable();
             let would =
                 rule.threshold == 0 || max_in_window(&times, window_ms) >= rule.threshold as usize;
             if !would {
                 continue;
             }
+            let visitor = if rule.action.ban_scope == BanScope::Profile {
+                key
+            } else {
+                String::new()
+            };
             offenders.push(json!({
                 "ip": ip,
+                "visitor": visitor,
                 "hits": times.len(),
                 "first_ms": times.first().copied().unwrap_or_default(),
                 "last_ms": times.last().copied().unwrap_or_default(),
@@ -1636,6 +1890,16 @@ impl RuleStore {
         }
     }
 
+    fn persist_profiles_locked(&self, inner: &Inner) {
+        let file = ProfileFile {
+            bans: inner.profiles.values().cloned().collect(),
+            strikes: inner.profile_strikes.clone(),
+        };
+        if let Ok(raw) = serde_json::to_vec_pretty(&file) {
+            let _ = write_atomic(&self.profiles_path, &raw);
+        }
+    }
+
     /// Notes a ban in the history that outlives it. Bounded by count and age, and written
     /// unless the operator turned the on-disk history off.
     fn remember_ban(&self, inner: &mut Inner, ban: &Ban) {
@@ -1649,6 +1913,28 @@ impl RuleStore {
             created_at_ms: ban.created_at_ms,
             until_ms: ban.until_ms,
             strikes: ban.strikes,
+            profile: String::new(),
+        });
+        while inner.history.len() > BAN_HISTORY {
+            inner.history.pop_front();
+        }
+        self.persist_history_locked(inner);
+    }
+
+    /// The same as [`Self::remember_ban`] for a ban that named a visitor: the history keeps the
+    /// id and the address it was seen from, or the panel could not tell the two apart.
+    fn remember_profile_ban(&self, inner: &mut Inner, ban: &ProfileBan) {
+        inner.history.push_back(BanRecord {
+            ip: ban.ips.first().cloned().unwrap_or_default(),
+            host_id: ban.host_id.clone(),
+            rule_id: ban.rule_id.clone(),
+            rule_name: ban.rule_name.clone(),
+            reason: ban.reason.clone(),
+            manual: ban.manual,
+            created_at_ms: ban.created_at_ms,
+            until_ms: ban.until_ms,
+            strikes: ban.strikes,
+            profile: ban.id.clone(),
         });
         while inner.history.len() > BAN_HISTORY {
             inner.history.pop_front();
@@ -1744,6 +2030,17 @@ fn matches_request(compiled: &Compiled, req: &RequestInfo<'_>) -> bool {
     true
 }
 
+/// What the sliding window counts: the visitor when the ban names one, the address otherwise.
+/// Counting the address for a profile rule would make the whole NAT share the threshold and ban
+/// the visitor who was not the offender.
+fn counter_key<'a>(rule: &Rule, req: &RequestInfo<'a>) -> &'a str {
+    if rule.action.ban_scope == BanScope::Profile && !req.profile.trim().is_empty() {
+        req.profile
+    } else {
+        req.client_ip
+    }
+}
+
 /// Adds a hit and says whether the rule reaches its threshold. Without one it always fires.
 fn crosses_threshold(inner: &mut Inner, rule: &Rule, ip: &str, now: Instant) -> bool {
     if rule.threshold == 0 || rule.window_s == 0 {
@@ -1818,7 +2115,10 @@ fn place_ban(
     inner: &mut Inner,
     rule: &Rule,
     req: &RequestInfo<'_>,
-) -> Option<Ban> {
+) -> Option<Placed> {
+    if rule.action.ban_scope == BanScope::Profile {
+        return place_profile_ban(store, inner, rule, req);
+    }
     let ip = req.client_ip.to_string();
     // If it is already banned, no extra strike is added: the current ban rules until it expires.
     if let Some(existing) = inner.bans.get(&ip)
@@ -1883,7 +2183,109 @@ fn place_ban(
         .retain(|(_, key_ip), _| key_ip.as_str() != ip.as_str());
     inner.bans.insert(ban.ip.clone(), ban.clone());
     store.remember_ban(inner, &ban);
-    Some(ban)
+    // An automatic ban used to live only in memory and a restart forgot it, while `bans.json`
+    // is the truth about what is blocked. It is written here, as a manual ban already is.
+    store.persist_bans_locked(inner);
+    Some(Placed::Ip(ban))
+}
+
+/// A ban that names the visitor instead of the address.
+///
+/// Without a profile there is nothing to name: the first offence hands out the cookie (the core
+/// sets it on every response of an inspected host) and the next one can be banned. A client that
+/// throws cookies away is never named — which is why a profile ban escalates to a challenge, not
+/// to a 403 for the address.
+fn place_profile_ban(
+    store: &RuleStore,
+    inner: &mut Inner,
+    rule: &Rule,
+    req: &RequestInfo<'_>,
+) -> Option<Placed> {
+    let id = req.profile.trim();
+    if id.is_empty() {
+        // Nothing to name: the client drops cookies, so banning the address would cut every
+        // neighbour behind it. The address is challenged instead — it has to solve something a
+        // script will not, and the challenge status is what nginx reads to ask for it.
+        inner
+            .challenges
+            .mark(req.client_ip, rule.action.ttl_s, &rule.id, &rule.name);
+        return None;
+    }
+    if let Some(existing) = inner.profiles.get(id)
+        && existing.until_ms > now_ms()
+    {
+        return None;
+    }
+    let strike = inner.profile_strikes.entry(id.to_string()).or_default();
+    strike.count = strike.count.saturating_add(1);
+    let day = day_index();
+    if strike.day != day {
+        strike.day = day;
+        strike.today = 0;
+    }
+    strike.today = strike.today.saturating_add(1);
+    let count = strike.count;
+    let today = strike.today;
+    let ttl = rule
+        .action
+        .escalate
+        .get(count.saturating_sub(1) as usize)
+        .copied()
+        .unwrap_or(rule.action.ttl_s)
+        .max(60);
+    if rule.action.max_per_day > 0 && today > rule.action.max_per_day {
+        return None;
+    }
+
+    // The addresses this visitor was seen from. The ban follows the cookie, so the list is for
+    // the panel: it explains where the offender came from and warns that the neighbours there
+    // are not the ones being cut.
+    let mut ips: Vec<String> = inner
+        .profiles
+        .get(id)
+        .map(|previous| previous.ips.clone())
+        .unwrap_or_default();
+    if !ips.iter().any(|ip| ip == req.client_ip) {
+        ips.push(req.client_ip.to_string());
+    }
+    ips.truncate(8);
+
+    // A hit does not carry the visitor id, so the evidence is what tripped the rule from the
+    // same address: it is the best the core can show without storing cookies in the log.
+    let evidence: Vec<Evidence> = inner
+        .recent
+        .iter()
+        .rev()
+        .filter(|hit| hit.ip == req.client_ip)
+        .take(EVIDENCE)
+        .map(|hit| Evidence {
+            ts_ms: hit.ts_ms,
+            host_id: hit.host_id.clone(),
+            ip: hit.ip.clone(),
+            method: hit.method.clone(),
+            path: hit.path.clone(),
+            status: hit.status,
+        })
+        .collect();
+
+    let ban = ProfileBan {
+        id: id.to_string(),
+        host_id: req.host_id.to_string(),
+        rule_id: rule.id.clone(),
+        rule_name: rule.name.clone(),
+        reason: format!("{} ({} hits)", rule.name, count),
+        manual: false,
+        created_at_ms: now_ms(),
+        until_ms: now_ms() + ttl * 1000,
+        strikes: count,
+        ips,
+        evidence,
+    };
+    inner.counters.retain(|(_, key), _| key.as_str() != id);
+    inner.profiles.insert(id.to_string(), ban.clone());
+    store.persist_profiles_locked(inner);
+    store.remember_profile_ban(inner, &ban);
+    Some(Placed::Profile(ban))
 }
 
 /// Private ranges and loopback: the allowlist always wins (AGENTS.md).
@@ -2547,6 +2949,16 @@ fn previous_conditions(id: &str) -> Option<Conditions> {
 mod tests {
     use super::*;
 
+    /// A ban that names an address. The tests that predate profile bans expect one; the profile
+    /// path has its own case, and a mixed-up scope here is exactly what it would catch.
+    fn ip_ban(placed: Option<Placed>, what: &str) -> Ban {
+        match placed {
+            Some(Placed::Ip(ban)) => ban,
+            Some(Placed::Profile(ban)) => panic!("{what}: expected an address ban, got {ban:?}"),
+            None => panic!("{what}: nothing was banned"),
+        }
+    }
+
     fn temp_store() -> (RuleStore, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("temporary");
         let store = RuleStore::load(
@@ -2565,6 +2977,7 @@ mod tests {
             query,
             client_ip: ip,
             user_agent: "curl/8",
+            profile: "",
         }
     }
 
@@ -2611,12 +3024,14 @@ mod tests {
             query: "",
             client_ip: "203.0.113.9",
             user_agent: "Mozilla/5.0",
+            profile: "",
         };
         assert!(store.observe_response(&req, 401).is_none());
         assert!(store.observe_response(&req, 401).is_none());
-        let ban = store
-            .observe_response(&req, 401)
-            .expect("ban on the third failure");
+        let ban = ip_ban(
+            store.observe_response(&req, 401),
+            "ban on the third failure",
+        );
         assert_eq!(ban.rule_id, "login-bruteforce");
         assert_eq!(ban.strikes, 1);
         // 1 h ban, and the fourth attempt never even reaches the engine.
@@ -2635,9 +3050,10 @@ mod tests {
                 "ban too early at {hit}"
             );
         }
-        let ban = store
-            .observe_response(&scan, 404)
-            .expect("ban on the twentieth 404");
+        let ban = ip_ban(
+            store.observe_response(&scan, 404),
+            "ban on the twentieth 404",
+        );
         assert_eq!(ban.rule_id, "scanner-404-storm");
         assert_eq!(ban.evidence[0].path, "/blog/entrada-que-no-existe");
 
@@ -2663,15 +3079,54 @@ mod tests {
             query: "",
             client_ip: "203.0.113.62",
             user_agent: "Mozilla/5.0",
+            profile: "",
         };
         // The response crossed the core and nginx logged it: the log is still the one source,
         // and the only place where nginx's own 401 (basic auth) would appear.
         assert!(store.observe_log(&req, 401, true).is_none());
         assert!(store.observe_log(&req, 401, true).is_none());
-        let ban = store
-            .observe_log(&req, 401, true)
-            .expect("ban on the third failure");
+        let ban = ip_ban(
+            store.observe_log(&req, 401, true),
+            "ban on the third failure",
+        );
         assert_eq!(ban.rule_id, "login-bruteforce");
+    }
+
+    #[test]
+    fn a_visitor_ban_is_placed_from_the_log() {
+        let (store, _dir) = temp_store();
+        profile_rule(&store, "profile");
+        let req = RequestInfo {
+            host_id: "web",
+            method: "POST",
+            path: "/login",
+            query: "",
+            client_ip: "203.0.113.66",
+            user_agent: "Mozilla/5.0",
+            profile: "6f1d3c4b5a69788796a5b4c3d2e1f009",
+        };
+        // The cookie is in the log line now, so the honest host does not need the core in the
+        // path: the ban names the visitor and never the shared address.
+        assert!(store.observe_log(&req, 401, false).is_none());
+        let placed = store
+            .observe_log(&req, 401, false)
+            .expect("ban from the log");
+        let Placed::Profile(ban) = placed else {
+            panic!("a profile ban names the visitor");
+        };
+        assert_eq!(ban.id, "6f1d3c4b5a69788796a5b4c3d2e1f009");
+        assert!(store.is_banned("203.0.113.66").is_none());
+
+        // A line without a cookie cannot name anyone: the address is challenged, not banned.
+        let anonymous = RequestInfo {
+            profile: "",
+            client_ip: "203.0.113.67",
+            ..req
+        };
+        assert!(store.observe_log(&anonymous, 401, false).is_none());
+        assert!(store.observe_log(&anonymous, 401, false).is_none());
+        assert!(store.is_banned("203.0.113.67").is_none());
+        assert!(store.is_challenged("203.0.113.67").is_some());
     }
 
     #[test]
@@ -2694,14 +3149,13 @@ mod tests {
             query: "",
             client_ip: "203.0.113.63",
             user_agent: "nikto/2.5",
+            profile: "",
         };
         // On an inspected host the request already went through `check_request`: counting it
         // here as well would double every hit.
         assert!(store.observe_log(&bot, 200, true).is_none());
         assert!(store.is_banned("203.0.113.63").is_none());
-        let ban = store
-            .observe_log(&bot, 200, false)
-            .expect("ban from the log");
+        let ban = ip_ban(store.observe_log(&bot, 200, false), "ban from the log");
         assert_eq!(ban.rule_id, "scanner-agents");
 
         // A rule that has to answer needs the core in the path: the log cannot close a door
@@ -2728,9 +3182,10 @@ mod tests {
             for _ in 0..2 {
                 assert!(store.observe_log(&req, 401, false).is_none(), "{path}");
             }
-            let ban = store
-                .observe_log(&req, 401, false)
-                .unwrap_or_else(|| panic!("a {path} no banea"));
+            let ban = ip_ban(
+                store.observe_log(&req, 401, false),
+                "a path that looks like a login bans",
+            );
             assert_eq!(ban.rule_id, "login-bruteforce");
         }
 
@@ -2837,6 +3292,7 @@ mod tests {
             query: "",
             client_ip: "203.0.113.10",
             user_agent: "Mozilla/5.0",
+            profile: "",
         };
         for expected_ttl in [3_600_000u64, 21_600_000, 86_400_000, 604_800_000] {
             for _ in 0..3 {
@@ -2848,6 +3304,195 @@ mod tests {
             }
             store.unban("203.0.113.10");
         }
+    }
+
+    /// What the hosts list shows about a host's rules: only what is switched on in both places,
+    /// and the flags the badges use.
+    #[test]
+    fn the_host_summary_counts_only_what_is_switched_on() {
+        let (store, _dir) = temp_store();
+        let ban = profile_rule(&store, "profile");
+        let block = store
+            .create(
+                serde_json::from_value::<Rule>(json!({
+                    "name": "cierra /admin",
+                    "when": { "path": "^/admin" },
+                    "action": { "kind": "block" }
+                }))
+                .expect("rule from json"),
+            )
+            .expect("created");
+        let binding = |rule_id: &str, enabled: bool, dry_run: Option<bool>| Binding {
+            rule_id: rule_id.to_string(),
+            enabled,
+            dry_run,
+            action: None,
+        };
+        // `temp_store` already bound the builtin set to `web`, so this uses a host of its own.
+        let host = "sin-reglas";
+        assert_eq!(
+            store.host_summary(host).active,
+            0,
+            "a host with no bindings"
+        );
+        store
+            .upsert_binding(host, binding(&ban.id, true, None))
+            .expect("binding");
+        store
+            .upsert_binding(host, binding(&block.id, false, None))
+            .expect("binding");
+
+        let summary = store.host_summary(host);
+        assert_eq!(summary.active, 1, "the switched-off rule does not count");
+        assert_eq!(summary.profile, 1, "a profile ban is the challenge's case");
+        assert_eq!(summary.dry_run, 0);
+        assert_eq!(
+            summary.needs_inspection, 0,
+            "a profile ban runs from the log"
+        );
+
+        // Switched on and measuring: both counters follow the host's override.
+        store
+            .upsert_binding(host, binding(&block.id, true, Some(true)))
+            .expect("binding");
+        let summary = store.host_summary(host);
+        assert_eq!(summary.active, 2);
+        assert_eq!(summary.dry_run, 1);
+        assert_eq!(summary.needs_inspection, 1, "Block cuts the request");
+    }
+
+    /// A rule that names the visitor: two hits on `/login` from the same cookie, none from the
+    /// neighbours sharing the address.
+    fn profile_rule(store: &RuleStore, scope: &str) -> Rule {
+        store
+            .create(
+                serde_json::from_value::<Rule>(json!({
+                    "name": format!("login por visitante ({scope})"),
+                    "host_id": "web",
+                    "when": { "path": "^/login$" },
+                    "threshold": 2,
+                    "window_s": 600,
+                    "action": {
+                        "kind": "ban",
+                        "ban_scope": scope,
+                        "ttl_s": 3600,
+                        "escalate": [3600],
+                        "max_per_day": 10
+                    }
+                }))
+                .expect("rule from json"),
+            )
+            .expect("created")
+    }
+
+    #[test]
+    fn a_profile_ban_names_the_visitor_and_spares_the_address() {
+        let (store, dir) = temp_store();
+        let rule = profile_rule(&store, "profile");
+        assert_eq!(rule.action.ban_scope, BanScope::Profile);
+        assert!(
+            !rule.action.needs_inspection(),
+            "a profile ban runs from the log like any other ban"
+        );
+        let id = "0123456789abcdef0123456789abcdef";
+
+        let first = RequestInfo {
+            profile: id,
+            ..info("/login", "", "203.0.113.90")
+        };
+        assert_eq!(store.check_request(&first), Decision::Pass);
+        let second = RequestInfo {
+            profile: id,
+            ..info("/login", "", "203.0.113.90")
+        };
+        assert!(matches!(
+            store.check_request(&second),
+            Decision::Respond { status: 403, .. }
+        ));
+
+        let ban = store.is_profile_banned(id).expect("the visitor is banned");
+        assert_eq!(ban.ips, vec!["203.0.113.90".to_string()]);
+        assert!(
+            store.is_banned("203.0.113.90").is_none(),
+            "the address is innocent"
+        );
+
+        // A different browser from the same address: its own cookie, its own counter.
+        let neighbour = "ffffffffffffffffffffffffffffffff";
+        let other = RequestInfo {
+            profile: neighbour,
+            ..info("/login", "", "203.0.113.90")
+        };
+        assert_eq!(store.check_request(&other), Decision::Pass);
+        assert!(store.is_profile_banned(neighbour).is_none());
+        assert!(store.is_banned("203.0.113.90").is_none());
+
+        // A visitor that arrives without a cookie has nothing to name yet: the response hands
+        // one out (that is the data plane's job) and no address is banned in the meantime.
+        let anonymous = info("/login", "", "203.0.113.91");
+        for _ in 0..4 {
+            assert_eq!(store.check_request(&anonymous), Decision::Pass);
+        }
+        assert!(store.is_banned("203.0.113.91").is_none());
+
+        // The ban is on disk and comes back after a restart.
+        let reloaded = RuleStore::load(
+            &dir.path().join("rules.json"),
+            &dir.path().join("bans.json"),
+        );
+        assert!(reloaded.is_profile_banned(id).is_some());
+    }
+
+    #[test]
+    fn the_address_scope_still_bans_the_address() {
+        let (store, _dir) = temp_store();
+        profile_rule(&store, "ip");
+        let id = "0123456789abcdef0123456789abcdef";
+        let req = RequestInfo {
+            profile: id,
+            ..info("/login", "", "203.0.113.92")
+        };
+        assert_eq!(store.check_request(&req), Decision::Pass);
+        assert!(matches!(
+            store.check_request(&req),
+            Decision::Respond { status: 403, .. }
+        ));
+        assert!(store.is_banned("203.0.113.92").is_some());
+        assert!(store.is_profile_banned(id).is_none());
+    }
+
+    #[test]
+    fn lifting_a_profile_ban_frees_only_that_visitor() {
+        let (store, _dir) = temp_store();
+        profile_rule(&store, "profile");
+        let id = "0123456789abcdef0123456789abcdef";
+        let req = RequestInfo {
+            profile: id,
+            ..info("/login", "", "203.0.113.93")
+        };
+        store.check_request(&req);
+        store.check_request(&req);
+        assert!(store.is_profile_banned(id).is_some());
+        assert_eq!(store.profile_ids(), vec![id.to_string()]);
+        assert!(store.lift_profile(id));
+        assert!(store.is_profile_banned(id).is_none());
+        assert!(store.profile_ids().is_empty());
+        assert!(!store.lift_profile(id), "the second lift finds nothing");
+    }
+
+    #[test]
+    fn an_automatic_ban_survives_a_restart() {
+        // It used to live only in memory: `bans.json` is the truth about what is blocked.
+        let (store, dir) = temp_store();
+        store.observe_response(&info("/.env", "", "198.51.100.40"), 404);
+        store.observe_response(&info("/.env", "", "198.51.100.40"), 404);
+        store.observe_response(&info("/.env", "", "198.51.100.40"), 404);
+        assert!(store.is_banned("198.51.100.40").is_some());
+        let reloaded = RuleStore::load(
+            &dir.path().join("rules.json"),
+            &dir.path().join("bans.json"),
+        );
+        assert!(reloaded.is_banned("198.51.100.40").is_some());
     }
 
     #[test]
@@ -2878,6 +3523,7 @@ mod tests {
             query: "",
             client_ip: "203.0.113.11",
             user_agent: "nikto/2.5",
+            profile: "",
         };
         assert_eq!(store.check_request(&scanner), Decision::Pass);
         assert!(store.is_banned("203.0.113.11").is_none());
@@ -2983,6 +3629,7 @@ mod tests {
         .map(|(index, ip)| RequestSample {
             host_id: "web".to_string(),
             method: "POST".to_string(),
+            profile: String::new(),
             // A flow carries path and query together; a log line brings them apart.
             path: "/login".to_string(),
             query: if index == 0 {
@@ -3015,6 +3662,7 @@ mod tests {
             query: "",
             client_ip: "203.0.113.30",
             user_agent: "Mozilla/5.0",
+            profile: "",
         };
         let mut bans = 0;
         for _ in 0..10 {
@@ -3040,6 +3688,7 @@ mod tests {
             query: "",
             client_ip: "203.0.113.40",
             user_agent: "curl/8",
+            profile: "",
         };
         // A host without bindings does not inherit the library.
         assert_eq!(store.check_request(&otro), Decision::Pass);
@@ -3078,6 +3727,7 @@ mod tests {
             query: "",
             client_ip: "203.0.113.42",
             user_agent: "curl/8",
+            profile: "",
         };
         assert_eq!(store.check_request(&otro).status(), Some(404));
     }
@@ -3168,6 +3818,7 @@ mod tests {
             query,
             client_ip: "198.51.100.7",
             user_agent: agent,
+            profile: "",
         }
     }
 
@@ -3278,9 +3929,12 @@ mod tests {
         };
         assert!(store.observe_response(&req, 404).is_none());
         assert!(store.observe_response(&req, 404).is_none());
-        let ban = store
+        let placed = store
             .observe_response(&req, 404)
             .expect("the third probe bans");
+        let Placed::Ip(ban) = placed else {
+            panic!("a probe ban names the address");
+        };
         assert_eq!(ban.rule_id, "probe-404", "{ban:?}");
         assert!(store.is_banned("198.51.100.9").is_some());
         // A path that is not a probe is left to the 404 storm, which needs twenty.

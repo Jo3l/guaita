@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ActionKind, Rule } from "~/types/rules";
+import type { ActionKind, BanScope, Rule } from "~/types/rules";
 import { actionKindKey, formatDuration, kindNeedsInspection, parseList } from "~/utils/rules";
 
 const props = defineProps<{ rule: Rule | null }>();
@@ -31,9 +31,15 @@ const draft = ref({
   ttlMin: 60,
   escalate: "3600, 21600, 86400, 604800",
   maxPerDay: 3,
+  banScope: "ip" as BanScope,
   find: "",
   replace: "",
 });
+
+const banScopes = computed(() => [
+  { label: t("actions.scopeIp"), value: "ip" },
+  { label: t("actions.scopeProfile"), value: "profile" },
+]);
 
 /** What the rule does. It is independent of the conditions: they all combine with AND. */
 const actions = [
@@ -48,7 +54,11 @@ const actions = [
 const current = computed(() => actions.find((action) => action.kind === draft.value.kind) ?? actions[0]);
 const isDom = computed(() => draft.value.kind === "dom");
 /** Blocking, answering, redirecting and rewriting need the core in the path (`inspect: on`). */
-const needsInspection = computed(() => kindNeedsInspection(draft.value.kind));
+const needsInspection = computed(
+  () =>
+    kindNeedsInspection(draft.value.kind) ||
+    (draft.value.kind === "ban" && draft.value.banScope === "profile"),
+);
 const isBan = computed(() => draft.value.kind === "ban");
 const countsResponses = computed(
   () =>
@@ -87,6 +97,7 @@ function resetDraft() {
   draft.value.ttlMin = 60;
   draft.value.escalate = "3600, 21600, 86400, 604800";
   draft.value.maxPerDay = 3;
+  draft.value.banScope = "ip";
   draft.value.find = "";
   draft.value.replace = "";
 }
@@ -121,6 +132,7 @@ function fill(rule: Rule | null) {
   draft.value.ttlMin = Math.max(1, Math.round(rule.action.ttl_s / 60));
   draft.value.escalate = rule.action.escalate.join(", ");
   draft.value.maxPerDay = rule.action.max_per_day;
+  draft.value.banScope = rule.action.ban_scope ?? "ip";
   draft.value.find = rule.action.find;
   draft.value.replace = rule.action.replace;
   chosen.value = true;
@@ -229,6 +241,7 @@ async function submit() {
       ttl_s: Math.max(60, Math.round((Number(draft.value.ttlMin) || 60) * 60)),
       escalate: parseList(draft.value.escalate),
       max_per_day: Math.max(0, Number(draft.value.maxPerDay) || 0),
+      ban_scope: draft.value.kind === "ban" ? draft.value.banScope : "ip",
       find: isDom.value ? draft.value.find.trim() : "",
       replace: isDom.value ? draft.value.replace : "",
       max_bytes: 0,
@@ -390,6 +403,10 @@ async function submit() {
         </template>
 
         <template v-if="isBan">
+          <SFormItem :label="$t('actions.fBanScope')">
+            <SSelect v-model="draft.banScope" :options="banScopes" />
+          </SFormItem>
+          <p class="muted small">{{ $t(`actions.scope${draft.banScope === "profile" ? "Profile" : "Ip"}Help`) }}</p>
           <div class="two">
             <SFormItem :label="$t('actions.fTtl')">
               <SInputNumber v-model="draft.ttlMin" :min="1" :max="525600" />

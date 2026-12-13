@@ -100,6 +100,27 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   the allowlist wins, as in the rules). It emits `limit_req ... burst=max(1, burst) nodelay`
   (nginx rejects `burst=0`, and without `nodelay` it only queues) and `limit_conn`, both with
   **429**; `limit_req_dry_run` measures without cutting.
+- **A limit can name the visitor too** (`limits.profile_*`): its own zones over
+  `map "$guaita_local:$guaita_profile_id" $guaita_profile_limit_key`, so a house or a CGNAT behind
+  one address gets a tight per-person rate while the per-IP one stays loose. The key is empty
+  without a cookie — which only the core hands out, so it needs `inspect: on` — and for the local
+  networks. `limit_req_status` and `limit_conn_status` go **once** per location (nginx takes them
+  once), shared by both zones, and `dry_run` covers both.
+- **País de origen por host** (`countries`: `mode: off|allow|block`, `list`, `action: block|challenge`):
+  lo decide nginx, sin WAF ni intérprete. `geo $guaita_country` se emite **una vez** en `http{}` e
+  incluye `/data/nginx/countries.map`, que el core escribe en el mismo apply con **solo los códigos
+  que algún host habilitado nombra**; la tabla de rangos (`<data>/geo/countries.txt`, `<cidr>,<CC>`)
+  la carga el operador desde Settings → Países (`POST /api/system/countries`, **solo admin**: el
+  servidor hace un fetch a una URL ajena) o dejando el fichero a mano. No hay base de datos en la
+  imagen: sin tabla no se aplica nada. `allow` **falla cerrado** (`default 1`, el código listado `0`)
+  y `block` **falla abierto** (`default 0`, el listado `1`); el corte es un `if` con `403` o `418`
+  hacia `@guaita_challenge`, que necesita un proxy detrás, así que los hosts que responden con
+  `return` y los gRPC caen a `403`. El desafío ACME queda **fuera siempre** (`map $request_uri
+  $guaita_acme_path` + un `map` compuesto): un `if` de servidor corre en la fase rewrite de todas las
+  locations y una lista que cubriera `.well-known` rompería cada renovación. `normalize_countries`
+  pasa a mayúsculas al guardar **y en el render** (un host construido por código emitiría `ru 1;`
+  contra un mapa `RU`). Las variables van numeradas (`$guaita_country_N_*`), porque el id de host
+  lleva guiones.
 - **ForwardAuth per host** (`forward_auth`): `auth_request` plus an internal location
   `/_guaita_forward_auth` (with `auth_request off` and no body) that asks the service and demands
   2xx; a 401 goes to `login_url` with `?rd=<original url>`. The ACME challenge carries
@@ -107,6 +128,12 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 - **mTLS per host** (`client_tls`): the CA in PEM is written to `nginx/client-ca/<host_id>.pem`
   before `nginx -t`; `ssl_verify_client` is `on` (mandatory) or `optional`, and with `headers` the
   identity goes to the backend as `X-Client-Verify` / `X-Client-DN`. Requires TLS on.
+- **Keep-alive hacia la app**: todo host que nginx proxya por su cuenta lleva bloque `upstream`
+  (aunque tenga un solo destino) con `keepalive 32`, y `proxy_pass http://guaita_<id>`; el
+  `map $http_upgrade $connection_upgrade` devuelve vacío —no `close`— cuando no hay `Upgrade`,
+  que es lo que permite reutilizar la conexión (sin eso nginx abre una TCP por petición). Un
+  destino con ruta (`http://app/base`) no puede ir a un `upstream` y conserva el `proxy_pass`
+  directo; los hosts con inspección van al core y el pool es suyo.
 - Custom locations (`locations`): `location ^~ <path>` (or `= <path>`) before `location /`, with
   their `proxy_pass` and WebSocket headers. They do not go through the core, so they are not
   inspected.
@@ -320,9 +347,11 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 ## Monitoring
 
 - The traffic log is JSON (`log_format guaita escape=json`, fields `ts`, `host`, `status`, `bytes`,
-  `rt`, `ut`, `method`, `uri`, `ip`, `ua`, `qs`): a path with spaces or quotes cannot shift the
-  fields. `ua` (`$http_user_agent`), `qs` (`$args`) and `ts` (`$msec`) are there because the rules
-  that work without inspection read the same line, and a threshold is a window. Lines in the old
+  `rt`, `ut`, `method`, `uri`, `ip`, `ua`, `qs`, `vid`): a path with spaces or quotes cannot shift
+  the fields. `ua` (`$http_user_agent`), `qs` (`$args`), `ts` (`$msec`) and `vid`
+  (`$cookie_guaita_vid`) are there because the rules that work without inspection read the same
+  line, and a threshold is a window. `vid` is a claim until `Signer::verify` accepts it: an id this
+  installation did not sign names nobody. Lines in the old
   format (`host status bytes`) still count in the totals, but they carry no address or time, so the
   rules ignore them.
 - The panel is **not** logged: the administration `server` carries `access_log off`. A page that
@@ -444,7 +473,24 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   from nginx's traffic log and work on **every** host; `Block`, `Status`, `Redirect` and `Dom` have
   to cut (or shape) the response, so they only exist on hosts with `inspect: on`
   (`ActionKind::needs_inspection`). The panel labels those rules "needs inspection" and shows them
-  as inactive on a host where they cannot run.
+  as inactive on a host where they cannot run. A ban by visitor does **not** join that group: the
+  traffic log carries `vid` (`$cookie_guaita_vid`), the core verifies the signature before
+  believing it, and the edge enforces it, so the scope works on every host.
+- **A ban names an address or a visitor** (`Action.ban_scope`, `ip` by default). A home NAT or a
+  carrier CGNAT (`100.64.0.0/10`) puts many people behind one address, so the rules that catch a
+  person —login brute force, the 401/403 waves, a 429 flood— can name the signed first-party cookie
+  `guaita_vid` instead (`profile.rs`: `v1.<id 32 hex>.<hmac 16 hex>`, key in `/data/profile.key`,
+  0600, generated on boot). The core issues it on the first response of an inspected host and
+  enforces the cut; nginx also cuts with `map $cookie_guaita_vid` → `$guaita_profile_id` →
+  `profiles.map`, written in the same `-t` and the same reload as `bans.map`. The window counter and
+  the escalation are counted **per visitor**, never per address, or the whole NAT would share the
+  threshold. Consequences that are not negotiable: a profile ban never leaves the process (nftables,
+  Cloudflare Lists and the feed take addresses), and a client that throws cookies away cannot be
+  named — the address is **challenged** instead of banned (`challenge.rs`). A challenge needs a
+  proxy to hand the request to, so hosts that answer with `return` and gRPC hosts keep the `ip`
+  scope; with no cookie there is nothing to name either, so the challenge is what a `profile` rule
+  does. A brand-new cookie never bans: an id minted on the request itself does not name anybody,
+  because the client that dropped its cookies drops this one too.
 - **The log is the source for the status rules**: `observe_log` counts them for every host — it is
   the only place where nginx's own `401` of the Access lists appears, and nginx is the one that
   knows the status — and evaluates the ban/log attribute rules of hosts without inspection. On an
@@ -487,6 +533,10 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 - Layers: core (always), nginx (`geo $guaita_blocked` + `/data/nginx/bans.map`, flushed in batches
   every 5 s with a cap of 8 reloads/min and `nginx -t` before the `rename`), an nftables set on this
   host, Cloudflare Lists at the edge, and the **ban feed** for other firewalls.
+- **A visitor ban uses the same pipeline, not the same file**: `profiles.map` (keyed by
+  `$guaita_profile_id`, the id nginx extracts from the signed cookie) goes in that same `-t` and
+  reload, and `profiles.json` is separate from `bans.json` so lifting one can never take the other.
+  Neither the kernel, nor Cloudflare, nor the feed knows what to do with a cookie.
 - The `if ($guaita_blocked) { return 403; }` goes in every host `server{}`.
 - **The host that serves the panel itself** (`Host::serves_panel`: every target is
   `http://127.0.0.1:<admin port>`) is the documented way to put the panel behind TLS, so a ban must

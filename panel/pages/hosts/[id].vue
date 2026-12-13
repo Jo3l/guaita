@@ -3,6 +3,8 @@
 import type {
   Balance,
   ClientTlsMode,
+  CountryAction,
+  CountryMode,
   ForwardedHostMode,
   HostConfig,
   HostForwardedHost,
@@ -64,6 +66,27 @@ const responseOptions = computed(() => [
   { label: t("hosts.responseHtml"), value: "html" },
 ]);
 
+const countryModeOptions = computed(() => [
+  { label: t("hosts.countryOff"), value: "off" },
+  { label: t("hosts.countryAllow"), value: "allow" },
+  { label: t("hosts.countryBlock"), value: "block" },
+]);
+
+const countryActionOptions = computed(() => [
+  { label: t("hosts.countryActionBlock"), value: "block" },
+  { label: t("hosts.countryActionChallenge"), value: "challenge" },
+]);
+
+/** `es, fr PT` -> `["ES", "FR", "PT"]`: upper case, de-duplicated, only two letters survive. */
+function parseCountryCodes(value: string): string[] {
+  const codes = value
+    .split(/[\s,;]+/)
+    .map((code) => code.trim().toUpperCase())
+    .filter((code) => /^[A-Z]{2}$/.test(code))
+    .slice(0, 250);
+  return [...new Set(codes)];
+}
+
 const clientTlsOptions = computed(() => [
   { label: t("hosts.clientTlsOff"), value: "off" },
   { label: t("hosts.clientTlsOptional"), value: "optional" },
@@ -105,9 +128,21 @@ const form = ref({
   ocsp: false,
   http2: true,
   gzip: true,
-  limits: { rps: 0, burst: 0, connections: 0, dry_run: false },
+  limits: {
+    rps: 0,
+    burst: 0,
+    connections: 0,
+    dry_run: false,
+    profile_rps: 0,
+    profile_burst: 0,
+    profile_connections: 0,
+  },
   forwardAuth: { url: "", login_url: "", timeout_ms: 0 },
   clientTls: { mode: "off" as ClientTlsMode, ca_pem: "", headers: false },
+  countries: { mode: "off" as CountryMode, list: [] as string[], action: "block" as CountryAction },
+  // The codes are typed as text: rewriting the field while somebody types "e", "es" is worse
+  // than parsing once, on save.
+  countryText: "",
   tunnel: false,
   locations: [] as HostLocation[],
   upstreamOptions: defaultOptions(),
@@ -236,6 +271,9 @@ function fill(source: HostConfig | null) {
     burst: 0,
     connections: 0,
     dry_run: false,
+    profile_rps: 0,
+    profile_burst: 0,
+    profile_connections: 0,
     ...(source?.limits ?? {}),
   };
   form.value.forwardAuth = {
@@ -250,6 +288,13 @@ function fill(source: HostConfig | null) {
     headers: false,
     ...(source?.client_tls ?? {}),
   };
+  form.value.countries = {
+    mode: "off",
+    list: [],
+    action: "block",
+    ...(source?.countries ?? {}),
+  };
+  form.value.countryText = form.value.countries.list.join(", ");
   form.value.tunnel = source?.tunnel ?? false;
   form.value.locations = (source?.locations ?? []).map((entry) => ({
     ...entry,
@@ -368,13 +413,30 @@ async function save() {
     ocsp: isDefault.value ? false : form.value.ocsp,
     http2: form.value.http2,
     gzip: form.value.gzip,
-    limits: isDefault.value ? { rps: 0, burst: 0, connections: 0, dry_run: false } : form.value.limits,
+    limits: isDefault.value
+      ? {
+          rps: 0,
+          burst: 0,
+          connections: 0,
+          dry_run: false,
+          profile_rps: 0,
+          profile_burst: 0,
+          profile_connections: 0,
+        }
+      : form.value.limits,
     forward_auth: isDefault.value
       ? { url: "", login_url: "", timeout_ms: 0 }
       : form.value.forwardAuth,
     client_tls: isDefault.value
       ? { mode: "off", ca_pem: "", headers: false }
       : form.value.clientTls,
+    countries: isDefault.value
+      ? { mode: "off", list: [], action: "block" }
+      : {
+          mode: form.value.countries.mode,
+          list: parseCountryCodes(form.value.countryText),
+          action: form.value.countries.action,
+        },
     tunnel: isDefault.value ? false : form.value.tunnel,
     locations: isDefault.value ? [] : form.value.locations,
     upstream_options: isDefault.value ? defaultOptions() : form.value.upstreamOptions,
@@ -650,6 +712,36 @@ onMounted(load);
 
                 <section class="option-group">
                   <h3 class="option-group-title">
+                    <span class="mdi mdi-earth" />
+                    {{ $t("hosts.optionsGroupCountries") }}
+                  </h3>
+                  <SFormItem :label="$t('hosts.countryMode')">
+                    <SSelect
+                      :model-value="form.countries.mode"
+                      :options="countryModeOptions"
+                      @update:model-value="form.countries.mode = $event as CountryMode"
+                    />
+                  </SFormItem>
+                  <template v-if="form.countries.mode !== 'off'">
+                    <SFormItem :label="$t('hosts.countryList')">
+                      <SInput
+                        v-model="form.countryText"
+                        :placeholder="$t('hosts.countryListPlaceholder')"
+                      />
+                    </SFormItem>
+                    <SFormItem :label="$t('hosts.countryAction')">
+                      <SSelect
+                        :model-value="form.countries.action"
+                        :options="countryActionOptions"
+                        @update:model-value="form.countries.action = $event as CountryAction"
+                      />
+                    </SFormItem>
+                    <p class="option-group-hint">{{ $t("hosts.countryHint") }}</p>
+                  </template>
+                </section>
+
+                <section class="option-group">
+                  <h3 class="option-group-title">
                     <span class="mdi mdi-speedometer" />
                     {{ $t("hosts.optionsGroupLimits") }}
                   </h3>
@@ -664,14 +756,45 @@ onMounted(load);
                       <SInputNumber v-model="form.limits.connections" :min="0" :max="100000" />
                     </SFormItem>
                   </div>
+                  <p class="option-group-hint">{{ $t("hosts.limitsHint") }}</p>
+                  <div class="limit-grid">
+                    <SFormItem :label="$t('hosts.limitProfileRps')">
+                      <SInputNumber v-model="form.limits.profile_rps" :min="0" :max="100000" />
+                    </SFormItem>
+                    <SFormItem :label="$t('hosts.limitProfileBurst')">
+                      <SInputNumber
+                        v-model="form.limits.profile_burst"
+                        :min="0"
+                        :max="1000000"
+                      />
+                    </SFormItem>
+                    <SFormItem :label="$t('hosts.limitProfileConn')">
+                      <SInputNumber
+                        v-model="form.limits.profile_connections"
+                        :min="0"
+                        :max="100000"
+                      />
+                    </SFormItem>
+                  </div>
+                  <p class="option-group-hint">{{ $t("hosts.limitProfileHint") }}</p>
+                  <p
+                    v-if="form.response === 'proxy' && !form.inspect"
+                    class="option-group-hint"
+                  >
+                    {{ $t("hosts.limitProfileNeedsInspect") }}
+                  </p>
                   <HostOptionRow
                     :model-value="form.limits.dry_run"
                     :label="$t('hosts.limitDryRun')"
                     :description="$t('hosts.limitDryRunHelp')"
-                    :disabled="form.limits.rps === 0 && form.limits.connections === 0"
+                    :disabled="
+                      form.limits.rps === 0 &&
+                      form.limits.connections === 0 &&
+                      form.limits.profile_rps === 0 &&
+                      form.limits.profile_connections === 0
+                    "
                     @update:model-value="form.limits.dry_run = $event"
                   />
-                  <p class="option-group-hint">{{ $t("hosts.limitsHint") }}</p>
                 </section>
 
                 <section v-if="form.response === 'proxy'" class="option-group">

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
 import type { ThemeId } from "~/composables/useTheme";
+import type { CountryTable } from "~/types/hosts";
 import type { TotpEnrollment } from "~/composables/useAuth";
 import { formatBytes } from "~/utils/bytes";
 
@@ -298,9 +299,44 @@ onMounted(() => {
   if (route.query.tab === "storage") tab.value = "storage";
   void load();
   void loadStorage();
+  void loadCountries();
   void reloadPasskeys();
   void reloadDevices();
 });
+
+// ─── Countries: the range table every country policy is resolved against ───
+const geo = ref<CountryTable | null>(null);
+const geoUrl = ref("");
+const geoBusy = ref(false);
+const geoError = ref<string | null>(null);
+const geoSaved = ref(false);
+
+async function loadCountries() {
+  try {
+    geo.value = await apiJson<CountryTable>("/admin/api/system/countries");
+    geoError.value = null;
+  } catch (err) {
+    geoError.value = err instanceof Error ? err.message : String(err);
+  }
+}
+
+async function updateCountries() {
+  if (!geoUrl.value.trim()) return;
+  geoBusy.value = true;
+  geoError.value = null;
+  geoSaved.value = false;
+  try {
+    geo.value = await apiJson<CountryTable>("/admin/api/system/countries", {
+      method: "POST",
+      body: JSON.stringify({ url: geoUrl.value.trim() }),
+    });
+    geoSaved.value = true;
+  } catch (err) {
+    geoError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    geoBusy.value = false;
+  }
+}
 
 // ─── Storage: which logs nginx writes to disk, and free space on that partition ───
 const storage = ref<StorageResponse | null>(null);
@@ -516,6 +552,48 @@ function setAlertPercent(value: number) {
               <p class="muted small">{{ $t("settings.storageHint") }}</p>
             </template>
             <p v-else class="muted small">{{ $t("settings.querying") }}</p>
+          </AppPanel>
+
+          <AppPanel
+            :title="$t('settings.countriesTitle')"
+            :subtitle="$t('settings.countriesHint')"
+          >
+            <template #actions>
+              <STag v-if="geoSaved" size="sm" variant="success">
+                {{ $t("settings.countriesUpdated") }}
+              </STag>
+            </template>
+            <p v-if="geo && geo.ranges > 0" class="muted small">
+              {{
+                $t("settings.countriesLoaded", {
+                  ranges: geo.ranges,
+                  codes: geo.codes,
+                })
+              }}
+            </p>
+            <p v-else class="muted small">{{ $t("settings.countriesEmpty") }}</p>
+            <p v-if="geo?.missing?.length" class="muted small">
+              {{ $t("settings.countriesMissing", { codes: geo.missing.join(", ") }) }}
+            </p>
+            <SFormItem :label="$t('settings.countriesSource')">
+              <div class="geo-row">
+                <SInput
+                  v-model="geoUrl"
+                  :placeholder="$t('settings.countriesSourcePlaceholder')"
+                  :disabled="!canEdit || geoBusy"
+                />
+                <SButton
+                  :disabled="!canEdit || geoBusy || !geoUrl.trim()"
+                  :label="$t('settings.countriesUpdate')"
+                  @click="updateCountries"
+                />
+              </div>
+            </SFormItem>
+            <p v-if="geoError" class="muted small error">{{ geoError }}</p>
+            <p class="muted small">{{ $t("settings.countriesFormat") }}</p>
+            <p v-if="geo" class="muted small">
+              {{ $t("settings.countriesFile") }}: <code>{{ geo.file }}</code>
+            </p>
           </AppPanel>
         </section>
       </STabPane>
@@ -735,6 +813,17 @@ function setAlertPercent(value: number) {
 </template>
 
 <style scoped>
+.geo-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.geo-row > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
 .page { display: grid; gap: 16px; }
 .block-alert { margin: 0; }
 .settings-tabs :deep(.s-tabs__content) { padding: 16px 0 0; }

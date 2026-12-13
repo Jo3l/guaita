@@ -14,7 +14,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-use crate::hosts::{ForwardedHostMode, Header, Host, OriginMode, ResponseMode, UpstreamOptions};
+use crate::hosts::{
+    CountryAction, CountryMode, ForwardedHostMode, Header, Host, OriginMode, ResponseMode,
+    UpstreamOptions,
+};
 use crate::logging::LogPrefs;
 
 /// System CA bundle inside the runtime image (Debian bookworm). nginx needs an explicit
@@ -108,6 +111,16 @@ pub struct State {
     pub conf_path: String,
     /// Per-host error (`id` -> message), cleared once the configuration is valid again.
     pub host_errors: HashMap<String, String>,
+    /// Generation the running master should be serving after the last reload. `None` when no
+    /// reload was issued (nginx stopped, or the save never got that far).
+    pub expected_version: Option<String>,
+    /// What the running master answered when asked. Equal to `expected_version` once the reload
+    /// took effect; `None` while it is still the previous configuration.
+    pub served_version: Option<String>,
+    /// Why the running master is not serving the expected generation: a reload can be refused at
+    /// run time while the file is perfectly valid (`nginx -t` cannot see a port already bound or a
+    /// certificate that will not load).
+    pub reload_error: Option<String>,
 }
 
 /// Line range of the generated file covered by a host's snippet.
@@ -154,6 +167,36 @@ fn upstream_server(url: &str) -> String {
     }
     let rest = url.split("://").nth(1).unwrap_or(url);
     rest.split('/').next().unwrap_or(rest).to_string()
+}
+
+/// `http://app:3000` or `http://app:3000/`: a target with no path to lose in the `upstream` block.
+fn authority_only(url: &str) -> bool {
+    let url = url.trim();
+    if url.starts_with("unix:") {
+        return false;
+    }
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    match rest.split_once('/') {
+        Some((_, after)) => after.is_empty(),
+        None => true,
+    }
+}
+
+/// Does nginx reach this host through an `upstream` block? That is what makes `keepalive`
+/// possible; `proxy_pass <url>` opens a connection per request. A host with a path in its
+/// target keeps the direct form (`server 10.0.0.5:3000` cannot carry it), and gRPC and the
+/// inspected hosts do not go through here at all.
+fn poolable(host: &Host) -> bool {
+    host.response == ResponseMode::Proxy
+        && !host.inspect
+        && !host.grpc
+        && !host.targets().is_empty()
+        && host
+            .targets()
+            .iter()
+            .all(|target| authority_only(&target.url))
 }
 
 /// The app's own address: the scheme and authority of its target (`http://127.0.0.1:3000`).
@@ -304,6 +347,34 @@ impl NginxConfig {
             .unwrap_or_else(|| PathBuf::from("/data/nginx/bans.map"))
     }
 
+    /// `geo` map with the addresses serving a challenge. In memory in the core, written to disk
+    /// only so nginx can read it: same batch, same reload.
+    pub fn challenge_map_path(&self) -> PathBuf {
+        self.conf_path
+            .parent()
+            .map(|dir| dir.join("challenge.map"))
+            .unwrap_or_else(|| PathBuf::from("/data/nginx/challenge.map"))
+    }
+
+    /// `geo` map with the client's country. The ranges come from the table the operator loads and
+    /// only the codes some host asks for are written; the file must exist before `nginx -t` reads
+    /// the `include`, so an empty one is always left behind.
+    pub fn countries_map_path(&self) -> PathBuf {
+        self.conf_path
+            .parent()
+            .map(|dir| dir.join("countries.map"))
+            .unwrap_or_else(|| PathBuf::from("/data/nginx/countries.map"))
+    }
+
+    /// `map` keys with the visitor ids banned by profile. Same pipeline as the IP map: written in
+    /// batches, `nginx -t` before the rename and one reload for both.
+    pub fn profiles_map_path(&self) -> PathBuf {
+        self.conf_path
+            .parent()
+            .map(|dir| dir.join("profiles.map"))
+            .unwrap_or_else(|| PathBuf::from("/data/nginx/profiles.map"))
+    }
+
     /// IPs with their own entry in the map (comment headers and blank lines do not count).
     fn bans_map_count(&self) -> usize {
         std::fs::read_to_string(self.bans_map_path())
@@ -323,6 +394,14 @@ impl NginxConfig {
         }
         if !path.exists() {
             let _ = std::fs::write(&path, bans_map_text(&[]));
+        }
+        let path = self.profiles_map_path();
+        if !path.exists() {
+            let _ = std::fs::write(&path, profiles_map_text(&[]));
+        }
+        let path = self.challenge_map_path();
+        if !path.exists() {
+            let _ = std::fs::write(&path, challenge_map_text(&[]));
         }
     }
 
@@ -441,7 +520,7 @@ impl NginxConfig {
             // path with spaces or quotes cannot shift the fields; `escape=json` escapes the
             // variables, not the line, so the quotes around them are ours.
             line!(
-                "    log_format guaita escape=json '{{\"ts\":$msec,\"host\":\"$host\",\"status\":$status,\"bytes\":$body_bytes_sent,\"in\":$request_length,\"rt\":$request_time,\"ut\":\"$upstream_response_time\",\"method\":\"$request_method\",\"uri\":\"$uri\",\"ip\":\"$remote_addr\",\"proto\":\"$server_protocol\",\"tls\":\"$ssl_protocol\",\"us\":\"$upstream_status\",\"ua\":\"$http_user_agent\",\"qs\":\"$args\"}}';"
+                "    log_format guaita escape=json '{{\"ts\":$msec,\"host\":\"$host\",\"status\":$status,\"bytes\":$body_bytes_sent,\"in\":$request_length,\"rt\":$request_time,\"ut\":\"$upstream_response_time\",\"method\":\"$request_method\",\"uri\":\"$uri\",\"ip\":\"$remote_addr\",\"proto\":\"$server_protocol\",\"tls\":\"$ssl_protocol\",\"us\":\"$upstream_status\",\"ua\":\"$http_user_agent\",\"qs\":\"$args\",\"vid\":\"$cookie_guaita_vid\"}}';"
             );
             line!(
                 "    access_log {} guaita;",
@@ -502,9 +581,12 @@ impl NginxConfig {
             );
         }
         line!("");
+        // Keep-alive towards the app: nginx only reuses a connection when the request does not
+        // carry `Connection: close`, and setting the header to an empty value leaves it out.
+        // WebSocket and other upgrades still travel as `upgrade`.
         line!("    map $http_upgrade $connection_upgrade {{");
         line!("        default upgrade;");
-        line!("        ''      close;");
+        line!("        ''      \"\";");
         line!("    }}");
         line!("");
         // Edge blocklist: the core answers 403 too, this cuts traffic before it gets there.
@@ -512,6 +594,24 @@ impl NginxConfig {
         line!("    geo $guaita_blocked {{");
         line!("        default 0;");
         line!("        include {};", self.bans_map_path().display());
+        line!("    }}");
+        line!(
+            "    # visitor ids banned by profile: a shared address is innocent, the cookie is not"
+        );
+        line!("    map $cookie_guaita_vid $guaita_profile_id {{");
+        line!("        default \"\";");
+        // The capture cannot be called `pid`: nginx already has a `$pid` variable and the
+        // duplicate makes the whole config fail.
+        line!("        \"~^v1\\.(?<guaita_vid>[0-9a-f]{{32}})\\.[0-9a-f]+$\" $guaita_vid;");
+        line!("    }}");
+        line!("    map $guaita_profile_id $guaita_profile_blocked {{");
+        line!("        default 0;");
+        line!("        include {};", self.profiles_map_path().display());
+        line!("    }}");
+        line!("    # addresses on a challenge instead of a ban: a shared NAT is innocent");
+        line!("    geo $guaita_challenged {{");
+        line!("        default 0;");
+        line!("        include {};", self.challenge_map_path().display());
         line!("    }}");
         line!("");
 
@@ -521,8 +621,17 @@ impl NginxConfig {
         let panel_hosts = hosts
             .iter()
             .any(|host| host.enabled && host.serves_panel(self.admin_port));
-        if panel_hosts {
-            line!("    # local networks: the only place a ban does not reach the panel host");
+        // Also what keeps the local networks out of the per-visitor limit: the allowlist wins
+        // there too, or the operator's own browser would be the first one counted.
+        let profile_limits = hosts
+            .iter()
+            .any(|host| host.enabled && host.limits.profile_rates());
+        if panel_hosts || profile_limits {
+            if panel_hosts {
+                line!("    # local networks: the only place a ban does not reach the panel host");
+            } else {
+                line!("    # local networks: never counted by the per-visitor limits");
+            }
             line!("    geo $guaita_local {{");
             line!("        default 0;");
             line!("        127.0.0.0/8 1;");
@@ -533,7 +642,19 @@ impl NginxConfig {
             line!("        fe80::/10 1;");
             line!("        fc00::/7 1;");
             line!("    }}");
+        }
+        if panel_hosts {
             line!("    map \"$guaita_blocked:$guaita_local\" $guaita_panel_blocked {{");
+            line!("        default 0;");
+            line!("        \"1:0\"   1;");
+            line!("    }}");
+            line!(
+                "    map \"$guaita_profile_blocked:$guaita_local\" $guaita_panel_profile_blocked {{"
+            );
+            line!("        default 0;");
+            line!("        \"1:0\"   1;");
+            line!("    }}");
+            line!("    map \"$guaita_challenged:$guaita_local\" $guaita_panel_challenged {{");
             line!("        default 0;");
             line!("        \"1:0\"   1;");
             line!("    }}");
@@ -568,6 +689,34 @@ impl NginxConfig {
                 if host.limits.connections > 0 {
                     line!(
                         "    limit_conn_zone $guaita_limit_key zone=guaita_cl_{}:10m;",
+                        host.id
+                    );
+                }
+            }
+            line!("");
+        }
+        if profile_limits {
+            // The cookie names who is asking; the address only says where the NAT is. An empty
+            // key (no cookie yet, or a local address) is not counted by nginx at all.
+            line!("    # request limits per visitor — a shared address is not one client");
+            line!("    map \"$guaita_local:$guaita_profile_id\" $guaita_profile_limit_key {{");
+            line!("        default \"\";");
+            line!("        \"~^0:.+$\" $guaita_profile_id;");
+            line!("    }}");
+            for host in hosts
+                .iter()
+                .filter(|host| host.enabled && host.limits.profile_rates())
+            {
+                if host.limits.profile_rps > 0 {
+                    line!(
+                        "    limit_req_zone $guaita_profile_limit_key zone=guaita_prl_{}:10m rate={}r/s;",
+                        host.id,
+                        host.limits.profile_rps
+                    );
+                }
+                if host.limits.profile_connections > 0 {
+                    line!(
+                        "    limit_conn_zone $guaita_profile_limit_key zone=guaita_pcl_{}:10m;",
                         host.id
                     );
                 }
@@ -609,6 +758,53 @@ impl NginxConfig {
             line!("");
         }
 
+        // Who is let in, by country. One `geo` for everybody — the map only carries the codes some
+        // host asks for — and one `map` per host: the policy is a decision, not a lookup.
+        let country_hosts: Vec<(&Host, String)> = hosts
+            .iter()
+            .filter(|host| host.enabled && host.countries.active())
+            .enumerate()
+            .map(|(index, host)| (host, format!("guaita_country_{index}")))
+            .collect();
+        if !country_hosts.is_empty() {
+            line!("    # client country, from the range table the core writes");
+            line!("    geo $guaita_country {{");
+            line!("        default \"\";");
+            line!("        include {};", self.countries_map_path().display());
+            line!("    }}");
+            // A certificate authority validates from wherever it likes: the ACME path can never
+            // fall under the country policy, or an allow-list would break every renewal.
+            line!("    map $request_uri $guaita_acme_path {{");
+            line!("        default 0;");
+            line!("        ~^/\\.well-known/acme-challenge/ 1;");
+            line!("    }}");
+            for (host, var) in &country_hosts {
+                line!("    map $guaita_country ${var}_hit {{");
+                match host.countries.mode {
+                    CountryMode::Allow => {
+                        // Fail closed: an address the table does not cover is outside the list.
+                        line!("        default 1;");
+                        for code in &host.countries.list {
+                            line!("        {} 0;", code.trim().to_uppercase());
+                        }
+                    }
+                    CountryMode::Block => {
+                        line!("        default 0;");
+                        for code in &host.countries.list {
+                            line!("        {} 1;", code.trim().to_uppercase());
+                        }
+                    }
+                    CountryMode::Off => {}
+                }
+                line!("    }}");
+                line!("    map \"${{{var}_hit}}$guaita_acme_path\" ${var}_cut {{");
+                line!("        \"10\" 1;");
+                line!("        default 0;");
+                line!("    }}");
+            }
+            line!("");
+        }
+
         // nginx's own counters (active connections, totals) for the monitoring page.
         // Not a vhost: the trailing comment keeps it out of the `server {{` count that
         // guards the render (one block per enabled host plus the panel).
@@ -635,6 +831,19 @@ impl NginxConfig {
         // The panel is not proxy traffic: its requests must not inflate the monitoring
         // series or the top talkers (an auto-refreshing page would chart itself).
         line!("        access_log off;");
+        line!("");
+        // Which configuration is the running master serving? `nginx -t` only proves the file is
+        // valid; the running process can still refuse it (a port already bound, a certificate
+        // that will not load). The core reads this after every reload and only then believes the
+        // save took. Loopback only: the panel can be exposed, this is not for the internet.
+        line!("        location = /_guaita/version {{");
+        line!("            allow 127.0.0.1;");
+        line!("            allow ::1;");
+        line!("            deny all;");
+        line!("            access_log off;");
+        line!("            add_header Cache-Control \"no-store\";");
+        line!("            return 200 \"GUAITA_PENDING_VERSION\";");
+        line!("        }}");
         line!("");
         line!("        location /admin/api/ {{");
         line!(
@@ -694,9 +903,11 @@ impl NginxConfig {
             .or_else(|| enabled.first())
             .map(|h| h.id.clone());
 
-        // Several targets and inspection off: nginx balances with its `upstream` block.
-        // With inspection on the client is the core and it does the balancing.
-        for host in enabled.iter().filter(|h| h.balanced() && !h.inspect) {
+        // Every host nginx proxies by itself gets an `upstream` block, single target included:
+        // it is the only way to reuse the connection to the app (`keepalive`) instead of
+        // opening a TCP connection per request. With inspection on the client is the core and
+        // it balances, so there is nothing to declare here.
+        for host in enabled.iter().filter(|h| poolable(h)) {
             let targets = host.targets();
             line!(
                 "    # upstream for {} — {} targets",
@@ -704,10 +915,12 @@ impl NginxConfig {
                 targets.len()
             );
             line!("    upstream {} {{", host.pool_name());
-            match host.balance {
-                crate::hosts::Balance::LeastConn => line!("        least_conn;"),
-                crate::hosts::Balance::IpHash => line!("        ip_hash;"),
-                crate::hosts::Balance::RoundRobin => {}
+            if targets.len() > 1 {
+                match host.balance {
+                    crate::hosts::Balance::LeastConn => line!("        least_conn;"),
+                    crate::hosts::Balance::IpHash => line!("        ip_hash;"),
+                    crate::hosts::Balance::RoundRobin => {}
+                }
             }
             for target in &targets {
                 let server = upstream_server(&target.url);
@@ -724,6 +937,10 @@ impl NginxConfig {
                     line!("        server {server} {};", options.join(" "));
                 }
             }
+            // Idle connections kept per worker: enough for a burst, small enough that the app
+            // does not hold hundreds of sockets open. nginx drops them after
+            // `keepalive_timeout` anyway.
+            line!("        keepalive 32;");
             line!("    }}");
             line!("");
         }
@@ -896,20 +1113,76 @@ impl NginxConfig {
                 }
             }
 
+            // A challenge needs a proxy to hand the request to: a host that answers with
+            // `return` has nothing to pass on, and a gRPC service has no browser to solve it.
+            let challenge = host.response == crate::hosts::ResponseMode::Proxy && !host.grpc;
             if host.serves_panel(self.admin_port) {
                 // The operator's way back in — from the local networks only.
                 line!("        if ($guaita_panel_blocked) {{ return 403; }}");
+                line!("        if ($guaita_panel_profile_blocked) {{ return 403; }}");
+                if challenge {
+                    line!("        if ($guaita_panel_challenged) {{ return 418; }}");
+                }
             } else {
                 line!("        if ($guaita_blocked) {{ return 403; }}");
+                line!("        if ($guaita_profile_blocked) {{ return 403; }}");
+                if challenge {
+                    line!("        if ($guaita_challenged) {{ return 418; }}");
+                }
+                // Outside the country policy: a wall, or the same challenge a visitor gets — a
+                // challenge needs a proxy to hand the request to, so `return` and gRPC get 403.
+                if let Some((_, var)) = country_hosts.iter().find(|(other, _)| other.id == host.id)
+                {
+                    let status = match host.countries.action {
+                        CountryAction::Challenge if challenge => 418,
+                        _ => 403,
+                    };
+                    line!("        if (${var}_cut) {{ return {status}; }}");
+                }
             }
+            if challenge {
+                // 418 is "I refuse to brew coffee": it says nothing to a client, and the
+                // `error_page` turns it into the one request the core needs to ask for the proof
+                // of work. The named location proxies to the core, which either lets a pass
+                // cookie through (it is the proxy anyway) or answers the challenge page.
+                line!("        error_page 418 = @guaita_challenge;");
+                line!("        location @guaita_challenge {{");
+                line!("            proxy_pass http://unix:{socket};");
+                line!("            proxy_http_version 1.1;");
+                line!(
+                    "            proxy_set_header X-Host-Id         {};",
+                    host.id
+                );
+                line!("            proxy_set_header X-Guaita-Challenge 1;");
+                line!("            proxy_set_header X-Real-IP         $remote_addr;");
+                line!("            proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;");
+                line!("            proxy_set_header X-Forwarded-Proto $scheme;");
+                line!("            proxy_set_header Upgrade           $http_upgrade;");
+                line!("            proxy_set_header Connection        $connection_upgrade;");
+                line!("            proxy_buffering off;");
+                line!("        }}");
+            }
+            // `burst` is the bucket nginx needs to reject instead of delaying, and it does not
+            // accept 0: without an extra allowance the floor is 1. `limit_req_status` is only
+            // allowed once per location, so both zones share it, together with the dry run: the
+            // switch is "measure, do not cut", and it means the same for every zone here.
+            let rate_zones = host.limits.rps > 0 || host.limits.profile_rps > 0;
+            let conn_zones = host.limits.connections > 0 || host.limits.profile_connections > 0;
             if host.limits.rps > 0 {
-                // `burst` is the bucket nginx needs to reject instead of delaying, and it does
-                // not accept 0: without an extra allowance the floor is 1.
                 line!(
                     "        limit_req zone=guaita_rl_{} burst={} nodelay;",
                     host.id,
                     host.limits.burst.max(1)
                 );
+            }
+            if host.limits.profile_rps > 0 {
+                line!(
+                    "        limit_req zone=guaita_prl_{} burst={} nodelay;",
+                    host.id,
+                    host.limits.profile_burst.max(1)
+                );
+            }
+            if rate_zones {
                 line!("        limit_req_status 429;");
                 if host.limits.dry_run {
                     line!("        limit_req_dry_run on;");
@@ -921,6 +1194,15 @@ impl NginxConfig {
                     host.id,
                     host.limits.connections
                 );
+            }
+            if host.limits.profile_connections > 0 {
+                line!(
+                    "        limit_conn guaita_pcl_{} {};",
+                    host.id,
+                    host.limits.profile_connections
+                );
+            }
+            if conn_zones {
                 line!("        limit_conn_status 429;");
             }
             if host.forward_auth.enabled() {
@@ -1153,7 +1435,7 @@ impl NginxConfig {
                             line!("{extra}");
                         }
                     } else {
-                        let pass = if host.balanced() {
+                        let pass = if poolable(host) {
                             format!("http://{}", host.pool_name())
                         } else {
                             host.upstream.clone()
@@ -1349,6 +1631,10 @@ impl NginxConfig {
         }
 
         let tmp = self.conf_path.with_extension("conf.tmp");
+        // The marker goes in the rendered file and travels back through the running master: this
+        // is the only proof that the process accepted what `-t` approved.
+        let token = crate::profile::new_id();
+        let rendered = rendered.replace(VERSION_MARKER, &token);
         std::fs::write(&tmp, &rendered).map_err(|e| e.to_string())?;
 
         if let Err(stderr) = run_nginx_t(&tmp) {
@@ -1370,12 +1656,29 @@ impl NginxConfig {
         {
             let mut state = self.state.lock().unwrap();
             state.generation += 1;
-            state.last_error = reload.err();
+            state.last_error = reload.as_ref().err().cloned();
             state.server_blocks = blocks;
             state.last_applied_ms = Some(now_ms());
             state.conf_path = self.conf_path.display().to_string();
             state.banned_ips = self.bans_map_count();
             state.host_errors.clear();
+            state.served_version = None;
+            match &reload {
+                // A signal was sent: only the running master can tell whether it took.
+                Ok(true) => {
+                    state.expected_version = Some(token);
+                    state.reload_error = None;
+                }
+                // Nothing to signal (nginx is not up yet): no verdict to wait for.
+                Ok(false) => {
+                    state.expected_version = None;
+                    state.reload_error = None;
+                }
+                Err(error) => {
+                    state.expected_version = None;
+                    state.reload_error = Some(error.clone());
+                }
+            }
         }
         // `status()` fills in version and running, which do not live in the stored state.
         Ok(self.status())
@@ -1383,23 +1686,53 @@ impl NginxConfig {
 
     /// Writes the bans map and reloads, with the same pipeline as the config: `.tmp` ->
     /// `nginx -t` on the live config -> `rename` -> reload. With no changes it touches nothing.
-    pub fn apply_bans(&self, ips: &[String]) -> Result<Option<State>, String> {
+    pub fn apply_bans(
+        &self,
+        ips: &[String],
+        profiles: &[String],
+        challenges: &[String],
+    ) -> Result<Option<State>, String> {
         self.ensure_bans_map();
-        let path = self.bans_map_path();
-        let content = bans_map_text(ips);
-        if std::fs::read_to_string(&path).unwrap_or_default() == content {
+        let files = [
+            (self.bans_map_path(), bans_map_text(ips)),
+            (self.profiles_map_path(), profiles_map_text(profiles)),
+            (self.challenge_map_path(), challenge_map_text(challenges)),
+        ];
+        // What changed and what did not: the lists are rewritten together or not at all, so one
+        // `nginx -t` covers the three and the reload is a single one.
+        let mut changed: Vec<(std::path::PathBuf, String)> = Vec::new();
+        for (path, content) in files {
+            if std::fs::read_to_string(&path).unwrap_or_default() != content {
+                changed.push((path, content));
+            }
+        }
+        if changed.is_empty() {
             self.state.lock().unwrap().banned_ips = ips.len();
             return Ok(None);
         }
-        let tmp = path.with_extension("map.tmp");
-        std::fs::write(&tmp, &content).map_err(|err| err.to_string())?;
+        let mut written: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+        for (path, content) in &changed {
+            let tmp = path.with_extension("map.tmp");
+            if let Err(err) = std::fs::write(&tmp, content) {
+                for (_, tmp) in &written {
+                    std::fs::remove_file(tmp).ok();
+                }
+                std::fs::remove_file(&tmp).ok();
+                return Err(err.to_string());
+            }
+            written.push((path.clone(), tmp));
+        }
         if let Err(stderr) = run_nginx_t(&self.conf_path) {
-            std::fs::remove_file(&tmp).ok();
+            for (_, tmp) in &written {
+                std::fs::remove_file(tmp).ok();
+            }
             let message = summarize_stderr(&stderr);
             self.set_error(&message, None);
             return Err(message);
         }
-        std::fs::rename(&tmp, &path).map_err(|err| err.to_string())?;
+        for (path, tmp) in &written {
+            std::fs::rename(tmp, path).map_err(|err| err.to_string())?;
+        }
         let reload = self.reload_running();
         {
             let mut state = self.state.lock().unwrap();
@@ -1454,11 +1787,13 @@ impl NginxConfig {
         failures
     }
 
-    fn reload_running(&self) -> Result<(), String> {
+    /// Signals the running master, if there is one. `Ok(false)` means there was nothing to
+    /// signal (no pid file, or a stale one that no longer belongs to nginx).
+    fn reload_running(&self) -> Result<bool, String> {
         let pid = std::fs::read_to_string(self.pid_path()).unwrap_or_default();
         let pid = pid.trim().to_string();
         if pid.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         // A hard kill (SIGKILL from a container manager) leaves the pid file behind, and inside a
         // fresh container that number already belongs to somebody else: the entrypoint is PID 1
@@ -1468,9 +1803,49 @@ impl NginxConfig {
         if !is_nginx(&pid) {
             tracing::warn!(pid = %pid, "stale nginx pid file, nothing to reload");
             let _ = std::fs::remove_file(self.pid_path());
-            return Ok(());
+            return Ok(false);
         }
-        run_nginx(&["-s", "reload", "-c"], &self.conf_path)
+        run_nginx(&["-s", "reload", "-c"], &self.conf_path).map(|_| true)
+    }
+
+    /// Waits for the running master to serve the generation that was just written down.
+    ///
+    /// `nginx -t` proves the file is valid; only the running process can refuse it — a port that
+    /// is already bound, a certificate that will not load at run time. Without this check the
+    /// panel said "saved" while the old configuration kept serving.
+    pub async fn confirm_reload(&self) {
+        let (token, port) = {
+            let state = self.state.lock().unwrap();
+            (state.expected_version.clone(), self.admin_port)
+        };
+        let Some(token) = token else { return };
+        let deadline = std::time::Instant::now() + CONFIRM_RELOAD_TIMEOUT;
+        loop {
+            if running_version(port).await.as_deref() == Some(token.as_str()) {
+                let mut state = self.state.lock().unwrap();
+                // A newer apply may have taken over while this one was polling.
+                if state.expected_version.as_deref() == Some(token.as_str()) {
+                    state.served_version = Some(token);
+                    state.reload_error = None;
+                }
+                return;
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        let mut state = self.state.lock().unwrap();
+        if state.expected_version.as_deref() != Some(token.as_str()) {
+            return;
+        }
+        let message = "nginx did not take the new configuration; the previous one is still being \
+                       served"
+            .to_string();
+        state.reload_error = Some(message.clone());
+        state.last_error = Some(message.clone());
+        drop(state);
+        tracing::warn!("{message}");
     }
 
     fn set_error(&self, message: &str, host: Option<(String, String)>) {
@@ -1520,6 +1895,42 @@ fn bans_map_text(ips: &[String]) -> String {
     let mut out = String::from("# generated by guaita — blocked IPs (batched reload)\n");
     for ip in list {
         out.push_str(ip);
+        out.push_str(" 1;\n");
+    }
+    out
+}
+
+/// `geo` contents for the addresses on a challenge. Same validation as the bans map: an entry
+/// with spaces or newlines would be configuration injection.
+fn challenge_map_text(ips: &[String]) -> String {
+    let mut list: Vec<&str> = ips
+        .iter()
+        .map(|ip| ip.trim())
+        .filter(|ip| ip.parse::<std::net::IpAddr>().is_ok())
+        .collect();
+    list.sort_unstable();
+    list.dedup();
+    let mut out = String::from("# generated by guaita — addresses on a challenge\n");
+    for ip in list {
+        out.push_str(ip);
+        out.push_str(" 1;\n");
+    }
+    out
+}
+
+/// `map` contents for the banned visitor ids. Only the id is written: the map is not a place to
+/// store the signature, and nginx extracts the id from the cookie with a `map` regex.
+fn profiles_map_text(ids: &[String]) -> String {
+    let mut list: Vec<&str> = ids
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .collect();
+    list.sort_unstable();
+    list.dedup();
+    let mut out = String::from("# generated by guaita — blocked visitor ids (batched reload)\n");
+    for id in list {
+        out.push_str(id);
         out.push_str(" 1;\n");
     }
     out
@@ -1587,6 +1998,54 @@ fn clean_stderr(text: &str) -> String {
 fn line_number(text: &str) -> Option<usize> {
     let index = text.rfind(':')?;
     text[index + 1..].trim().parse().ok()
+}
+
+/// Placeholder the render writes where the generation marker goes. `apply_with` replaces it with a
+/// fresh token before the file is written, and the running master has to repeat it back.
+const VERSION_MARKER: &str = "GUAITA_PENDING_VERSION";
+
+/// How long a reload has to show up in the running master before the save is reported as not
+/// applied. A reload takes milliseconds; this is the patience for a busy box.
+const CONFIRM_RELOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Asks the running master which generation it is serving, through the administration port.
+///
+/// Raw HTTP on purpose: one request per save, the answer is a few bytes, and a client pool here
+/// would only be another thing to keep alive.
+async fn running_version(port: u16) -> Option<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let connect = tokio::net::TcpStream::connect(("127.0.0.1", port));
+    let mut stream = tokio::time::timeout(std::time::Duration::from_millis(1000), connect)
+        .await
+        .ok()?
+        .ok()?;
+    let request = format!(
+        "GET /_guaita/version HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    tokio::time::timeout(
+        std::time::Duration::from_millis(1500),
+        stream.write_all(request.as_bytes()),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let mut response = Vec::new();
+    tokio::time::timeout(
+        std::time::Duration::from_millis(1500),
+        stream.read_to_end(&mut response),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let text = String::from_utf8_lossy(&response);
+    if !text.starts_with("HTTP/1.1 200") && !text.starts_with("HTTP/1.0 200") {
+        return None;
+    }
+    let body = text.split_once("\r\n\r\n")?.1.trim();
+    if body.is_empty() {
+        return None;
+    }
+    Some(body.to_string())
 }
 
 fn run_nginx_t(conf: &Path) -> Result<(), String> {
@@ -1753,6 +2212,7 @@ mod tests {
             burst: 20,
             connections: 8,
             dry_run: true,
+            ..Default::default()
         };
         web.forward_auth = crate::hosts::ForwardAuth {
             url: "http://127.0.0.1:4181/verify".to_string(),
@@ -1789,6 +2249,60 @@ mod tests {
         assert!(text.contains("X-Client-Verify"));
         // The private ranges are not throttled: empty key in the map.
         assert!(text.contains("\"~^192\\.168\\.\" \"\";"));
+    }
+
+    #[test]
+    fn a_visitor_limit_gets_its_own_zone_and_key() {
+        let config = config();
+        let mut web = host("web", "web.local", "http://127.0.0.1:3000");
+        web.limits = crate::hosts::Limits {
+            rps: 50,
+            burst: 100,
+            connections: 20,
+            profile_rps: 6,
+            profile_burst: 12,
+            profile_connections: 4,
+            dry_run: false,
+        };
+        let text = config.render_config(&[web]);
+
+        // Its own key: the cookie, and empty for the local networks (the allowlist wins).
+        assert!(
+            text.contains("map \"$guaita_local:$guaita_profile_id\" $guaita_profile_limit_key {"),
+            "{text}"
+        );
+        assert!(text.contains("\"~^0:.+$\" $guaita_profile_id;"), "{text}");
+        assert!(
+            text.contains(
+                "limit_req_zone $guaita_profile_limit_key zone=guaita_prl_web:10m rate=6r/s;"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("limit_conn_zone $guaita_profile_limit_key zone=guaita_pcl_web:10m;"),
+            "{text}"
+        );
+        assert!(
+            text.contains("limit_req zone=guaita_prl_web burst=12 nodelay;"),
+            "{text}"
+        );
+        assert!(text.contains("limit_conn guaita_pcl_web 4;"), "{text}");
+        // Two zones, one status line: nginx takes `limit_req_status` once per location.
+        assert_eq!(
+            text.matches("\n        limit_req_status 429;").count(),
+            1,
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("\n        limit_conn_status 429;").count(),
+            1,
+            "{text}"
+        );
+        // No host serves the panel, so `$guaita_local` is only there for the limit key.
+        assert!(text.contains("geo $guaita_local {"), "{text}");
+        assert!(!text.contains("$guaita_panel_blocked"), "{text}");
+        // The traffic log now carries the cookie, which is what names a visitor from the log.
+        assert!(text.contains("\"vid\":\"$cookie_guaita_vid\""), "{text}");
     }
 
     #[test]
@@ -2009,6 +2523,45 @@ mod tests {
             ban_at > panel_at,
             "the if must land on the vhosts, not on the panel"
         );
+
+        // Profile bans: the id is read from the signed cookie, the map is absolute, and the cut
+        // happens in the same `server{}` as the address one.
+        assert!(
+            text.contains("map $cookie_guaita_vid $guaita_profile_id {"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\"~^v1\\.(?<guaita_vid>[0-9a-f]{32})\\.[0-9a-f]+$\" $guaita_vid;"),
+            "{text}"
+        );
+        assert!(
+            text.contains("map $guaita_profile_id $guaita_profile_blocked {"),
+            "{text}"
+        );
+        assert!(text.contains("/tmp/guaita-test/profiles.map"), "{text}");
+        assert!(
+            text.contains("if ($guaita_profile_blocked) { return 403; }"),
+            "{text}"
+        );
+        // A capture named `pid` collides with nginx's own variable and breaks the whole config.
+        assert!(!text.contains("(?<pid>"), "{text}");
+
+        // The challenge: 418 at the edge, the core behind a named location, the map in http{}.
+        assert!(text.contains("geo $guaita_challenged {"), "{text}");
+        assert!(text.contains("/tmp/guaita-test/challenge.map"), "{text}");
+        assert!(
+            text.contains("if ($guaita_challenged) { return 418; }"),
+            "{text}"
+        );
+        assert!(
+            text.contains("error_page 418 = @guaita_challenge;"),
+            "{text}"
+        );
+        assert!(text.contains("location @guaita_challenge {"), "{text}");
+        assert!(
+            text.contains("proxy_set_header X-Guaita-Challenge 1;"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2027,6 +2580,16 @@ mod tests {
         );
         assert!(
             text.contains("if ($guaita_panel_blocked) { return 403; }"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "map \"$guaita_profile_blocked:$guaita_local\" $guaita_panel_profile_blocked {"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("if ($guaita_panel_profile_blocked) { return 403; }"),
             "{text}"
         );
         // The ordinary host keeps the plain ban check.
@@ -2268,7 +2831,7 @@ mod tests {
         );
         assert!(
             !text.contains("proxy_pass http://127.0.0.1:3000;"),
-            "{text}"
+            "the panel is served from disk, not proxied to the dev server: {text}"
         );
         assert!(
             text.contains("location = /admin { return 301 /admin/; }"),
@@ -2366,7 +2929,7 @@ mod tests {
         // Same set (in a different order): nothing to apply and no nginx to invoke.
         assert!(
             nginx
-                .apply_bans(&["1.2.3.4".to_string()])
+                .apply_bans(&["1.2.3.4".to_string()], &[], &[])
                 .expect("no changes")
                 .is_none()
         );
@@ -2401,6 +2964,120 @@ mod tests {
         assert!(text.contains("server 10.0.0.6:3000;"), "{text}");
         assert!(text.contains("server 10.0.0.7:8443 backup;"), "{text}");
         assert!(text.contains("proxy_pass http://guaita_multi;"), "{text}");
+    }
+
+    #[test]
+    fn a_country_policy_cuts_before_the_upstream() {
+        let mut web = host("web", "web.local", "");
+        web.countries = crate::hosts::CountryPolicy {
+            mode: CountryMode::Block,
+            list: vec!["ru".into(), "CN".into()],
+            action: CountryAction::Block,
+        };
+        let (text, _) = config().render(&[web]);
+        // One table for everybody, written by the core from the loaded ranges.
+        assert!(text.contains("    geo $guaita_country {"), "{text}");
+        assert!(text.contains("/tmp/guaita-test/countries.map"), "{text}");
+        assert!(
+            text.contains("    map $guaita_country $guaita_country_0_hit {"),
+            "{text}"
+        );
+        // Normalized to upper case by `normalize_countries`, which the API runs on save.
+        assert!(text.contains("        CN 1;"), "{text}");
+        assert!(text.contains("        RU 1;"), "{text}");
+        assert!(
+            text.contains(
+                "    map \"${guaita_country_0_hit}$guaita_acme_path\" $guaita_country_0_cut {"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("        if ($guaita_country_0_cut) { return 403; }"),
+            "{text}"
+        );
+        // The certificate authority validates from wherever it likes: never gated.
+        assert!(
+            text.contains("    map $request_uri $guaita_acme_path {"),
+            "{text}"
+        );
+        assert!(
+            text.contains(r"        ~^/\.well-known/acme-challenge/ 1;"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_allow_list_fails_closed_and_can_send_the_challenge() {
+        let mut web = host("web", "web.local", "");
+        web.countries = crate::hosts::CountryPolicy {
+            mode: CountryMode::Allow,
+            list: vec!["ES".into()],
+            action: CountryAction::Challenge,
+        };
+        let (text, _) = config().render(&[web]);
+        // An address the table does not cover is outside an allow-list.
+        assert!(text.contains("        default 1;"), "{text}");
+        assert!(text.contains("        ES 0;"), "{text}");
+        assert!(
+            text.contains("        if ($guaita_country_0_cut) { return 418; }"),
+            "{text}"
+        );
+        assert!(
+            text.contains("        error_page 418 = @guaita_challenge;"),
+            "the challenge needs the named location: {text}"
+        );
+    }
+
+    #[test]
+    fn a_host_without_a_country_policy_emits_no_map() {
+        let (text, _) = config().render(&[host("web", "web.local", "")]);
+        assert!(!text.contains("geo $guaita_country"), "{text}");
+        assert!(!text.contains("guaita_acme_path"), "{text}");
+    }
+
+    #[test]
+    fn the_admin_port_answers_which_configuration_is_served() {
+        let (text, _) = config().render(&[host("web", "web.local", "")]);
+        assert!(text.contains("location = /_guaita/version {"), "{text}");
+        assert!(
+            text.contains("GUAITA_PENDING_VERSION"),
+            "the render carries the marker that `apply` replaces: {text}"
+        );
+        assert!(
+            text.contains("            allow 127.0.0.1;"),
+            "the marker is loopback only: {text}"
+        );
+    }
+
+    #[test]
+    fn every_host_that_nginx_proxies_itself_gets_an_upstream_to_reuse() {
+        let mut web = host("web", "web.local", "");
+        web.inspect = false;
+        let (text, _) = config().render(&[web]);
+        assert!(text.contains("upstream guaita_web {"), "{text}");
+        assert!(text.contains("server 127.0.0.1:3000;"), "{text}");
+        assert!(
+            text.contains("keepalive 32;"),
+            "an upstream with no keepalive reconnects on every request: {text}"
+        );
+        assert!(text.contains("proxy_pass http://guaita_web;"), "{text}");
+        // The pool is what makes it cheap; without this header nginx keeps sending
+        // `Connection: close` and the pool is never used.
+        assert!(text.contains("        ''      \"\";"), "{text}");
+        assert!(text.contains("        default upgrade;"), "{text}");
+    }
+
+    #[test]
+    fn a_target_with_a_path_is_proxied_directly_because_a_pool_cannot_carry_it() {
+        let mut web = host("web", "web.local", "");
+        web.inspect = false;
+        web.upstream = "http://127.0.0.1:3000/base".to_string();
+        let (text, _) = config().render(&[web]);
+        assert!(!text.contains("upstream guaita_web"), "{text}");
+        assert!(
+            text.contains("proxy_pass http://127.0.0.1:3000/base;"),
+            "{text}"
+        );
     }
 
     #[test]

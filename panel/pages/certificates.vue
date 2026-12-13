@@ -47,6 +47,8 @@ function status(row: CertificateRow) {
   const days = row.days_left ?? 0;
   if (days < 0) return { variant: "danger" as const, label: t("certificates.expired") };
   if (days <= 30) return { variant: "warning" as const, label: t("certificates.days", { n: days }) };
+  // The self-signed one is valid until 4096: a six-digit countdown is not a status.
+  if (days > 3650) return { variant: "success" as const, label: t("certificates.longLived") };
   return { variant: "success" as const, label: t("certificates.days", { n: days }) };
 }
 
