@@ -708,25 +708,27 @@ function setAlertPercent(value: number) {
       </STabPane>
 
       <STabPane name="about" :active="tab === 'about'" class="pane">
-        <section class="grid">
-          <AppPanel :title="$t('settings.tabAbout')" :subtitle="$t('settings.product')">
-            <dl v-if="health" class="facts">
-              <dt>{{ $t("settings.status") }}</dt>
-              <dd>
-                <STag :variant="health.status === 'ok' ? 'success' : 'danger'">{{ health.status }}</STag>
-              </dd>
-              <dt>{{ $t("settings.version") }}</dt>
-              <dd>{{ health.name }} {{ health.version }}</dd>
-              <dt v-if="nginx">{{ $t("settings.nginxVersion") }}</dt>
-              <dd v-if="nginx">{{ (nginx.version ?? $t("settings.noData")).replace("nginx version: ", "") }}</dd>
-              <dt>{{ $t("settings.license") }}</dt>
-              <dd>{{ health.license }}</dd>
-              <dt>{{ $t("settings.uptime") }}</dt>
-              <dd>{{ uptime(health.uptime_s) }}</dd>
-            </dl>
-            <p v-else class="muted small">{{ loading ? $t("settings.querying") : $t("settings.noData") }}</p>
-          </AppPanel>
-        </section>
+        <AppPanel :title="$t('settings.tabAbout')" :subtitle="$t('settings.product')">
+          <div class="about-intro">
+            <AboutScene :active="tab === 'about'" :text="$t('settings.aboutIntro')" />
+            <GithubRepoCard class="about-repo" />
+          </div>
+          <dl v-if="health" class="facts">
+            <dt>{{ $t("settings.status") }}</dt>
+            <dd>
+              <STag :variant="health.status === 'ok' ? 'success' : 'danger'">{{ health.status }}</STag>
+            </dd>
+            <dt>{{ $t("settings.version") }}</dt>
+            <dd>{{ health.name }} {{ health.version }}</dd>
+            <dt v-if="nginx">{{ $t("settings.nginxVersion") }}</dt>
+            <dd v-if="nginx">{{ (nginx.version ?? $t("settings.noData")).replace("nginx version: ", "") }}</dd>
+            <dt>{{ $t("settings.license") }}</dt>
+            <dd>{{ health.license }}</dd>
+            <dt>{{ $t("settings.uptime") }}</dt>
+            <dd>{{ uptime(health.uptime_s) }}</dd>
+          </dl>
+          <p v-else class="muted small">{{ loading ? $t("settings.querying") : $t("settings.noData") }}</p>
+        </AppPanel>
       </STabPane>
     </STabs>
 
@@ -848,6 +850,21 @@ function setAlertPercent(value: number) {
 .facts dt { color: var(--s-text-secondary); }
 .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .facts code { font-family: var(--s-font-mono, ui-monospace, monospace); font-size: 12px; }
+
+/* About: the intro screen and the repository side by side, stacked when there is no room. */
+.about-intro {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 480px) minmax(0, 1fr);
+  align-items: stretch;
+  margin-bottom: 18px;
+}
+
+@media (max-width: 760px) {
+  .about-intro {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 
 /* Partition usage */
 .usage { display: grid; gap: 6px; margin-top: 14px; }
