@@ -18,6 +18,7 @@
   <a href="LICENSE"><img alt="License: GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue"></a>
   <a href="https://github.com/Jo3l/guaita/actions/workflows/tests.yml"><img alt="Tests workflow" src="https://github.com/Jo3l/guaita/actions/workflows/tests.yml/badge.svg"></a>
   <a href="https://github.com/Jo3l/guaita/actions/workflows/image.yml"><img alt="Image build workflow" src="https://github.com/Jo3l/guaita/actions/workflows/image.yml/badge.svg"></a>
+  <a href="https://jo3l.github.io/guaita/"><img alt="Official website" src="https://img.shields.io/badge/website-jo3l.github.io%2Fguaita-2dd4bf"></a>
 </p>
 
 **Guaita** (Catalan for *lookout*, as in *torre de guaita*, watchtower) is a **managed reverse
@@ -30,6 +31,9 @@ The point is not another YAML file: it is **seeing** what goes through your prox
 it. Each host can be inspected (with response capture bounded per flow), attack traffic can be
 blocked by rules with a dry-run mode, and blocked clients are banned in the core and in nginx at
 the same time, without a reload storm.
+
+**Website:** <https://jo3l.github.io/guaita/> — the product pages and the documentation, rendered from
+`site/`.
 
 > **Status:** early but usable (v0.1.1). Proxying, ACME, rules, bans, access lists, TCP/UDP streams,
 > 2FA, Cloudflare Tunnel, HTTP/2, gzip, rate limits, forward auth and client certificates are
@@ -141,6 +145,7 @@ Everything that can be decided per site is, instead of a global switch:
 
 | Document | Contents |
 |---|---|
+| [Official website](https://jo3l.github.io/guaita/) | Features, the inspector, the router and enterprise pages, documentation and benchmarks, as HTML |
 | [`docs/deployment.md`](docs/deployment.md) | Production image, RouterOS (32-bit ARM), variables, `/data`, upgrades |
 | [`docs/REPORT.md`](docs/REPORT.md) | Report: requirements, analysis of the field, architecture, risks |
 | [`docs/adr/`](docs/adr) | Architecture decisions with the alternatives that were discarded |
