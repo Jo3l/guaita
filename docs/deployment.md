@@ -63,6 +63,46 @@ built natively under QEMU like the rest.
 /ip/firewall/nat/add chain=dstnat protocol=tcp dst-port=80,443 action=dst-nat to-addresses=172.20.0.2
 ```
 
+### Throughput on a weak CPU
+
+A container on a router has no NIC of its own: every byte crosses a `veth` — the CPU copies it twice
+— and on a TLS host it is encrypted and decrypted there as well. The ports are not the limit, and
+neither is the switch fabric between them: the CPU is, once it has to look at the bytes.
+
+Measured on a L009UiGS-2HaxD (2× Cortex-A53 at 800 MHz, 512 MB) with Guaita as a container, a client
+on the same gigabit LAN and a 31 MB file — the same file in every row:
+
+| Path | Throughput |
+| --- | --- |
+| nginx serving a static file — no TLS, no proxy | 482 Mbps |
+| Host with TLS, one connection, HTTP/1.1 | 134–142 Mbps |
+| Host with TLS, one connection, HTTP/2 | 83–95 Mbps |
+| Host with TLS, six connections in parallel | 126 Mbps in total |
+| Upload through a TLS host | 173 Mbps |
+| The same download with Guaita out of the path | LAN speed |
+
+The gap is the CPU, in three shapes:
+
+- **TLS is the expensive half.** It is paid per connection, on one core, in both directions; the
+  handshake alone costs about 11 ms. A host with a certificate lands an order of magnitude below a
+  plain static file.
+- **HTTP/2 is slower than HTTP/1.1 here** — 83–95 against 134–142 Mbps on a single connection, and
+  six parallel HTTP/2 connections only reached 126 Mbps between them. Multiplexing and header
+  compression are bookkeeping an 800 MHz core cannot afford for the same bytes. On a two-core unit,
+  `http2` off in the host is worth trying.
+- **More connections do not scale it.** Two slow cores, and TLS pins each connection to one of them:
+  the aggregate flattens at about the figure of a single connection.
+
+With `inspect: on` the body also crosses the core, so these figures are the optimistic end. They come
+from `curl` against a real installation, not from the harness in `docs/bench/` (that one measures a
+server; the two are not comparable).
+
+Extrapolated, not measured: a four-core Cortex-A72 at 1.4 GHz (RB5009UG+S+IN) should land around
+600–700 Mbps per connection, and there the gigabit port rather than the CPU would cap the
+aggregate. If a host has to carry a gigabit under TLS, run Guaita beside the application and leave
+the router forwarding ports; the router is the right place for the panel, a handful of home
+services and low-traffic sites.
+
 ## Environment variables
 
 | Variable | Image default | What for |

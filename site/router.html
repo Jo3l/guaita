@@ -85,6 +85,54 @@
     </section>
 
     <section>
+      <h2 id="throughput">What the CPU can actually push</h2>
+      <p>These boards are routers, not servers, and a container has no network card of its own: every
+      byte is copied by the CPU across the <code>veth</code>, and on a TLS host it is encrypted and
+      decrypted there too. The ports are not the limit — a gigabit port delivers a gigabit — and
+      neither is the switch fabric between them: the CPU is, once it has to look at the bytes.</p>
+      <p>Measured on a L009UiGS-2HaxD (2× Cortex-A53 at 800 MHz, 512 MB) with Guaita as a container,
+      a client on the same gigabit LAN and a 31 MB file — the same file in every row:</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Path</th><th scope="col">Throughput</th></tr></thead>
+          <tbody>
+            <tr><td>nginx serving a static file — no TLS, no proxy</td><td><strong>482 Mbps</strong></td></tr>
+            <tr><td>Host with TLS, one connection, HTTP/1.1</td><td><strong>134–142 Mbps</strong></td></tr>
+            <tr><td>Host with TLS, one connection, HTTP/2</td><td><strong>83–95 Mbps</strong></td></tr>
+            <tr><td>Host with TLS, six connections in parallel</td><td><strong>126 Mbps</strong> in total</td></tr>
+            <tr><td>Upload through a TLS host</td><td><strong>173 Mbps</strong></td></tr>
+            <tr><td>The same download with Guaita out of the path</td><td>LAN speed</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Three things explain the gap, and all three are the CPU:</p>
+      <ul>
+        <li><strong>TLS is the expensive half.</strong> It is paid per connection, on one core, in
+        both directions, and the handshake alone costs about 11 ms. That is why a host with a
+        certificate lands an order of magnitude below a plain static file.</li>
+        <li><strong>HTTP/2 measured slower than HTTP/1.1</strong> — 83–95 against 134–142 Mbps on a
+        single connection, and six parallel HTTP/2 connections only reached 126 Mbps between them.
+        Multiplexing and header compression are bookkeeping an 800 MHz core cannot afford for the
+        same bytes. On a two-core unit, turning <code>http2</code> off in the host is worth trying.</li>
+        <li><strong>More connections do not scale it.</strong> There are two slow cores, and TLS pins
+        each connection to one of them; the aggregate flattens at about the same figure as a single
+        connection.</li>
+      </ul>
+      <p>Two cores at 800 MHz is the floor of the range, and it is enough for the panel, a handful of
+      home services and a site with modest traffic. It is not enough for a media server, and it will
+      not pass a speedtest at the speed of the line. The same test extrapolates to roughly
+      600–700 Mbps per connection on a four-core Cortex-A72 at 1.4 GHz (an RB5009UG+S+IN) — clock and
+      instructions per cycle, not a measurement: we have not run it on that board.</p>
+      <p>If what you need is a gigabit under TLS, run Guaita beside the application — a small x86 box,
+      a Pi 4 or 5, any desktop — and leave the router forwarding ports. If what you want is one box
+      that does the whole job for a household, this is that box, at these speeds.</p>
+      <p>These figures come from <code>curl</code> against a real installation with the inspector
+      off: with <code>inspect: on</code> the body also crosses the core, so they are the optimistic
+      end. The <a href="benchmarks.html">benchmarks page</a> describes the harness behind the server
+      figures and is not comparable with these.</p>
+    </section>
+
+    <section>
       <h2 id="network">1. Give it a network</h2>
       <p>RouterOS does not offer host networking to containers. Create a virtual interface on the LAN
       bridge and give the container an address of its own.</p>
