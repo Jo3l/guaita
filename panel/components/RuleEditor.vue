@@ -53,7 +53,12 @@ const actions = [
 
 const current = computed(() => actions.find((action) => action.kind === draft.value.kind) ?? actions[0]);
 const isDom = computed(() => draft.value.kind === "dom");
-/** Blocking, answering, redirecting and rewriting need the core in the path (`inspect: on`). */
+/**
+ * The kind decides whether the core has to be in the path: blocking, answering, redirecting and
+ * rewriting do. A ban does not — both scopes are decided from the traffic log — but a ban that names
+ * a visitor still needs the cookie, and only the core issues it, on hosts with inspection on. There
+ * it can only challenge the address, so the warning is about the cookie and not about the log.
+ */
 const needsInspection = computed(
   () =>
     kindNeedsInspection(draft.value.kind) ||

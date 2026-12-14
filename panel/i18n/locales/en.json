@@ -321,7 +321,7 @@
     "actionsPickerEmpty": "Every library action is already active on this host.",
     "actionsConfigure": "Configure",
     "actionsRemove": "Remove from this host",
-    "actionsInspectOff": "Inspection is off on this host: nginx goes straight to the upstream. Banning by IP and logging keep working because they read nginx's log; blocking, answering, redirecting, rewriting and banning by visitor need inspection and stay inactive here.",
+    "actionsInspectOff": "Inspection is off on this host: nginx goes straight to the upstream. Banning by IP and logging keep working because they read nginx's log; blocking, answering, redirecting and rewriting need inspection and stay inactive here. A ban by visitor has no cookie to name on this host either — only the core issues it — so it challenges the address instead of banning anyone.",
     "actionsPinned": "Fixed to this host from the library; they run without activation here.",
     "actionsEffective": "Runs with these parameters on this host.",
     "response": "Response",
@@ -502,7 +502,6 @@
     "badgeCountry": "Countries {codes}",
     "badgeCountryTitle": "Country policy",
     "countriesTitle": "Countries",
-    "countriesHint": "An IP-range table per country, to block or challenge by origin.",
     "maxBodyInheritHint": "0 inherits the host's limit; set one only to change it for this path."
   },
   "access": {
@@ -1097,7 +1096,7 @@
     "scopeIp": "IP address",
     "scopeProfile": "Visitor (cookie)",
     "scopeIpHelp": "Cuts the address. The right tool for what looks like a machine (exploits, scanners, malformed requests), where a person never walks those paths. Behind a NAT it cuts everyone sharing the IP.",
-    "scopeProfileHelp": "Cuts the visitor's signed cookie, not the address: the neighbours behind the same NAT keep browsing and the ban follows the browser even when it changes IP. Needs inspection on, and a client that drops cookies cannot be named at all.",
+    "scopeProfileHelp": "Cuts the visitor's signed cookie, not the address: the neighbours behind the same NAT keep browsing and the ban follows the browser even when it changes IP. Only the core issues that cookie, on hosts with inspection on; without it there is nobody to name, and that address is asked to solve the challenge instead of being cut.",
     "colVisitor": "Visitor",
     "colSeenFrom": "Seen from",
     "profilesTitle": "Bans by visitor",
@@ -1107,7 +1106,9 @@
     "challengesTitle": "Challenges in progress",
     "challengesSub": "Addresses asked for a proof instead of a ban: they land here when a rule cannot name the visitor (no cookie). A browser solves it in under a second and moves on; a script that only fires requests does not. They never leave this server and expire on their own.",
     "emptyChallenges": "No address on a challenge",
-    "liftChallenge": "Lift"
+    "liftChallenge": "Lift",
+    "scopeIpShort": "IP",
+    "scopeProfileShort": "visitor"
   },
   "firewall": {
     "title": "Firewall",

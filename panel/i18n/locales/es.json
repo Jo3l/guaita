@@ -321,7 +321,7 @@
     "actionsPickerEmpty": "Todas las acciones de la biblioteca ya están activas en este host.",
     "actionsConfigure": "Configurar",
     "actionsRemove": "Quitar de este host",
-    "actionsInspectOff": "La inspección está apagada en este host: nginx va directo al upstream. Banear por IP y registrar siguen funcionando porque leen el log de nginx; bloquear, responder, redirigir, reescribir y banear por visitante necesitan inspección y aquí quedan inactivos.",
+    "actionsInspectOff": "La inspección está apagada en este host: nginx va directo al upstream. Banear por IP y registrar siguen funcionando porque leen el log de nginx; bloquear, responder, redirigir y reescribir necesitan inspección y aquí quedan inactivos. Un ban por visitante tampoco tiene cookie que nombrar aquí —solo la emite el core— así que pide el reto a la dirección en vez de banear a nadie.",
     "actionsPinned": "Fijadas a este host desde la biblioteca; se ejecutan sin activarlas aquí.",
     "actionsEffective": "Se ejecuta con estos parámetros en este host.",
     "response": "Respuesta",
@@ -502,7 +502,6 @@
     "badgeCountry": "Países {codes}",
     "badgeCountryTitle": "Política por país",
     "countriesTitle": "Países",
-    "countriesHint": "Una tabla de rangos IP por país, para bloquear o retar por procedencia.",
     "maxBodyInheritHint": "0 hereda el límite del host; ponlo solo para cambiarlo en esta ruta."
   },
   "access": {
@@ -1097,7 +1096,7 @@
     "scopeIp": "Dirección IP",
     "scopeProfile": "Visitante (cookie)",
     "scopeIpHelp": "Corta la dirección. Es lo correcto para lo que huele a máquina (exploits, scanners, peticiones malformadas), donde el humano no pisa esas rutas. Detrás de un NAT corta a todos los que comparten la IP.",
-    "scopeProfileHelp": "Corta la cookie firmada del visitante, no la dirección: los vecinos del mismo NAT siguen navegando y el ban sigue al navegador aunque cambie de IP. Necesita inspección activada, y a un cliente que descarta cookies no hay forma de nombrarlo.",
+    "scopeProfileHelp": "Corta la cookie firmada del visitante, no la dirección: los vecinos del mismo NAT siguen navegando y el ban sigue al navegador aunque cambie de IP. La cookie solo la emite el core en hosts con inspección activada; sin ella no hay a quién nombrar y a esa dirección se le pide el reto en vez de cortarla.",
     "colVisitor": "Visitante",
     "colSeenFrom": "Visto desde",
     "profilesTitle": "Bans por visitante",
@@ -1107,7 +1106,9 @@
     "challengesTitle": "Retos en curso",
     "challengesSub": "Direcciones a las que se pide una prueba en vez de banearlas: se quedan ahí cuando una regla no puede nombrar al visitante (sin cookie). Un navegador la resuelve en menos de un segundo y sigue; un script que solo dispara peticiones no. No salen de este servidor y caducan solos.",
     "emptyChallenges": "Ninguna dirección en un reto",
-    "liftChallenge": "Levantar"
+    "liftChallenge": "Levantar",
+    "scopeIpShort": "IP",
+    "scopeProfileShort": "visitante"
   },
   "firewall": {
     "title": "Firewall",
