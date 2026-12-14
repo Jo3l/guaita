@@ -1,9 +1,9 @@
 # Guaita — the public site
 
-Static site for the project: plain HTML5, one stylesheet, one small script. There is no build step,
-no framework, no package manager, no analytics and no request to any third-party host. It works from
-`file://`, from a LAN web server, or from GitHub Pages, offline — the two typefaces ship inside
-`assets/fonts/` rather than being fetched from a font CDN.
+Static site for the project: plain HTML5, one stylesheet and a few small first-party scripts. There
+is no build step, no framework, no package manager, no analytics and no request to any third-party
+host. It works from `file://`, from a LAN web server, or from GitHub Pages, offline — the two
+typefaces ship inside `assets/fonts/` rather than being fetched from a font CDN.
 
 ## Typefaces
 
@@ -85,6 +85,7 @@ site/
     ├── styles.css        the only stylesheet
     ├── site.js           menu + benchmark table, nothing else
     ├── hero-canvas.js    the animated halftone band behind the landing hero
+    ├── header-glass.js   the header's refraction: builds the SVG displacement filter
     ├── fonts/            Inter + Outfit variable woff2 (latin) and their OFL notices
     ├── bench.json        results, written by the benchmark harness
     ├── favicon.svg       the eye of the g, alone: the mark of the collapsed sidebar
@@ -138,6 +139,37 @@ sits under a paragraph or next to a form.
   set, and thins the lattice out if frames start costing more than ~25 ms.
 - Without JavaScript the canvas is empty and the section's gradient shows: dark band, same layout,
   nothing broken.
+
+## The header's glass
+
+Every page opens with the same bar: attached to the top and the sides, square, with a hairline under
+it (`border-bottom: 1px solid var(--border)`) and **no painted rim** — no inset highlights, no glow.
+What makes it glass is the filter and not a `backdrop-filter: blur()`: the blur smears, the filter
+moves pixels.
+
+- `assets/header-glass.js` is the panel's own engine (`panel/utils/hyalite.ts`, a port of hyalite
+  v0.3.0, MIT) with the cache and the watchers left out. It renders a displacement map for the bar's
+  exact box — R = x offset, G = y offset — with `filterUnits="userSpaceOnUse"`, so the offsets are
+  real pixels, builds the filter from it and points `--guaita-glass` at it. The map is rebuilt only
+  when the box changes (`ResizeObserver`, 120 ms debounce); one build is ~30 ms at 1400 px.
+- **The bend is wider than the panel's, and it is the whole point.** `bevel` 24 px — the width of
+  the band that bends — and `dispersion` 0.28 for the colour fringe at the edge. hyalite clamps the
+  bevel to the corner radius so a rounded pane never creases at its corners; this bar is square,
+  where that clamp would leave a 1 px band and no refraction at all, so the band is bounded by the
+  bar's own height and the direction field keeps the corner turning smoothly.
+- **The top edge does not bend.** The bar is glued to the viewport, so there is no backdrop above
+  it: bending there only stretched the tint into a bright band that read as a glow. The map fades
+  the displacement in over the first `bevel` px and leaves the bottom edge at full strength, which
+  is where the page actually flows in.
+- **The tint is `--snow` at 54 %, not the panel's 18 % of ink.** The landing hero is a dark band in
+  both schemes and it scrolls behind this bar; with a clearer pane the dark menu dropped to 3.4:1
+  over it. At 54 % the ink measures 5.2:1 against the darkest pixel of the backdrop (bar text
+  hidden, clip captured, PNG decoded) — lower it only with that measurement again.
+- **The refraction is Chromium-only.** Firefox reports support for `url()` in `backdrop-filter` and
+  paints the bar unfiltered; Safari keeps the blur and drops the filter. The stylesheet therefore
+  declares `blur(3px)` first and the filter second, and a browser without `backdrop-filter` at all
+  gets the opaque snow bar. Without JavaScript the bar is a frosted strip — the effect is a finish,
+  never the thing that makes the header usable.
 
 ## The images
 

@@ -270,13 +270,42 @@ section + section {
 
 /* ---- Header ---------------------------------------------------------- */
 
+/* The bar is attached to the top and the sides — no inset, no rounding, no painted rim. What
+   makes it glass is the SVG filter `assets/header-glass.js` builds for its exact box: a
+   displacement map that bends the pixels of the page as they pass underneath, so the content
+   arrives inside the bar distorted on its last few pixels. (A `backdrop-filter: blur()` alone is
+   not that: it smears without moving anything.) The frost is the panel's own 3 px; the tint is a
+   share of `--snow` at 54 % and not the panel's 18 % of ink, because the landing hero is a dark
+   band in both schemes and scrolls behind this bar, where a dark tint over a dark band leaves the
+   dark menu unreadable. Engines that cannot run the filter (Firefox, Safari) keep the plain blur;
+   without `backdrop-filter` at all the bar goes back to a solid `--snow`. */
 .site-header {
   position: sticky;
   top: 0;
   z-index: 50;
-  background: color-mix(in srgb, var(--snow) 97%, transparent);
+  border: 0;
   border-bottom: 1px solid var(--border);
-  backdrop-filter: saturate(140%) blur(6px);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--snow) 54%, transparent);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  /* The frost is the filter's own feGaussianBlur, so it survives the displacement — a `blur()` in
+     this chain would be dropped. Engines without SVG backdrop filters keep the line above. */
+  backdrop-filter: var(--guaita-glass, blur(3px));
+}
+
+/* The filter graph lives here, out of the flow and out of the tab order. */
+.glass-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .site-header {
+    background: var(--snow);
+  }
 }
 
 .header-inner {
