@@ -100,6 +100,12 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   the allowlist wins, as in the rules). It emits `limit_req ... burst=max(1, burst) nodelay`
   (nginx rejects `burst=0`, and without `nodelay` it only queues) and `limit_conn`, both with
   **429**; `limit_req_dry_run` measures without cutting.
+- **A host accepts 10 MB of request body by default** (`DEFAULT_MAX_BODY_KIB`): nginx's own 1 MiB
+  answers an ordinary upload with a 413 before the app ever sees it, and a proxy that rejects the
+  body of a real app is not a default, it is a defect. `max_body_kib` overrides it per host, where
+  `0` means the default and not "unlimited"; a custom location left at `0` emits nothing and
+  inherits the host's, so raising the host is enough for a path that never asked for its own. The
+  knob's ceiling is 10 GiB.
 - **A limit can name the visitor too** (`limits.profile_*`): its own zones over
   `map "$guaita_local:$guaita_profile_id" $guaita_profile_limit_key`, so a house or a CGNAT behind
   one address gets a tight per-person rate while the per-IP one stays loose. The key is empty

@@ -398,7 +398,7 @@
     "sendTimeout": "Write (s)",
     "timeoutsHint": "0 keeps the default: 60 s to connect, 1 h to read (WebSockets) and 60 s to write.",
     "maxBody": "Body limit (MB)",
-    "maxBodyHint": "0 leaves nginx's 1 MB default. Bigger uploads get a 413.",
+    "maxBodyHint": "0 uses the 10 MB default. Bigger uploads get a 413.",
     "verifyTls": "Verify the app certificate",
     "verifyTlsHint": "For https:// destinations only. Turn it off for a self-signed app.",
     "upstreamSni": "App SNI",
@@ -502,7 +502,8 @@
     "badgeCountry": "Countries {codes}",
     "badgeCountryTitle": "Country policy",
     "countriesTitle": "Countries",
-    "countriesHint": "An IP-range table per country, to block or challenge by origin."
+    "countriesHint": "An IP-range table per country, to block or challenge by origin.",
+    "maxBodyInheritHint": "0 inherits the host's limit; set one only to change it for this path."
   },
   "access": {
     "title": "Access",

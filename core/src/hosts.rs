@@ -86,8 +86,10 @@ pub struct Location {
     pub options: UpstreamOptions,
 }
 
-/// How nginx talks to the upstream. Zero means "leave nginx's default alone" and is
-/// skipped in the render, so an empty struct keeps the generated config as before.
+/// How nginx talks to the upstream. Zero means "leave nginx's default alone" and is skipped in the
+/// render, so an empty struct keeps the generated config as before — with one exception:
+/// `max_body_kib` at 0 still emits the product default on a host (see `DEFAULT_MAX_BODY_KIB`),
+/// because nginx's own 1 MiB is not a usable answer for an app that receives uploads.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UpstreamOptions {
     /// `proxy_connect_timeout` in ms. 0 = nginx default (60 s).
@@ -99,7 +101,10 @@ pub struct UpstreamOptions {
     /// `proxy_send_timeout` in ms. 0 = nginx default (60 s).
     #[serde(default)]
     pub send_timeout_ms: u32,
-    /// `client_max_body_size` in KiB. 0 = nginx default (1 MiB).
+    /// `client_max_body_size` in KiB. 0 = the render's default, `DEFAULT_MAX_BODY_KIB` (10 MiB):
+    /// nginx's own 1 MiB answers an ordinary upload with a 413, and a proxy that rejects the body of
+    /// a real app is not a default, it is a defect. A custom location left at 0 emits nothing and
+    /// inherits whatever the host set.
     #[serde(default)]
     pub max_body_kib: u64,
     /// `false` accepts a self-signed or mismatched certificate on an `https://` upstream.
@@ -1133,6 +1138,12 @@ fn validate_locations(host: &Host) -> Result<(), String> {
 
 /// Timeouts above a day make no sense; the body cap keeps the panel from writing absurd values.
 const MAX_TIMEOUT_MS: u32 = 24 * 60 * 60 * 1000;
+/// What a host gets when it does not choose: 10 MiB. Big enough for an ordinary upload, small
+/// enough that a proxied app cannot be used to fill the disk with one request.
+pub const DEFAULT_MAX_BODY_KIB: u64 = 10 * 1024;
+
+/// Ceiling of the knob itself (10 GiB): past this the operator is asking for a file server, not a
+/// reverse proxy.
 const MAX_BODY_KIB: u64 = 10 * 1024 * 1024;
 
 fn validate_options(options: &UpstreamOptions, who: &str) -> Result<(), String> {

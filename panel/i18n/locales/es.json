@@ -398,7 +398,7 @@
     "sendTimeout": "Escritura (s)",
     "timeoutsHint": "0 mantiene el valor por defecto: 60 s para conectar, 1 h de lectura (WebSocket) y 60 s de escritura.",
     "maxBody": "Límite del cuerpo (MB)",
-    "maxBodyHint": "0 deja el límite de nginx (1 MB). Las subidas mayores reciben un 413.",
+    "maxBodyHint": "0 usa los 10 MB por defecto. Las subidas mayores reciben un 413.",
     "verifyTls": "Verificar el certificado de la app",
     "verifyTlsHint": "Solo para destinos https://. Apágalo si la app usa un certificado autofirmado.",
     "upstreamSni": "SNI de la app",
@@ -502,7 +502,8 @@
     "badgeCountry": "Países {codes}",
     "badgeCountryTitle": "Política por país",
     "countriesTitle": "Países",
-    "countriesHint": "Una tabla de rangos IP por país, para bloquear o retar por procedencia."
+    "countriesHint": "Una tabla de rangos IP por país, para bloquear o retar por procedencia.",
+    "maxBodyInheritHint": "0 hereda el límite del host; ponlo solo para cambiarlo en esta ruta."
   },
   "access": {
     "title": "Acceso",

@@ -129,7 +129,7 @@ function remove(index: number) {
         <p class="muted small">{{ $t("hosts.locationStripHelp") }}</p>
         <div class="advanced">
           <span class="advanced-title">{{ $t("hosts.locationAdvanced") }}</span>
-          <UpstreamOptionsForm v-model="draft.options" compact />
+          <UpstreamOptionsForm v-model="draft.options" compact inherit-body />
         </div>
         <SAlert v-if="error" variant="error">{{ error }}</SAlert>
         <div class="footer">

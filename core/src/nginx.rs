@@ -15,8 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::hosts::{
-    CountryAction, CountryMode, ForwardedHostMode, Header, Host, OriginMode, ResponseMode,
-    UpstreamOptions,
+    CountryAction, CountryMode, DEFAULT_MAX_BODY_KIB, ForwardedHostMode, Header, Host, OriginMode,
+    ResponseMode, UpstreamOptions,
 };
 use crate::logging::LogPrefs;
 
@@ -63,16 +63,29 @@ fn upstream_option_lines(options: &UpstreamOptions, target: &str, indent: &str) 
     out
 }
 
-/// `client_max_body_size` for a host or a location; 0 keeps nginx's own default.
-fn body_limit_lines(options: &UpstreamOptions, indent: &str) -> Vec<String> {
-    if options.max_body_kib == 0 {
-        Vec::new()
+/// The advanced snippet is the operator's own nginx. When it already sets the body limit the render
+/// must not add a second one — nginx answers `directive is duplicate` and the whole apply fails —
+/// and that line is exactly where somebody would have put the workaround for the old 1 MiB default.
+fn snippet_sets_body_limit(snippet: &str) -> bool {
+    snippet.lines().any(|line| {
+        let line = line.trim_start();
+        !line.starts_with('#') && line.starts_with("client_max_body_size")
+    })
+}
+
+/// `client_max_body_size` for a host or a location. 0 means `default_kib`: the product default for
+/// a host (10 MiB, because nginx's 1 MiB rejects an ordinary upload) and *nothing at all* for a
+/// location, which then inherits the `server` block's value instead of overriding it.
+fn body_limit_lines(options: &UpstreamOptions, default_kib: u64, indent: &str) -> Vec<String> {
+    let kib = if options.max_body_kib == 0 {
+        default_kib
     } else {
-        vec![format!(
-            "{indent}client_max_body_size {}k;",
-            options.max_body_kib
-        )]
+        options.max_body_kib
+    };
+    if kib == 0 {
+        return Vec::new();
     }
+    vec![format!("{indent}client_max_body_size {kib}k;")]
 }
 
 /// Extra request headers (proxy_set_header / grpc_set_header). Values are quoted so spaces work.
@@ -1076,7 +1089,12 @@ impl NginxConfig {
                     "        gzip_types text/plain text/css text/xml application/json application/javascript application/xml image/svg+xml;"
                 );
             }
-            for extra in body_limit_lines(&host.upstream_options, "        ") {
+            let body_default = if snippet_sets_body_limit(&host.snippet) {
+                0
+            } else {
+                DEFAULT_MAX_BODY_KIB
+            };
+            for extra in body_limit_lines(&host.upstream_options, body_default, "        ") {
                 line!("{extra}");
             }
             for extra in response_header_lines(&host.headers, "        ") {
@@ -1348,7 +1366,7 @@ impl NginxConfig {
                 line!("            proxy_set_header Upgrade           $http_upgrade;");
                 line!("            proxy_set_header Connection        $connection_upgrade;");
                 line!("            proxy_buffering off;");
-                for extra in body_limit_lines(&location.options, "            ") {
+                for extra in body_limit_lines(&location.options, 0, "            ") {
                     line!("{extra}");
                 }
                 for extra in upstream_option_lines(&location.options, target, "            ") {
@@ -2464,6 +2482,47 @@ mod tests {
             text.contains("add_header X-Frame-Options \"DENY\" always;"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_host_without_a_body_limit_gets_the_ten_mebibyte_default() {
+        let web = host("web", "web.local", "");
+        let text = config().render_config(&[web]);
+        assert!(
+            text.contains("client_max_body_size 10240k;"),
+            "a host that never chose a limit must not fall back to nginx's 1 MiB: {text}"
+        );
+    }
+
+    #[test]
+    fn a_location_that_leaves_the_body_limit_alone_inherits_the_hosts() {
+        let mut web = host("web", "web.local", "");
+        web.upstream_options.max_body_kib = 204_800; // 200 MiB on the host
+        web.locations = vec![crate::hosts::Location {
+            path: "/api".into(),
+            upstream: "http://10.0.0.9:8080".into(),
+            strip_prefix: false,
+            options: UpstreamOptions::default(),
+        }];
+        let text = config().render_config(&[web]);
+        assert_eq!(
+            text.matches("client_max_body_size").count(),
+            1,
+            "a location left at 0 must not emit its own directive: {text}"
+        );
+        assert!(text.contains("client_max_body_size 204800k;"), "{text}");
+    }
+
+    #[test]
+    fn a_snippet_that_sets_the_body_limit_is_not_duplicated() {
+        let web = host("web", "web.local", "client_max_body_size 64m;");
+        let text = config().render_config(&[web]);
+        assert_eq!(
+            text.matches("client_max_body_size").count(),
+            1,
+            "the snippet and the default must not both reach nginx: {text}"
+        );
+        assert!(text.contains("client_max_body_size 64m;"), "{text}");
     }
 
     #[test]

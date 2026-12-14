@@ -39,7 +39,9 @@
         />
       </SFormItem>
     </div>
-    <p class="hint">{{ $t("hosts.maxBodyHint") }}</p>
+    <p class="hint">
+      {{ $t(inheritBody ? "hosts.maxBodyInheritHint" : "hosts.maxBodyHint") }}
+    </p>
 
     <SFormItem :label="$t('hosts.verifyTls')">
       <SSwitch
@@ -81,8 +83,10 @@ const props = withDefaults(
     compact?: boolean;
     /** The host goes through the core: only some options reach the app. */
     inspect?: boolean;
+    /** A custom location that sets no body limit inherits the host's, it does not get the default. */
+    inheritBody?: boolean;
   }>(),
-  { compact: false, inspect: false },
+  { compact: false, inspect: false, inheritBody: false },
 );
 
 const emit = defineEmits<{ "update:modelValue": [value: UpstreamOptions] }>();
@@ -104,7 +108,17 @@ function setSeconds(field: "connect" | "read" | "send", value: number) {
   else patch({ send_timeout_ms: ms });
 }
 
-const bodyMb = computed(() => Math.round(props.modelValue.max_body_kib / 1024));
+/**
+ * 0 means "the default", and the default is not zero: a host gets 10 MB (nginx's own 1 MiB answers
+ * an ordinary upload with a 413), while a location inherits whatever the host set. The field shows
+ * what nginx will apply, not the raw stored 0.
+ */
+const DEFAULT_BODY_MB = 10;
+const bodyMb = computed(() =>
+  !props.inheritBody && props.modelValue.max_body_kib === 0
+    ? DEFAULT_BODY_MB
+    : Math.round(props.modelValue.max_body_kib / 1024),
+);
 
 function setBody(value: number) {
   patch({ max_body_kib: Math.max(0, Math.round(value)) * 1024 });

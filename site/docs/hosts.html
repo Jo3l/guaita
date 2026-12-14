@@ -183,6 +183,18 @@
       <pre><code>origin:          internal
 forwarded_host:  internal</code></pre>
 
+      <h2 id="body">Request bodies and uploads</h2>
+      <p>A host accepts request bodies up to <strong>10 MB</strong> by default. nginx's own default
+      is 1 MiB, which is small enough that an ordinary upload — a photo, a PDF, a form with an
+      attachment — is answered with <code>413 Request Entity Too Large</code> before the application
+      ever sees it. For that reason the render writes <code>client_max_body_size 10240k</code> on
+      every host. The field in the host's advanced options takes megabytes, and <code>0</code>
+      means the default, not "unlimited".</p>
+      <p>A custom location that leaves its own limit at <code>0</code> emits nothing and inherits
+      the host's, so raising the host covers it. The ceiling of the knob is 10 GiB, past which what
+      you want is a file server and not a reverse proxy. This limits the request only: it does not
+      cap the size of a response.</p>
+
       <h2 id="limits">Rate and connection limits</h2>
       <div class="table-wrap">
         <table>
