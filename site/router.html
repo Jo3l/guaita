@@ -67,7 +67,7 @@
           <tbody>
             <tr><td>RouterOS</td><td>7.4 or later, with the <code>container</code> package installed and enabled. MIPSBE devices cannot run containers.</td></tr>
             <tr><td>Architecture</td><td><code>arm</code> means 32-bit: the <code>arm/v7</code> variant of the tag. <code>arm64</code> and <code>x86_64</code> pull their own.</td></tr>
-            <tr><td>Storage</td><td>About 150 MB for the image plus whatever <code>/data</code> grows to. Reserve 1 GB, and put both on the disk, never on tmpfs.</td></tr>
+            <tr><td>Storage</td><td>About 200 MB for the image plus whatever <code>/data</code> grows to. Reserve 1 GB, and put both on the disk, never on tmpfs.</td></tr>
             <tr><td>Memory</td><td>Roughly 40 MB at rest for nginx and the core. 256 MB is comfortable; on 128 MB it fits but leaves little for anything else.</td></tr>
             <tr><td>Network</td><td>A <code>veth</code> on a bridge with its own address; the router does <code>dst-nat</code> for 80 and 443.</td></tr>
             <tr><td>Privileges</td><td>None. The container needs no devices and no extra capabilities.</td></tr>

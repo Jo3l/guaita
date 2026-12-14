@@ -46,7 +46,7 @@ built natively under QEMU like the rest.
 
 - `container` package installed and enabled (RouterOS 7.4 or later). The device must support it;
   MIPSBE models won't do.
-- **Storage**: the image takes ~150 MB on disk and `/data` grows with certificates, history and
+- **Storage**: the image takes ~200 MB on disk and `/data` grows with certificates, history and
   logs. Reserve 1 GB and mount `/data` on the disk, not on tmpfs.
 - **Memory**: the runtime at rest is ~40 MB (nginx + core). On 128 MB RAM machines it's tight;
   with 256 MB it fits, but don't put other containers on it as well.
