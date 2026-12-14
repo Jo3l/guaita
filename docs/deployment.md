@@ -432,13 +432,23 @@ A site with an audience in one country can cut the rest of the world without a W
 interpreter in the request path. It takes two pieces: a **table of ranges** you load, and a
 **per-host decision** that nginx resolves itself (`geo` + `map` + one `if`).
 
-The host's **Countries** card has three fields:
+The host's **Countries** card is a **list of policies**, up to eight, and each one decides on its
+own. That is what makes "block Russia, challenge Italy" a single host: block one list and ask the
+other for the proof of work, and the first cut wins for the address that matches both.
 
 | Field | Values | Meaning |
 |---|---|---|
 | Who may come in | Everyone / Only these countries / Everyone except these | `off`, `allow`, `block` |
-| ISO codes | `ES, FR, PT` | upper-cased, two letters only, 250 maximum |
-| For the rest | 403 and done / Proof-of-work challenge | what an address caught by the policy gets |
+| ISO codes | `ES, FR, PT` | upper-cased, two letters only, 250 maximum per policy |
+| For the rest | 403 and done / Proof-of-work challenge | what an address caught by this policy gets |
+
+**Add policy** gives you another row; the list is saved with the host's Save, and a row left on
+*Everyone* with no codes is dropped. Policies are applied in order, inside the same `server{}` and
+before the access list, so an address that matches two of them gets the first answer.
+
+An **allow-list fails closed**, so combining it with a block or a challenge in the same host means
+every address outside the allow-list is refused before the other policy is looked at. Allowed, and
+the panel warns when you build it.
 
 `allow` **fails closed** and `block` **fails open**: an address the table does not cover is outside an
 allow-list and inside a block-list. That is the honest reading of both, and it is why an incomplete

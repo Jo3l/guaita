@@ -130,7 +130,7 @@ export type HostConfig = {
   /** Client certificates (mTLS). */
   client_tls: ClientTls;
   /** Who may reach the host, by the country of the client address. */
-  countries: CountryPolicy;
+  countries: CountryPolicy[];
   /** Published through Cloudflare Tunnel: Cloudflare adds the certificate. */
   tunnel: boolean;
   /** Custom locations before `location /`. */

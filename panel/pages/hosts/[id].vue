@@ -1,22 +1,6 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-import type {
-  Balance,
-  ClientTlsMode,
-  CountryAction,
-  CountryMode,
-  ForwardedHostMode,
-  HostConfig,
-  HostForwardedHost,
-  HostHeader,
-  HostLocation,
-  HostOrigin,
-  NginxStatus,
-  OriginMode,
-  ResponseMode,
-  UpstreamOptions,
-  UpstreamTarget,
-} from "~/types/hosts";
+import type { Balance, ClientTlsMode, CountryAction, CountryMode, CountryPolicy, ForwardedHostMode, HostConfig, HostForwardedHost, HostHeader, HostLocation, HostOrigin, NginxStatus, OriginMode, ResponseMode, UpstreamOptions, UpstreamTarget } from "~/types/hosts";
 
 const route = useRoute();
 const { t } = useI18n();
@@ -55,6 +39,7 @@ const panes = computed(() => {
     list.push({ name: "limits", label: t("hosts.tabLimits") });
     list.push({ name: "access", label: t("hosts.tabAccess") });
     list.push({ name: "actions", label: t("hosts.tabActions") });
+    list.push({ name: "responses", label: t("hosts.tabResponses") });
     list.push({ name: "certificate", label: t("hosts.tabCertificate") });
     list.push({ name: "logs", label: t("hosts.tabLogs") });
     list.push({ name: "history", label: t("hosts.tabHistory") });
@@ -70,16 +55,28 @@ const responseOptions = computed(() => [
   { label: t("hosts.responseHtml"), value: "html" },
 ]);
 
-const countryModeOptions = computed(() => [
-  { label: t("hosts.countryOff"), value: "off" },
-  { label: t("hosts.countryAllow"), value: "allow" },
-  { label: t("hosts.countryBlock"), value: "block" },
-]);
+/** A blank row to fill in; the core drops it on save if it stays blank. */
+function addCountryPolicy() {
+  form.value.countries.push({ mode: "off", action: "block", text: "" });
+}
 
-const countryActionOptions = computed(() => [
-  { label: t("hosts.countryActionBlock"), value: "block" },
-  { label: t("hosts.countryActionChallenge"), value: "challenge" },
-]);
+function removeCountryPolicy(index: number) {
+  if (form.value.countries.length > 1) {
+    form.value.countries.splice(index, 1);
+  }
+}
+
+/**
+ * An allow-list fails closed: combined with a block or a challenge, every address outside the
+ * allow-list is refused before the other policy is looked at. Allowed, and said out loud.
+ */
+const countryConflicts = computed(
+  () =>
+    form.value.countries.some((policy) => policy.mode === "allow") &&
+    form.value.countries.some(
+      (policy) => policy.mode === "block" && policy.text.trim().length > 0,
+    ),
+);
 
 /** `es, fr PT` -> `["ES", "FR", "PT"]`: upper case, de-duplicated, only two letters survive. */
 function parseCountryCodes(value: string): string[] {
@@ -143,10 +140,9 @@ const form = ref({
   },
   forwardAuth: { url: "", login_url: "", timeout_ms: 0 },
   clientTls: { mode: "off" as ClientTlsMode, ca_pem: "", headers: false },
-  countries: { mode: "off" as CountryMode, list: [] as string[], action: "block" as CountryAction },
-  // The codes are typed as text: rewriting the field while somebody types "e", "es" is worse
-  // than parsing once, on save.
-  countryText: "",
+  // One row per country policy. The codes travel as text: rewriting the field while somebody
+  // types "e", "es" is worse than parsing once, on save.
+  countries: [{ mode: "off" as CountryMode, action: "block" as CountryAction, text: "" }],
   tunnel: false,
   locations: [] as HostLocation[],
   upstreamOptions: defaultOptions(),
@@ -292,13 +288,20 @@ function fill(source: HostConfig | null) {
     headers: false,
     ...(source?.client_tls ?? {}),
   };
-  form.value.countries = {
-    mode: "off",
-    list: [],
-    action: "block",
-    ...(source?.countries ?? {}),
-  };
-  form.value.countryText = form.value.countries.list.join(", ");
+  // A host written before the list existed carries one object; take both shapes, so a panel
+  // reloaded against an older core still edits it.
+  const raw = source?.countries as unknown;
+  const stored: CountryPolicy[] = Array.isArray(raw)
+    ? (raw as CountryPolicy[])
+    : raw
+      ? [raw as CountryPolicy]
+      : [];
+  const rows: Partial<CountryPolicy>[] = stored.length ? stored : [{}];
+  form.value.countries = rows.map((policy) => ({
+    mode: (policy.mode ?? "off") as CountryMode,
+    action: (policy.action ?? "block") as CountryAction,
+    text: (policy.list ?? []).join(", "),
+  }));
   form.value.tunnel = source?.tunnel ?? false;
   form.value.locations = (source?.locations ?? []).map((entry) => ({
     ...entry,
@@ -437,12 +440,12 @@ async function save() {
       ? { mode: "off", ca_pem: "", headers: false }
       : form.value.clientTls,
     countries: isDefault.value
-      ? { mode: "off", list: [], action: "block" }
-      : {
-          mode: form.value.countries.mode,
-          list: parseCountryCodes(form.value.countryText),
-          action: form.value.countries.action,
-        },
+      ? []
+      : form.value.countries.map((policy) => ({
+          mode: policy.mode,
+          list: parseCountryCodes(policy.text),
+          action: policy.action,
+        })),
     tunnel: isDefault.value ? false : form.value.tunnel,
     locations: isDefault.value ? [] : form.value.locations,
     upstream_options: isDefault.value ? defaultOptions() : form.value.upstreamOptions,
@@ -667,29 +670,27 @@ onMounted(load);
                     <span class="mdi mdi-earth" />
                     {{ $t("hosts.optionsGroupCountries") }}
                   </h3>
-                  <SFormItem :label="$t('hosts.countryMode')">
-                    <SSelect
-                      :model-value="form.countries.mode"
-                      :options="countryModeOptions"
-                      @update:model-value="form.countries.mode = $event as CountryMode"
-                    />
+                  <SFormItem :label="$t('hosts.countryPolicies')">
+                    <div class="policy-list">
+                      <HostCountryRow
+                        v-for="(policy, index) in form.countries"
+                        :key="index"
+                        v-model="form.countries[index]"
+                        :removable="form.countries.length > 1"
+                        @remove="removeCountryPolicy(index)"
+                      />
+                      <SButton
+                        size="sm"
+                        icon="mdi-plus"
+                        :label="$t('hosts.countryAdd')"
+                        @click="addCountryPolicy"
+                      />
+                    </div>
                   </SFormItem>
-                  <template v-if="form.countries.mode !== 'off'">
-                    <SFormItem :label="$t('hosts.countryList')">
-                      <SInput
-                        v-model="form.countryText"
-                        :placeholder="$t('hosts.countryListPlaceholder')"
-                      />
-                    </SFormItem>
-                    <SFormItem :label="$t('hosts.countryAction')">
-                      <SSelect
-                        :model-value="form.countries.action"
-                        :options="countryActionOptions"
-                        @update:model-value="form.countries.action = $event as CountryAction"
-                      />
-                    </SFormItem>
-                    <p class="option-group-hint">{{ $t("hosts.countryHint") }}</p>
-                  </template>
+                  <SAlert v-if="countryConflicts" variant="warning">
+                    {{ $t("hosts.countryAllowBlockWarn") }}
+                  </SAlert>
+                  <p class="option-group-hint">{{ $t("hosts.countriesHint") }}</p>
                 </section>
 
                 <section v-if="form.response === 'proxy'" class="option-group">
@@ -894,6 +895,15 @@ onMounted(load);
           v-if="host && activeTab === 'actions'"
           :host-id="host.id"
           :inspect="host.inspect"
+        />
+      </STabPane>
+
+      <STabPane name="responses" :active="activeTab === 'responses'">
+        <HostResponses
+          v-if="host && activeTab === 'responses'"
+          :host-id="host.id"
+          :host="host"
+          @go="activeTab = $event as typeof activeTab"
         />
       </STabPane>
 

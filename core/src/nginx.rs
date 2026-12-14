@@ -15,8 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::hosts::{
-    CountryAction, CountryMode, DEFAULT_MAX_BODY_KIB, ForwardedHostMode, Header, Host, OriginMode,
-    ResponseMode, UpstreamOptions,
+    CountryAction, CountryMode, CountryPolicy, DEFAULT_MAX_BODY_KIB, ForwardedHostMode, Header,
+    Host, OriginMode, ResponseMode, UpstreamOptions,
 };
 use crate::logging::LogPrefs;
 
@@ -778,12 +778,24 @@ impl NginxConfig {
         }
 
         // Who is let in, by country. One `geo` for everybody — the map only carries the codes some
-        // host asks for — and one `map` per host: the policy is a decision, not a lookup.
-        let country_hosts: Vec<(&Host, String)> = hosts
+        // host asks for — and a pair of `map`s per policy: a policy is a decision, not a lookup.
+        // A host may carry several (block one list, challenge another), so the variables are
+        // numbered twice: a host id has hyphens and an nginx variable cannot.
+        let country_hosts: Vec<(&Host, Vec<(&CountryPolicy, String)>)> = hosts
             .iter()
-            .filter(|host| host.enabled && host.countries.active())
+            .filter(|host| host.enabled)
             .enumerate()
-            .map(|(index, host)| (host, format!("guaita_country_{index}")))
+            .map(|(index, host)| {
+                let policies = host
+                    .countries
+                    .iter()
+                    .filter(|policy| policy.active())
+                    .enumerate()
+                    .map(|(slot, policy)| (policy, format!("guaita_country_{index}_{slot}")))
+                    .collect::<Vec<_>>();
+                (host, policies)
+            })
+            .filter(|(_, policies)| !policies.is_empty())
             .collect();
         if !country_hosts.is_empty() {
             line!("    # client country, from the range table the core writes");
@@ -797,29 +809,32 @@ impl NginxConfig {
             line!("        default 0;");
             line!("        ~^/\\.well-known/acme-challenge/ 1;");
             line!("    }}");
-            for (host, var) in &country_hosts {
-                line!("    map $guaita_country ${var}_hit {{");
-                match host.countries.mode {
-                    CountryMode::Allow => {
-                        // Fail closed: an address the table does not cover is outside the list.
-                        line!("        default 1;");
-                        for code in &host.countries.list {
-                            line!("        {} 0;", code.trim().to_uppercase());
+            for (_, policies) in &country_hosts {
+                for (policy, var) in policies {
+                    line!("    map $guaita_country ${var}_hit {{");
+                    match policy.mode {
+                        CountryMode::Allow => {
+                            // Fail closed: an address the table does not cover is outside the list.
+                            line!("        default 1;");
+                            for code in &policy.list {
+                                line!("        {} 0;", code.trim().to_uppercase());
+                            }
                         }
-                    }
-                    CountryMode::Block => {
-                        line!("        default 0;");
-                        for code in &host.countries.list {
-                            line!("        {} 1;", code.trim().to_uppercase());
+                        CountryMode::Block => {
+                            // Fail open, so the ACME composition below can still ask for the path.
+                            line!("        default 0;");
+                            for code in &policy.list {
+                                line!("        {} 1;", code.trim().to_uppercase());
+                            }
                         }
+                        CountryMode::Off => {}
                     }
-                    CountryMode::Off => {}
+                    line!("    }}");
+                    line!("    map \"${{{var}_hit}}$guaita_acme_path\" ${var}_cut {{");
+                    line!("        \"10\" 1;");
+                    line!("        default 0;");
+                    line!("    }}");
                 }
-                line!("    }}");
-                line!("    map \"${{{var}_hit}}$guaita_acme_path\" ${var}_cut {{");
-                line!("        \"10\" 1;");
-                line!("        default 0;");
-                line!("    }}");
             }
             line!("");
         }
@@ -1153,15 +1168,19 @@ impl NginxConfig {
                 if challenge {
                     line!("        if ($guaita_challenged) {{ return 418; }}");
                 }
-                // Outside the country policy: a wall, or the same challenge a visitor gets — a
+                // Outside the country policies: a wall, or the same challenge a visitor gets — a
                 // challenge needs a proxy to hand the request to, so `return` and gRPC get 403.
-                if let Some((_, var)) = country_hosts.iter().find(|(other, _)| other.id == host.id)
+                // One `if` per policy, in the order they were written: the first cut wins.
+                if let Some((_, policies)) =
+                    country_hosts.iter().find(|(other, _)| other.id == host.id)
                 {
-                    let status = match host.countries.action {
-                        CountryAction::Challenge if challenge => 418,
-                        _ => 403,
-                    };
-                    line!("        if (${var}_cut) {{ return {status}; }}");
+                    for (policy, var) in policies {
+                        let status = match policy.action {
+                            CountryAction::Challenge if challenge => 418,
+                            _ => 403,
+                        };
+                        line!("        if (${var}_cut) {{ return {status}; }}");
+                    }
                 }
             }
             if challenge {
@@ -3034,17 +3053,17 @@ mod tests {
     #[test]
     fn a_country_policy_cuts_before_the_upstream() {
         let mut web = host("web", "web.local", "");
-        web.countries = crate::hosts::CountryPolicy {
+        web.countries = vec![crate::hosts::CountryPolicy {
             mode: CountryMode::Block,
             list: vec!["ru".into(), "CN".into()],
             action: CountryAction::Block,
-        };
+        }];
         let (text, _) = config().render(&[web]);
         // One table for everybody, written by the core from the loaded ranges.
         assert!(text.contains("    geo $guaita_country {"), "{text}");
         assert!(text.contains("/tmp/guaita-test/countries.map"), "{text}");
         assert!(
-            text.contains("    map $guaita_country $guaita_country_0_hit {"),
+            text.contains("    map $guaita_country $guaita_country_0_0_hit {"),
             "{text}"
         );
         // Normalized to upper case by `normalize_countries`, which the API runs on save.
@@ -3052,12 +3071,12 @@ mod tests {
         assert!(text.contains("        RU 1;"), "{text}");
         assert!(
             text.contains(
-                "    map \"${guaita_country_0_hit}$guaita_acme_path\" $guaita_country_0_cut {"
+                "    map \"${guaita_country_0_0_hit}$guaita_acme_path\" $guaita_country_0_0_cut {"
             ),
             "{text}"
         );
         assert!(
-            text.contains("        if ($guaita_country_0_cut) { return 403; }"),
+            text.contains("        if ($guaita_country_0_0_cut) { return 403; }"),
             "{text}"
         );
         // The certificate authority validates from wherever it likes: never gated.
@@ -3072,19 +3091,63 @@ mod tests {
     }
 
     #[test]
+    fn a_host_can_block_one_list_and_challenge_another() {
+        let mut web = host("web", "web.local", "");
+        web.countries = vec![
+            crate::hosts::CountryPolicy {
+                mode: CountryMode::Block,
+                list: vec!["RU".into()],
+                action: CountryAction::Block,
+            },
+            crate::hosts::CountryPolicy {
+                mode: CountryMode::Block,
+                list: vec!["IT".into()],
+                action: CountryAction::Challenge,
+            },
+        ];
+        let (text, _) = config().render(&[web]);
+        // Two decisions, two pairs of maps: blocking one list does not force the other to the
+        // same answer, which is the whole point of the list.
+        assert!(
+            text.contains("    map $guaita_country $guaita_country_0_0_hit {"),
+            "{text}"
+        );
+        assert!(
+            text.contains("    map $guaita_country $guaita_country_0_1_hit {"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                r#"    map "${guaita_country_0_1_hit}$guaita_acme_path" $guaita_country_0_1_cut {"#
+            ),
+            "every policy is exempt on the ACME path: {text}"
+        );
+        assert!(
+            text.contains("        if ($guaita_country_0_0_cut) { return 403; }"),
+            "{text}"
+        );
+        assert!(
+            text.contains("        if ($guaita_country_0_1_cut) { return 418; }"),
+            "{text}"
+        );
+        // The lookup itself is still one table for the whole installation.
+        assert_eq!(text.matches("geo $guaita_country {").count(), 1, "{text}");
+    }
+
+    #[test]
     fn an_allow_list_fails_closed_and_can_send_the_challenge() {
         let mut web = host("web", "web.local", "");
-        web.countries = crate::hosts::CountryPolicy {
+        web.countries = vec![crate::hosts::CountryPolicy {
             mode: CountryMode::Allow,
             list: vec!["ES".into()],
             action: CountryAction::Challenge,
-        };
+        }];
         let (text, _) = config().render(&[web]);
         // An address the table does not cover is outside an allow-list.
         assert!(text.contains("        default 1;"), "{text}");
         assert!(text.contains("        ES 0;"), "{text}");
         assert!(
-            text.contains("        if ($guaita_country_0_cut) { return 418; }"),
+            text.contains("        if ($guaita_country_0_0_cut) { return 418; }"),
             "{text}"
         );
         assert!(

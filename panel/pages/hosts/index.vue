@@ -171,10 +171,12 @@ function protection(host: HostConfig): ProtectionBadge[] {
   if (host.client_tls?.mode && host.client_tls.mode !== "off") {
     badges.push({ label: t("hosts.badgeMtls"), variant: "info", title: t("hosts.badgeMtlsTitle") });
   }
-  if (host.countries?.mode && host.countries.mode !== "off" && host.countries.list?.length) {
+  for (const policy of host.countries ?? []) {
+    if (policy.mode === "off" || !policy.list?.length) continue;
     badges.push({
-      label: t("hosts.badgeCountry", { codes: host.countries.list.join(" ") }),
-      variant: host.countries.mode === "allow" ? "info" : "warning",
+      label: t("hosts.badgeCountry", { codes: policy.list.join(" ") }),
+      variant:
+        policy.action === "challenge" ? "info" : policy.mode === "allow" ? "info" : "warning",
       title: t("hosts.badgeCountryTitle"),
     });
   }

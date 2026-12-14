@@ -415,7 +415,11 @@ impl App {
         let wanted: std::collections::BTreeSet<String> = hosts
             .iter()
             .filter(|host| host.enabled)
-            .flat_map(|host| host.countries.list.iter().cloned())
+            .flat_map(|host| {
+                host.countries
+                    .iter()
+                    .flat_map(|policy| policy.list.iter().cloned())
+            })
             .collect();
         let result = tokio::task::spawn_blocking(move || {
             // The map has to exist before `nginx -t` reads the include.
@@ -1474,8 +1478,13 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 .hosts
                 .list()
                 .iter()
-                .filter(|host| host.enabled && host.countries.active())
-                .flat_map(|host| host.countries.list.iter().cloned())
+                .filter(|host| host.enabled)
+                .flat_map(|host| {
+                    host.countries
+                        .iter()
+                        .filter(|policy| policy.active())
+                        .flat_map(|policy| policy.list.iter().cloned())
+                })
                 .collect();
             in_use.sort();
             in_use.dedup();
@@ -2462,7 +2471,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     crate::hosts::normalize_auth(&mut host);
                     crate::hosts::normalize_origin(&mut host);
                     crate::hosts::normalize_locations(&mut host.locations);
-                    crate::hosts::normalize_countries(&mut host.countries);
+                    crate::hosts::normalize_country_list(&mut host.countries);
                     // The self-signed certificate writes /certs/<host_id>, so the id must exist
                     // before ensure_certificate (upsert would assign it too late).
                     app.hosts.assign_id(&mut host);
@@ -2613,7 +2622,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                         host.client_tls = client;
                     }
                     if let Some(mut countries) = patch.countries {
-                        crate::hosts::normalize_countries(&mut countries);
+                        crate::hosts::normalize_country_list(&mut countries);
                         host.countries = countries;
                     }
                     if let Some(tunnel) = patch.tunnel {

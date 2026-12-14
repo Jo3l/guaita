@@ -112,10 +112,14 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   without a cookie — which only the core hands out, so it needs `inspect: on` — and for the local
   networks. `limit_req_status` and `limit_conn_status` go **once** per location (nginx takes them
   once), shared by both zones, and `dry_run` covers both.
-- **País de origen por host** (`countries`: `mode: off|allow|block`, `list`, `action: block|challenge`):
-  lo decide nginx, sin WAF ni intérprete. `geo $guaita_country` se emite **una vez** en `http{}` e
-  incluye `/data/nginx/countries.map`, que el core escribe en el mismo apply con **solo los códigos
-  que algún host habilitado nombra**; la tabla de rangos (`<data>/geo/countries.txt`, `<cidr>,<CC>`)
+- **País de origen por host** (`countries`: **una lista** de políticas, cada una con
+  `mode: off|allow|block`, `list` y `action: block|challenge`, máximo 8): lo decide nginx, sin WAF ni
+  intérprete, y varias caben en el mismo host —bloquear una lista y retar otra a la vez—, que es el
+  caso normal. Un `hosts.json` de antes de la lista trae un objeto y se lee como lista de uno. Cada
+  política se numera `guaita_country_<host>_<política>_hit` / `_cut` y lleva **su propio** `if` y su
+  propia exención de ACME; `geo $guaita_country` se emite **una vez** en `http{}` e incluye
+  `/data/nginx/countries.map`, que el core escribe en el mismo apply con **solo los códigos que algún
+  host habilitado nombra**, la unión de todas sus políticas; la tabla de rangos (`<data>/geo/countries.txt`, `<cidr>,<CC>`)
   la carga el operador desde Settings → Países (`POST /api/system/countries`, **solo admin**: el
   servidor hace un fetch a una URL ajena) o dejando el fichero a mano. No hay base de datos en la
   imagen: sin tabla no se aplica nada. `allow` **falla cerrado** (`default 1`, el código listado `0`)
@@ -524,7 +528,11 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   `/data/bans.json` with escalating TTL and a daily cap.
 - The Actions page is a **library**. A global rule (empty `host_id`) does nothing until the host
   links it: the host's Actions tab edits its `bindings` (in `/data/rules.json`), with its own
-  parameters but without being able to change the action type. New hosts inherit the built-in rules
+  parameters but without being able to change the action type. El host tiene además una pestaña
+  **Respuestas**, de **solo lectura**: qué se encuentra una petición en el orden en que lo aplica
+  nginx (mTLS, ban por IP, ban por visitante, reto, país, lista de acceso, límites, reglas del core,
+  ForwardAuth) con el valor efectivo de cada capa y un enlace a la pestaña que la edita. No duplica
+  formularios: se construye con los datos que la página ya carga, así que no puede desfasarse. New hosts inherit the built-in rules
   as active links; a host with an empty list was already configured by hand.
 - **DOM** rules (`ActionKind::Dom`) look for a regex (`find`) in the response body and replace it
   (`replace`, `$1` supported). They only apply to text responses (`text/*`,

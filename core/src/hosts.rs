@@ -333,6 +333,69 @@ impl CountryPolicy {
     }
 }
 
+/// Ceiling of the list. Every policy costs two `map` blocks in `http{}` and one `if` in the
+/// `server{}`, so past a handful the operator wants a country list, not another policy.
+pub const MAX_COUNTRY_POLICIES: usize = 8;
+
+/// One policy or a list of them. `hosts.json` written before the list existed carries a single
+/// object, and the API accepts both so an older panel keeps working after the upgrade.
+fn one_or_many_countries<'de, D>(deserializer: D) -> Result<Vec<CountryPolicy>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(CountryPolicy),
+        Many(Vec<CountryPolicy>),
+    }
+    Ok(match Option::<OneOrMany>::deserialize(deserializer)? {
+        None => Vec::new(),
+        Some(OneOrMany::One(policy)) => vec![policy],
+        Some(OneOrMany::Many(policies)) => policies,
+    })
+}
+
+/// The same for a patch: absent and `null` both mean "leave it alone" and "clear it" respectively,
+/// so the caller can tell them apart.
+fn one_or_many_countries_opt<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<CountryPolicy>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(CountryPolicy),
+        Many(Vec<CountryPolicy>),
+    }
+    Ok(
+        Option::<OneOrMany>::deserialize(deserializer)?.map(|value| match value {
+            OneOrMany::One(policy) => vec![policy],
+            OneOrMany::Many(policies) => policies,
+        }),
+    )
+}
+
+/// Normalizes every policy, drops the rows that decide nothing and caps the list. A policy whose
+/// mode is `off` but which still carries codes is kept: that is a list somebody turned off on
+/// purpose, not an empty form row.
+pub fn normalize_country_list(policies: &mut Vec<CountryPolicy>) {
+    for policy in policies.iter_mut() {
+        normalize_countries(policy);
+    }
+    policies.retain(|policy| policy.mode != CountryMode::Off || !policy.list.is_empty());
+    let mut unique: Vec<CountryPolicy> = Vec::with_capacity(policies.len());
+    for policy in policies.drain(..) {
+        if !unique.contains(&policy) {
+            unique.push(policy);
+        }
+    }
+    unique.truncate(MAX_COUNTRY_POLICIES);
+    *policies = unique;
+}
+
 /// Upper-cases, de-duplicates and drops what is not an ISO code: the render and the maps have to
 /// agree on one spelling, and a typo must not quietly become a rule.
 pub fn normalize_countries(policy: &mut CountryPolicy) {
@@ -417,9 +480,11 @@ pub struct Host {
     /// Require a client certificate (mTLS) on the TLS listener.
     #[serde(default)]
     pub client_tls: ClientTls,
-    /// Who may reach the host, by the country of the client address.
-    #[serde(default)]
-    pub countries: CountryPolicy,
+    /// Who may reach the host, by the country of the client address. Empty = no policy. Several are
+    /// allowed, each with its own action, so a `block` for one list and a `challenge` for another
+    /// live in the same host: they are rendered in order and the first cut wins.
+    #[serde(default, deserialize_with = "one_or_many_countries")]
+    pub countries: Vec<CountryPolicy>,
     /// Published through Cloudflare Tunnel: nginx serves it over plain HTTP and Cloudflare adds
     /// the certificate. It suppresses `force_https`, which would loop behind the tunnel.
     #[serde(default)]
@@ -476,7 +541,7 @@ impl Default for Host {
             limits: Limits::default(),
             forward_auth: ForwardAuth::default(),
             client_tls: ClientTls::default(),
-            countries: CountryPolicy::default(),
+            countries: Vec::new(),
             tunnel: false,
             locations: Vec::new(),
             upstream_options: UpstreamOptions::default(),
@@ -607,8 +672,8 @@ pub struct HostPatch {
     pub forward_auth: Option<ForwardAuth>,
     #[serde(default)]
     pub client_tls: Option<ClientTls>,
-    #[serde(default)]
-    pub countries: Option<CountryPolicy>,
+    #[serde(default, deserialize_with = "one_or_many_countries_opt")]
+    pub countries: Option<Vec<CountryPolicy>>,
     #[serde(default)]
     pub tunnel: Option<bool>,
     #[serde(default)]
@@ -669,7 +734,7 @@ impl HostStore {
                 changed = true;
             }
             let countries = host.countries.clone();
-            normalize_countries(&mut host.countries);
+            normalize_country_list(&mut host.countries);
             if host.countries != countries {
                 changed = true;
             }
@@ -957,6 +1022,11 @@ pub fn validate(host: &Host) -> Result<(), String> {
                 "alias \"{alias}\" only allows letters, numbers, dot, hyphen and asterisk"
             ));
         }
+    }
+    if host.countries.len() > MAX_COUNTRY_POLICIES {
+        return Err(format!(
+            "at most {MAX_COUNTRY_POLICIES} country policies per host"
+        ));
     }
     validate_options(&host.upstream_options, "host")?;
     validate_headers(&host.headers)?;
@@ -1676,5 +1746,66 @@ mod tests {
         // Empty is valid: it means the header is not sent.
         web.forwarded_host.value = String::new();
         assert!(validate(&web).is_ok());
+    }
+
+    #[test]
+    fn a_host_written_before_the_list_existed_still_loads() {
+        // `hosts.json` from an older release carries one object; the API accepts both shapes, so a
+        // panel that has not been reloaded keeps saving the one it knows.
+        let json = r#"{"hostname":"a.local","upstream":"http://127.0.0.1:3000",
+            "countries":{"mode":"block","list":["ru"],"action":"block"}}"#;
+        let host: Host = serde_json::from_str(json).expect("host");
+        assert_eq!(host.countries.len(), 1);
+        assert_eq!(host.countries[0].mode, CountryMode::Block);
+
+        let json = r#"{"hostname":"a.local","upstream":"http://127.0.0.1:3000",
+            "countries":[{"mode":"block","list":["RU"],"action":"block"},
+                         {"mode":"block","list":["IT"],"action":"challenge"}]}"#;
+        let host: Host = serde_json::from_str(json).expect("host");
+        assert_eq!(host.countries.len(), 2);
+        assert_eq!(host.countries[1].action, CountryAction::Challenge);
+    }
+
+    #[test]
+    fn a_policy_that_decides_nothing_is_dropped_and_the_list_is_capped() {
+        let mut policies = vec![
+            CountryPolicy::default(),
+            CountryPolicy {
+                mode: CountryMode::Block,
+                list: vec!["ru".into(), "ES".into()],
+                action: CountryAction::Block,
+            },
+            // A list somebody turned off on purpose: kept, and not rendered.
+            CountryPolicy {
+                mode: CountryMode::Off,
+                list: vec!["IT".into()],
+                action: CountryAction::Block,
+            },
+            // The same decision twice is one decision.
+            CountryPolicy {
+                mode: CountryMode::Block,
+                list: vec!["RU".into(), "ES".into()],
+                action: CountryAction::Block,
+            },
+        ];
+        normalize_country_list(&mut policies);
+        assert_eq!(
+            policies.len(),
+            2,
+            "empty and duplicate rows go: {policies:?}"
+        );
+        assert_eq!(policies[0].list, vec!["ES".to_string(), "RU".to_string()]);
+        assert!(!policies[1].active(), "off with codes decides nothing");
+
+        let many: Vec<CountryPolicy> = (0..12)
+            .map(|i| CountryPolicy {
+                mode: CountryMode::Block,
+                list: vec![format!("A{}", (b'A' + i) as char)],
+                action: CountryAction::Block,
+            })
+            .collect();
+        let mut many = many;
+        normalize_country_list(&mut many);
+        assert_eq!(many.len(), MAX_COUNTRY_POLICIES);
     }
 }
