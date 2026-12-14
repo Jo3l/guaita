@@ -4,14 +4,18 @@
  * The intro at the top of About: TransMule's scene, with its assets and its soundtrack.
  *
  * The scene below is carried over whole (`assets/scenes/scene-about.js` plus the three images and
- * the music in `public/`) because it is its author's signature: the bitmap font sheet, the orb,
- * the CRT overlay and the music are the same files, and the code is the same code. This file only
- * does what a Vue wrapper has to do — mount it with the text to scroll, start it when the tab is
- * open and destroy it when it is not (`STabPane` keeps panes mounted with `v-show`, and a canvas
- * left running in a hidden tab burns frames for nothing) — and hand the music to a button, since
- * a browser will not play it without a gesture and a panel must not make noise on arrival.
+ * the music) because it is its author's signature: the bitmap font sheet, the orb, the CRT overlay
+ * and the music are the same files, and the code is the same code. The **media is not in the image**
+ * any more — a Guaita installation has to fit on a router — so it is fetched from this repository at
+ * runtime through jsDelivr (`ABOUT_MEDIA_BASE`, pinned to the release tag). This file only does what
+ * a Vue wrapper has to do — hand the scene its media bases, mount it with the text to scroll, start
+ * it when the tab is open and destroy it when it is not (`STabPane` keeps panes mounted with
+ * `v-show`, and a canvas left running in a hidden tab burns frames for nothing) — and hand the music
+ * to a button, since a browser will not play it without a gesture and a panel must not make noise on
+ * arrival. With no route out the scene still runs without text, orb or CRT; nothing else breaks.
  */
 import { init as initSceneAbout } from "~/assets/scenes/scene-about.js";
+import { ABOUT_MEDIA_BASE, ABOUT_MEDIA_FALLBACK } from "~/utils/constants";
 
 const props = withDefaults(
   defineProps<{
@@ -24,14 +28,12 @@ const props = withDefaults(
 );
 
 const { t } = useI18n();
-const config = useRuntimeConfig();
-/** The panel's base (`/admin/`), where its own files are served from. */
-const assetBase = computed(() => {
-  const base = (config.app as { baseURL?: string } | undefined)?.baseURL || "/";
-  return base.endsWith("/") ? base : `${base}/`;
-});
 
-type SceneControl = { destroy: () => void; toggleMusic: () => void; isMusicPlaying: () => boolean };
+type SceneControl = {
+  destroy: () => void;
+  /** The visitor's choice; the scene applies it when the track exists, or remembers it. */
+  setMusic: (on: boolean) => void;
+};
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const muted = ref(true);
@@ -44,16 +46,18 @@ function start() {
   const canvas = canvasRef.value;
   if (!canvas) return;
   canvas.dataset.scrollText = props.text;
-  canvas.dataset.assetBase = assetBase.value;
+  // The tag first, the branch as the fallback: the scene retries a file there when the tag does not
+  // have it yet (a build that runs ahead of its release).
+  canvas.dataset.assetBase = ABOUT_MEDIA_BASE;
+  canvas.dataset.assetFallbackBase = ABOUT_MEDIA_FALLBACK;
+  // The intent travels with the canvas: the scene builds the track after the artwork has loaded,
+  // and only plays it when this says so (silent on arrival).
+  canvas.dataset.music = wantsMusic ? "on" : "off";
   scene = initSceneAbout(canvas) as SceneControl | null;
   if (!scene) return;
-  // The scene starts playing by itself; it is silenced at once unless it was asked for before.
-  if (wantsMusic) {
-    muted.value = false;
-  } else {
-    scene.toggleMusic();
-    muted.value = !scene.isMusicPlaying();
-  }
+  // The button follows the visitor's choice, not the element: the track is created after the
+  // artwork loads, so asking it whether it is playing would answer "no" for the first second.
+  muted.value = !wantsMusic;
 }
 
 function stop() {
@@ -63,9 +67,10 @@ function stop() {
 }
 
 function toggleMute() {
-  scene?.toggleMusic();
-  muted.value = !scene?.isMusicPlaying();
-  wantsMusic = !muted.value;
+  const turnOn = muted.value;
+  scene?.setMusic(turnOn);
+  muted.value = !turnOn;
+  wantsMusic = turnOn;
 }
 
 onMounted(() => {

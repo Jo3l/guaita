@@ -649,6 +649,12 @@ TransMule share not only the look but the code: a fix in one `S*` works for both
 - `nuxt generate` → statics in `/data/ui/`, served by nginx at `/admin/`.
 - No Node running: a requirement for RouterOS and for not dragging 200 MB along.
 - API on the same origin (`/admin/api/...` → core over the socket), no CORS.
+- **The About intro's media is fetched, not shipped**: its bitmap font, orb, CRT overlay and music
+  (~2.2 MB) live in the repository (`about-assets/`) and are served from it through jsDelivr, pinned
+  to the release tag with the branch as the fallback (`panel/utils/constants.ts`). They used to ride
+  in the image; the installation has to fit on a router, and this is the only screen that can lose a
+  feature without losing function. Without a route out the scene still runs — starfield, a plain orb
+  and silence — and the track is built paused, so the tab never makes noise on arrival.
 - tron and sark in v1; later `rustgrid-light` (the default) and `vervet`. The theme selector is a
   local preference (localStorage), as
   in TransMule.

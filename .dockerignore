@@ -4,6 +4,8 @@
 data
 research
 docs
+# The About intro's media is fetched from the repository at runtime, never baked into the image.
+about-assets
 core/target
 panel/node_modules
 panel/.nuxt

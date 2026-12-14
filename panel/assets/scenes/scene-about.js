@@ -6,9 +6,11 @@
 // Reads SCROLL_TEXT from canvas.dataset.scrollText.
 //
 // Carried over from TransMule untouched, as its author's signature piece: the font sheet, the orb,
-// the CRT overlay and the music are the same files. The only change is that the four asset paths
-// are built from the base URL the canvas carries in `data-asset-base`, because Guaita serves the
-// panel under `/admin/`.
+// the CRT overlay and the music are the same files. The changes are in where they come from: the
+// panel does not ship them any more — the installation has to fit on a router — so the canvas
+// carries one or two bases in `data-asset-base` / `data-asset-fallback-base` and the files are
+// fetched from the repository (jsDelivr). Each one is tried at the first base and then at the
+// second; when neither answers the scene still runs, without text, orb or CRT.
 // =============================================================================
 
 export function init(canvas) {
@@ -27,12 +29,34 @@ export function init(canvas) {
   const FREQUENCY_BASE = 0.05;
   const ORB_WIDTH = 48;
   const ORB_HEIGHT = 48;
-  // The panel is served under `/admin/`, and `BASE_URL` is not that path in this app: the wrapper
-  // hands the real one over the same way it hands the text (see `data-asset-base`).
-  const BASE = (canvas.dataset.assetBase || "/admin/").replace(/\/?$/, "/");
-  const FONT_IMAGE_URL = `${BASE}images/chrome32x32font.gif`;
-  const ORB_IMAGE_URL = `${BASE}images/orb.png`;
-  const CRT_IMAGE_URL = `${BASE}images/crt_jo3l.png`;
+  // The media is fetched, not shipped: the wrapper hands over the pinned URL and the fallback one
+  // the same way it hands over the text (see `data-asset-base` / `data-asset-fallback-base`).
+  const BASE = (canvas.dataset.assetBase || "").replace(/\/?$/, "/");
+  const BASE_FALLBACK = (canvas.dataset.assetFallbackBase || "").replace(/\/?$/, "/");
+  const FONT_IMAGE_FILE = "images/chrome32x32font.gif";
+  const ORB_IMAGE_FILE = "images/orb.png";
+  const CRT_IMAGE_FILE = "images/crt_jo3l.png";
+  const MUSIC_FILE = "music/MASK_III_VENOM_Strikes_Back.m4a";
+
+  /**
+   * Load one file, trying `BASE` and then `BASE_FALLBACK`. A build that runs ahead of its tag has
+   * no files at the tag yet, and a box with no route out has neither: `onFail` is always called.
+   */
+  function loadImage(file, onLoad, onFail) {
+    function attempt(base, next) {
+      const img = new Image();
+      img.onload = () => onLoad(img);
+      img.onerror = next;
+      img.src = base + file;
+    }
+    attempt(BASE, () => {
+      if (!BASE_FALLBACK || BASE_FALLBACK === BASE) {
+        onFail();
+        return;
+      }
+      attempt(BASE_FALLBACK, onFail);
+    });
+  }
 
   // Font sprite grid: 10 columns × 5 rows (320 × 160, 32px chars)
 
@@ -120,44 +144,53 @@ export function init(canvas) {
 
   // ── Image promises ───────────────────────────────────────────────────
   const fontPromise = new Promise((resolve) => {
-    fontImage = new Image();
-    fontImage.src = FONT_IMAGE_URL;
-    fontImage.onload = () => resolve();
-    fontImage.onerror = () => resolve();
+    loadImage(
+      FONT_IMAGE_FILE,
+      (img) => {
+        fontImage = img;
+        resolve();
+      },
+      // No font sheet means no scrolling text: the scene runs without it.
+      resolve,
+    );
   });
 
   const orbPromise = new Promise((resolve) => {
-    const img = new Image();
-    img.src = ORB_IMAGE_URL;
-    img.onload = () => {
-      orbImage = img;
-      resolve();
-    };
-    img.onerror = () => {
-      const fb = document.createElement("canvas");
-      fb.width = 32;
-      fb.height = 32;
-      const fc = fb.getContext("2d");
-      if (fc) {
-        fc.fillStyle = "#ffaa44";
-        fc.beginPath();
-        fc.arc(16, 16, 14, 0, Math.PI * 2);
-        fc.fill();
-      }
-      orbImage = new Image();
-      orbImage.src = fb.toDataURL();
-      orbImage.onload = () => resolve();
-    };
+    loadImage(
+      ORB_IMAGE_FILE,
+      (img) => {
+        orbImage = img;
+        resolve();
+      },
+      () => {
+        // A plain circle instead of the artwork, so the orbits still have something to draw.
+        const fb = document.createElement("canvas");
+        fb.width = 32;
+        fb.height = 32;
+        const fc = fb.getContext("2d");
+        if (fc) {
+          fc.fillStyle = "#ffaa44";
+          fc.beginPath();
+          fc.arc(16, 16, 14, 0, Math.PI * 2);
+          fc.fill();
+        }
+        orbImage = new Image();
+        orbImage.onload = () => resolve();
+        orbImage.onerror = () => resolve();
+        orbImage.src = fb.toDataURL();
+      },
+    );
   });
 
   const crtPromise = new Promise((resolve) => {
-    const img = new Image();
-    img.src = CRT_IMAGE_URL;
-    img.onload = () => {
-      crtImage = img;
-      resolve();
-    };
-    img.onerror = () => resolve();
+    loadImage(
+      CRT_IMAGE_FILE,
+      (img) => {
+        crtImage = img;
+        resolve();
+      },
+      resolve,
+    );
   });
 
   // ── Starfield (background layer) ────────────────────────────────────
@@ -289,6 +322,7 @@ export function init(canvas) {
 
   // ── Draw scroller (text only, no background fill) ────────────────────
   function drawScroller() {
+    if (!scrollerCanvas) return;
     s += 0.05;
     offset -= SCROLL_SPEED;
     if (offset < -SCROLL_TEXT.length * CHAR_W) offset = CANVAS_WIDTH;
@@ -337,25 +371,43 @@ export function init(canvas) {
 
   // ── Background music ───────────────────────────────────────────────────
   let bgAudio = null;
-  const MUSIC_URL = `${BASE}music/MASK_III_VENOM_Strikes_Back.m4a`;
+  /** The panel starts it silenced, so the fallback must not make noise on its own. */
+  let musicWanted = false;
+  let musicRetried = false;
 
+  /**
+   * Builds the track but does not start it: a panel must not make noise on arrival, and calling
+   * `play()` here only to be silenced a moment later races with the load (the audio ends up
+   * playing while the button says it is off). `toggleMusic()` is what starts it.
+   */
   function startMusic() {
     try {
-      bgAudio = new Audio(MUSIC_URL);
+      bgAudio = new Audio(BASE + MUSIC_FILE);
       bgAudio.loop = true;
       bgAudio.volume = 0.4;
-      bgAudio.play().catch(() => {
-        // Autoplay blocked — user interaction required
-      });
+      bgAudio.addEventListener("error", retryMusic, { once: true });
+      // The visitor's choice, taken from the canvas: a panel must not make noise on arrival, and
+      // the track is only built after the artwork has loaded, so the intent has to travel here.
+      if (musicWanted) bgAudio.play().catch(() => {});
     } catch {
       /* ignore */
     }
   }
 
+  /** The tag may not carry the track yet (a build ahead of its release): retry once on the branch. */
+  function retryMusic() {
+    if (!bgAudio || musicRetried || !BASE_FALLBACK || BASE_FALLBACK === BASE) return;
+    musicRetried = true;
+    bgAudio.src = BASE_FALLBACK + MUSIC_FILE;
+    if (musicWanted) bgAudio.play().catch(() => {});
+  }
+
   function stopMusic() {
+    musicWanted = false;
     if (bgAudio) {
       bgAudio.pause();
       bgAudio.src = "";
+      bgAudio.removeEventListener("error", retryMusic);
       bgAudio = null;
     }
   }
@@ -363,10 +415,14 @@ export function init(canvas) {
   // ── Start ────────────────────────────────────────────────────────────
   setup();
   Promise.all([fontPromise, orbPromise, crtPromise]).then(() => {
-    buildCharMap();
-    buildScrollerCanvas();
+    if (fontImage) {
+      buildCharMap();
+      buildScrollerCanvas();
+    }
     starfield = new Starfield(CANVAS_WIDTH, CANVAS_HEIGHT, 120);
-    orbSystem = new OrbSystem(ctx, centerX, centerY, orbImage, ORB_WIDTH, ORB_HEIGHT);
+    if (orbImage) {
+      orbSystem = new OrbSystem(ctx, centerX, centerY, orbImage, ORB_WIDTH, ORB_HEIGHT);
+    }
     startMusic();
     animationActive = true;
     loop();
@@ -383,16 +439,15 @@ export function init(canvas) {
       orbSystem = null;
       crtImage = null;
     },
-    toggleMusic() {
+    /**
+     * The visitor's choice, not the element's state: the track is created after the artwork loads,
+     * so a click that arrives before that has to be remembered and applied by `startMusic()`.
+     */
+    setMusic(on) {
+      musicWanted = !!on;
       if (!bgAudio) return;
-      if (bgAudio.paused) {
-        bgAudio.play().catch(() => {});
-      } else {
-        bgAudio.pause();
-      }
-    },
-    isMusicPlaying() {
-      return bgAudio ? !bgAudio.paused : false;
+      if (musicWanted) bgAudio.play().catch(() => {});
+      else bgAudio.pause();
     },
   };
 }

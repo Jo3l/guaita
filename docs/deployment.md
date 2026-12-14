@@ -666,6 +666,18 @@ Settings → Storage),
 `test` (the panel's button). The watchdog checks the conditions once a minute and announces each one
 when it appears, then stays quiet until it clears: the same broken tunnel does not ring every minute.
 
+## The About intro
+
+Settings → About opens with a short intro: a starfield, an orb and a music track that starts only
+when you press the speaker button. Its media — the bitmap font, two images and a 2 MB track, about
+2.2 MB — is **not inside the image**, because the installation has to fit on a router: the panel
+fetches it from the project's repository through jsDelivr (`panel/utils/constants.ts`, pinned to the
+release tag, with the branch as the fallback for a build that runs ahead of its tag).
+
+- It is the only screen that uses the internet, and only when it is opened. With no route out, or if
+  the CDN is unreachable, the tab still runs: starfield, a plain orb, no marquee and no music.
+- Nothing else in the panel depends on it, and no other screen makes a request outside the box.
+
 ## Development
 
 `./dev.sh` brings up nginx + core in a container with the code mounted and the panel with HMR. The
