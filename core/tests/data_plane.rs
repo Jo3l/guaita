@@ -17,7 +17,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use guaita::hosts::Host;
+use guaita::hosts::{BanStep, Host};
 use guaita::rules::{Binding, Decision, RequestInfo};
 use guaita::server::{App, Config, serve_api, serve_data_connection};
 
@@ -42,6 +42,13 @@ fn host(id: &str, upstream: &str, grpc: bool) -> Host {
         is_default: false,
         ..Host::default()
     }
+}
+
+/// A host whose ban ladder goes straight to the address on every strike: the tests that predate
+/// the ladder assert the address-ban mechanics without walking the challenge and visitor steps.
+fn ip_first(mut host: Host) -> Host {
+    host.ban_steps = vec![BanStep::Ip; 3];
+    host
 }
 
 /// Starts the data plane and the API on ephemeral ports.
@@ -650,10 +657,15 @@ async fn la_lista_de_hosts_lleva_el_resumen_de_sus_reglas() {
         .iter()
         .find(|host| host["id"] == "resumen")
         .expect("the new host");
+    assert_eq!(
+        host["ban_steps"],
+        serde_json::json!(["challenge", "profile", "ip"]),
+        "the default ladder starts with the challenge"
+    );
     let summary = host.get("rules").expect("the list carries the summary");
     assert_eq!(summary["active"].as_u64(), Some(enabled as u64));
     assert!(summary["dry_run"].as_u64().is_some());
-    assert!(summary["profile"].as_u64().is_some());
+    assert!(summary["ban"].as_u64().is_some());
     assert!(summary["needs_inspection"].as_u64().is_some());
 }
 
@@ -1919,8 +1931,21 @@ async fn un_ban_por_visita_no_corta_la_direccion_compartida() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(again, None, "a valid cookie is not replaced");
 
-    // A rule that names the visitor, pinned to this host.
+    // A rule that bans, with the host ladder set to name the visitor on every strike.
     let session = setup_session(api, "contraseña-larga-123").await;
+    let (status, body) = api_json(
+        api,
+        Method::PATCH,
+        "/api/hosts/app",
+        &session,
+        Some(serde_json::json!({ "ban_steps": ["profile", "profile", "profile"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["host"]["ban_steps"],
+        serde_json::json!(["profile", "profile", "profile"])
+    );
     let (status, body) = api_json(
         api,
         Method::POST,
@@ -1934,7 +1959,6 @@ async fn un_ban_por_visita_no_corta_la_direccion_compartida() {
             "window_s": 600,
             "action": {
                 "kind": "ban",
-                "ban_scope": "profile",
                 "ttl_s": 3600,
                 "escalate": [3600],
                 "max_per_day": 10
@@ -1986,6 +2010,16 @@ async fn an_unnamed_visitor_gets_a_challenge_instead_of_a_ban() {
     let ip = "203.0.113.71";
 
     let session = setup_session(api, "contraseña-larga-123").await;
+    // A host whose ladder is the challenge on every strike: nobody is ever banned.
+    let (status, body) = api_json(
+        api,
+        Method::PATCH,
+        "/api/hosts/app",
+        &session,
+        Some(serde_json::json!({ "ban_steps": ["challenge", "challenge", "challenge"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = api_json(
         api,
         Method::POST,
@@ -1997,7 +2031,7 @@ async fn an_unnamed_visitor_gets_a_challenge_instead_of_a_ban() {
             "when": { "path": "^/retos$" },
             "threshold": 1,
             "window_s": 600,
-            "action": { "kind": "ban", "ban_scope": "profile", "ttl_s": 600, "max_per_day": 10 }
+            "action": { "kind": "ban", "ttl_s": 600, "max_per_day": 10 }
         })),
     )
     .await;
@@ -2103,8 +2137,12 @@ async fn an_unnamed_visitor_gets_a_challenge_instead_of_a_ban() {
 #[tokio::test]
 async fn tres_fallos_de_login_banean_la_ip() {
     let upstream = upstream_status(StatusCode::UNAUTHORIZED).await;
-    let (addr, _api, app, dir) =
-        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let (addr, _api, app, dir) = start_core(vec![ip_first(host(
+        "app",
+        &format!("http://{upstream}"),
+        false,
+    ))])
+    .await;
     // The traffic log is the source of the counters: nginx is the one that writes it.
     app.watch_traffic_log(dir.path().join("logs/nginx-traffic.log"));
     let ip = "203.0.113.50";
@@ -2770,8 +2808,12 @@ async fn el_host_del_panel_solo_abre_la_puerta_a_la_red_local() {
 #[tokio::test]
 async fn la_pantalla_del_codigo_no_cuenta_como_fallo_de_login() {
     let upstream = upstream_status(StatusCode::PRECONDITION_REQUIRED).await;
-    let (_addr, _api, app, dir) =
-        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let (_addr, _api, app, dir) = start_core(vec![ip_first(host(
+        "app",
+        &format!("http://{upstream}"),
+        false,
+    ))])
+    .await;
     app.watch_traffic_log(dir.path().join("logs/nginx-traffic.log"));
     let ip = "203.0.113.52";
 
@@ -2800,8 +2842,12 @@ async fn la_pantalla_del_codigo_no_cuenta_como_fallo_de_login() {
 async fn sin_log_de_trafico_el_core_cuenta_en_el_camino() {
     // The log off: the counters fall back to the request path, or nothing would count at all.
     let upstream = upstream_status(StatusCode::UNAUTHORIZED).await;
-    let (addr, _api, app, _dir) =
-        start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
+    let (addr, _api, app, _dir) = start_core(vec![ip_first(host(
+        "app",
+        &format!("http://{upstream}"),
+        false,
+    ))])
+    .await;
     app.logging()
         .set(guaita::logging::LogPrefs {
             traffic: false,
@@ -2826,7 +2872,7 @@ async fn a_404_storm_bans_the_scanner_without_inspection() {
     let upstream = upstream_status(StatusCode::NOT_FOUND).await;
     let mut web = host("app", &format!("http://{upstream}"), false);
     web.inspect = false;
-    let (addr, _api, app, dir) = start_core(vec![web]).await;
+    let (addr, _api, app, dir) = start_core(vec![ip_first(web)]).await;
     app.watch_traffic_log(dir.path().join("logs/nginx-traffic.log"));
     let ip = "203.0.113.70";
 

@@ -1,10 +1,12 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
 // A host's actions: which library rules are active here and with which parameters.
+import type { BanStep } from "~/types/hosts";
 import type { Binding, HostActions, Rule } from "~/types/rules";
+import { banLadderText } from "~/utils/ban";
 import { effectiveRule, needsInspection, whenText } from "~/utils/rules";
 
-const props = defineProps<{ hostId: string; inspect: boolean }>();
+const props = defineProps<{ hostId: string; inspect: boolean; banSteps?: BanStep[] }>();
 const emit = defineEmits<{ changed: [] }>();
 const { t } = useI18n();
 
@@ -50,6 +52,12 @@ const available = computed(() =>
 );
 
 const pinned = computed(() => rules.value.filter((rule) => rule.host_id === props.hostId));
+
+/** At least one active rule here bans: where it goes is the host's Ban tab ladder. */
+const hasBan = computed(() =>
+  rows.value.some((row) => row.effective.action.kind === "ban"),
+);
+const banLadder = computed(() => banLadderText(props.banSteps ?? [], t));
 
 /** Enabled here, but the action has to cut the response and inspection is off: it does nothing. */
 function inert(row: Row): boolean {
@@ -150,6 +158,9 @@ onMounted(() => {
       {{ $t("hosts.actionsInspectOff") }}
     </SAlert>
     <SAlert v-if="error" variant="error" closable class="block-alert">{{ error }}</SAlert>
+    <p v-if="hasBan" class="muted small ban-policy">
+      {{ $t("hosts.actionsBanPolicy", { steps: banLadder }) }}
+    </p>
 
     <AppPanel :title="$t('hosts.actionsTitle')" :subtitle="$t('hosts.actionsSubtitle')" flush>
       <template #actions>
@@ -225,6 +236,7 @@ onMounted(() => {
 <style scoped>
 .host-actions { display: grid; gap: 14px; }
 .block-alert { margin: 0; }
+.ban-policy { margin: 0; }
 .muted { color: var(--s-text-secondary); }
 .small { font-size: 12px; }
 .mono { font-family: var(--s-font-mono, ui-monospace, monospace); }

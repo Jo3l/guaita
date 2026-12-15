@@ -499,22 +499,27 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   (`ActionKind::needs_inspection`). The panel labels those rules "needs inspection" and shows them
   as inactive on a host where they cannot run. A ban by visitor does **not** join that group: the
   traffic log carries `vid` (`$cookie_guaita_vid`), the core verifies the signature before
-  believing it, and the edge enforces it, so the scope works on every host.
-- **A ban names an address or a visitor** (`Action.ban_scope`, `ip` by default). A home NAT or a
-  carrier CGNAT (`100.64.0.0/10`) puts many people behind one address, so the rules that catch a
-  person —login brute force, the 401/403 waves, a 429 flood— can name the signed first-party cookie
-  `guaita_vid` instead (`profile.rs`: `v1.<id 32 hex>.<hmac 16 hex>`, key in `/data/profile.key`,
-  0600, generated on boot). The core issues it on the first response of an inspected host and
-  enforces the cut; nginx also cuts with `map $cookie_guaita_vid` → `$guaita_profile_id` →
-  `profiles.map`, written in the same `-t` and the same reload as `bans.map`. The window counter and
-  the escalation are counted **per visitor**, never per address, or the whole NAT would share the
-  threshold. Consequences that are not negotiable: a profile ban never leaves the process (nftables,
+  believing it, and the edge enforces it, so it works on every host.
+- **What a ban does is a per-host ladder** (`Host.ban_steps`: three steps, each `challenge`,
+  `profile` or `ip`, default `challenge`, `profile`, `ip`). The rule only decides *when* a ban is earned
+  and how long it lasts (`ttl_s`, `escalate`, `max_per_day`); the host's **Ban** tab decides
+  *what* each strike gets, and a rule never names an address or a visitor by itself. `RuleStore`
+  keeps a `HostBanPolicy` per host, synced from `HostStore` at boot and on every host save,
+  rollback and delete. A home NAT or a carrier CGNAT (`100.64.0.0/10`) puts many people behind one
+  address, so the `profile` step names the signed first-party cookie `guaita_vid` instead
+  (`profile.rs`: `v1.<id 32 hex>.<hmac 16 hex>`, key in `/data/profile.key`, 0600, generated on
+  boot). The core issues it on the first response of an inspected host; nginx also cuts with
+  `map $cookie_guaita_vid` → `$guaita_profile_id` → `profiles.map`, written in the same `-t` and
+  the same reload as `bans.map`. The window counter and the recurrence count follow the **visitor**
+  when the ladder includes a profile step and the request presents a valid cookie, and the
+  **address** otherwise, so a client that drops cookies still climbs the ladder to the IP step.
+  Consequences that are not negotiable: a profile ban never leaves the process (nftables,
   Cloudflare Lists and the feed take addresses), and a client that throws cookies away cannot be
-  named — the address is **challenged** instead of banned (`challenge.rs`). A challenge needs a
-  proxy to hand the request to, so hosts that answer with `return` and gRPC hosts keep the `ip`
-  scope; with no cookie there is nothing to name either, so the challenge is what a `profile` rule
-  does. A brand-new cookie never bans: an id minted on the request itself does not name anybody,
-  because the client that dropped its cookies drops this one too.
+  named — the address is **challenged** instead of banned (`challenge.rs`). A `challenge` step
+  needs a proxy host that is not gRPC (elsewhere it acts as an IP ban), and a `profile` step with
+  no cookie becomes a challenge (or the IP ban where the host cannot serve one); a step never
+  silently does nothing. A brand-new cookie never bans: an id minted on the request itself does
+  not name anybody, because the client that dropped its cookies drops this one too.
 - **The log is the source for the status rules**: `observe_log` counts them for every host — it is
   the only place where nginx's own `401` of the Access lists appears, and nginx is the one that
   knows the status — and evaluates the ban/log attribute rules of hosts without inspection. On an
@@ -528,12 +533,10 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   `/data/bans.json` with escalating TTL and a daily cap.
 - The Actions page is a **library**. A global rule (empty `host_id`) does nothing until the host
   links it: the host's Actions tab edits its `bindings` (in `/data/rules.json`), with its own
-  parameters but without being able to change the action type. El host tiene además una pestaña
-  **Respuestas**, de **solo lectura**: qué se encuentra una petición en el orden en que lo aplica
-  nginx (mTLS, ban por IP, ban por visitante, reto, país, lista de acceso, límites, reglas del core,
-  ForwardAuth) con el valor efectivo de cada capa y un enlace a la pestaña que la edita. No duplica
-  formularios: se construye con los datos que la página ya carga, así que no puede desfasarse. New hosts inherit the built-in rules
-  as active links; a host with an empty list was already configured by hand.
+  parameters but without being able to change the action type. New hosts inherit the built-in
+  rules as active links; a host with an empty list was already configured by hand. The host's
+  **Ban** tab is the three-step ladder (`ban_steps` in `/data/hosts.json`) that says what a ban
+  does on each strike; it is saved with the host form, not per rule.
 - **DOM** rules (`ActionKind::Dom`) look for a regex (`find`) in the response body and replace it
   (`replace`, `$1` supported). They only apply to text responses (`text/*`,
   `application/xhtml+xml`, javascript), uncompressed and with a 1 MiB cap (8 MiB maximum); if the

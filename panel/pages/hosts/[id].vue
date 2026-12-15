@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-import type { Balance, ClientTlsMode, CountryAction, CountryMode, CountryPolicy, ForwardedHostMode, HostConfig, HostForwardedHost, HostHeader, HostLocation, HostOrigin, NginxStatus, OriginMode, ResponseMode, UpstreamOptions, UpstreamTarget } from "~/types/hosts";
+import type { Balance, BanStep, ClientTlsMode, CountryAction, CountryMode, CountryPolicy, ForwardedHostMode, HostConfig, HostForwardedHost, HostHeader, HostLocation, HostOrigin, NginxStatus, OriginMode, ResponseMode, UpstreamOptions, UpstreamTarget } from "~/types/hosts";
+import { normalizeSteps } from "~/utils/ban";
 
 const route = useRoute();
 const { t } = useI18n();
@@ -39,7 +40,7 @@ const panes = computed(() => {
     list.push({ name: "limits", label: t("hosts.tabLimits") });
     list.push({ name: "access", label: t("hosts.tabAccess") });
     list.push({ name: "actions", label: t("hosts.tabActions") });
-    list.push({ name: "responses", label: t("hosts.tabResponses") });
+    list.push({ name: "ban", label: t("hosts.tabBan") });
     list.push({ name: "certificate", label: t("hosts.tabCertificate") });
     list.push({ name: "logs", label: t("hosts.tabLogs") });
     list.push({ name: "history", label: t("hosts.tabHistory") });
@@ -143,6 +144,7 @@ const form = ref({
   // One row per country policy. The codes travel as text: rewriting the field while somebody
   // types "e", "es" is worse than parsing once, on save.
   countries: [{ mode: "off" as CountryMode, action: "block" as CountryAction, text: "" }],
+  banSteps: ["challenge", "profile", "ip"] as BanStep[],
   tunnel: false,
   locations: [] as HostLocation[],
   upstreamOptions: defaultOptions(),
@@ -302,6 +304,7 @@ function fill(source: HostConfig | null) {
     action: (policy.action ?? "block") as CountryAction,
     text: (policy.list ?? []).join(", "),
   }));
+  form.value.banSteps = normalizeSteps(source?.ban_steps);
   form.value.tunnel = source?.tunnel ?? false;
   form.value.locations = (source?.locations ?? []).map((entry) => ({
     ...entry,
@@ -361,7 +364,8 @@ async function load() {
         tab === "limits" ||
         tab === "logs" ||
         tab === "access" ||
-        tab === "actions"
+        tab === "actions" ||
+        tab === "ban"
       ) {
         activeTab.value = tab;
       }
@@ -446,6 +450,7 @@ async function save() {
           list: parseCountryCodes(policy.text),
           action: policy.action,
         })),
+    ban_steps: normalizeSteps(form.value.banSteps),
     tunnel: isDefault.value ? false : form.value.tunnel,
     locations: isDefault.value ? [] : form.value.locations,
     upstream_options: isDefault.value ? defaultOptions() : form.value.upstreamOptions,
@@ -665,34 +670,6 @@ onMounted(load);
                   />
                 </section>
 
-                <section class="option-group">
-                  <h3 class="option-group-title">
-                    <span class="mdi mdi-earth" />
-                    {{ $t("hosts.optionsGroupCountries") }}
-                  </h3>
-                  <SFormItem :label="$t('hosts.countryPolicies')">
-                    <div class="policy-list">
-                      <HostCountryRow
-                        v-for="(policy, index) in form.countries"
-                        :key="index"
-                        v-model="form.countries[index]"
-                        :removable="form.countries.length > 1"
-                        @remove="removeCountryPolicy(index)"
-                      />
-                      <SButton
-                        size="sm"
-                        icon="mdi-plus"
-                        :label="$t('hosts.countryAdd')"
-                        @click="addCountryPolicy"
-                      />
-                    </div>
-                  </SFormItem>
-                  <SAlert v-if="countryConflicts" variant="warning">
-                    {{ $t("hosts.countryAllowBlockWarn") }}
-                  </SAlert>
-                  <p class="option-group-hint">{{ $t("hosts.countriesHint") }}</p>
-                </section>
-
                 <section v-if="form.response === 'proxy'" class="option-group">
                   <h3 class="option-group-title">
                     <span class="mdi mdi-radar" />
@@ -895,16 +872,45 @@ onMounted(load);
           v-if="host && activeTab === 'actions'"
           :host-id="host.id"
           :inspect="host.inspect"
+          :ban-steps="host.ban_steps"
         />
       </STabPane>
 
-      <STabPane name="responses" :active="activeTab === 'responses'">
-        <HostResponses
-          v-if="host && activeTab === 'responses'"
-          :host-id="host.id"
-          :host="host"
-          @go="activeTab = $event as typeof activeTab"
-        />
+      <STabPane name="ban" :active="activeTab === 'ban'">
+        <div class="stack">
+          <HostBan
+            v-model="form.banSteps"
+            :can-challenge="form.response === 'proxy' && !form.grpc"
+            :inspect="form.response === 'proxy' && !isDefault && form.inspect"
+          />
+
+          <AppPanel
+            v-if="!isDefault"
+            :title="$t('hosts.countriesTitle')"
+            :subtitle="$t('hosts.countriesHint')"
+          >
+            <SFormItem :label="$t('hosts.countryPolicies')">
+              <div class="policy-list">
+                <HostCountryRow
+                  v-for="(policy, index) in form.countries"
+                  :key="index"
+                  v-model="form.countries[index]"
+                  :removable="form.countries.length > 1"
+                  @remove="removeCountryPolicy(index)"
+                />
+                <SButton
+                  size="sm"
+                  icon="mdi-plus"
+                  :label="$t('hosts.countryAdd')"
+                  @click="addCountryPolicy"
+                />
+              </div>
+            </SFormItem>
+            <SAlert v-if="countryConflicts" variant="warning">
+              {{ $t("hosts.countryAllowBlockWarn") }}
+            </SAlert>
+          </AppPanel>
+        </div>
       </STabPane>
 
       <STabPane name="certificate" :active="activeTab === 'certificate'">

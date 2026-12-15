@@ -3,13 +3,6 @@
 
 export type ActionKind = "block" | "status" | "redirect" | "ban" | "log" | "dom";
 
-/**
- * What a ban names. `ip` is the address the request came from; `profile` is the visitor's signed
- * cookie, so one abusive browser behind a shared NAT does not cut its neighbours. A profile ban
- * needs `inspect: on`: the core issues and reads that cookie.
- */
-export type BanScope = "ip" | "profile";
-
 export interface RuleConditions {
   path: string;
   query: string;
@@ -32,8 +25,6 @@ export interface RuleAction {
   ttl_s: number;
   escalate: number[];
   max_per_day: number;
-  /** `ip` (default) or `profile`. */
-  ban_scope: BanScope;
 }
 
 export interface Rule {

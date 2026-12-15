@@ -323,29 +323,44 @@ and autoban of Corvus, rewritten as conditions of this engine rather than as log
 Banning and logging work on **every** host because they read nginx's traffic log; blocking,
 answering, redirecting and rewriting need the core in the path (`inspect: on`).
 
-### Ban by address or by visitor
+### What a ban does: the host's three-step ladder
 
 A home router or a mobile carrier puts many people behind one address (CGNAT is `100.64.0.0/10`),
-so banning an address for one person cuts everybody else in the house or the neighbourhood. A ban
-rule therefore has a **Ban by** switch, in the library and again in the host's *Actions* tab:
+so banning an address for one person cuts everybody else in the house or the neighbourhood.
+Rules only decide **when** a ban is earned; the host's **Ban** tab decides **what** the punishment
+is, step by strike:
 
-- **IP address** (default): what has always happened — `bans.json`, `nginx/bans.map` and the
-  `geo $guaita_blocked` map cut before the socket. The right choice for what looks like a machine
-  (exploits, scanners, malformed requests): a person never walks those paths, so the collateral is
-  acceptable.
-- **Visitor (cookie)**: the cut names a signed first-party cookie (`guaita_vid`), so the neighbours
-  keep browsing and the ban follows the browser even when it comes back on another address. It is
-  the right choice for login brute force, 401/403 waves and 429 floods — the cases where the
-  offender is a person sharing an address.
+| Step | What it does | Notes |
+|---|---|---|
+| **Challenge** | Asks the address for the proof-of-work challenge instead of cutting it | Needs a proxy host that is not gRPC; elsewhere it acts as an IP ban |
+| **Visitor (cookie)** | Bans the signed first-party cookie (`guaita_vid`) | Needs `inspect: on` to hand out the cookie; a client with no cookie gets the challenge instead (or the IP ban where there is no challenge) |
+| **IP address** | Bans the address at the edge (`bans.json`, `nginx/bans.map`, `geo $guaita_blocked`) | The hard option: it cuts everyone behind a shared NAT |
 
-What to know before turning it on:
+A host carries three steps — first offence, second, third and later — and each is one of the
+three above. The panel offers three presets: *Challenge → visitor → IP* (the default, what new
+hosts start with), *IP from the start* (what earlier releases did) and *Challenge only*, and any
+combination is allowed. Each rule's own TTL, daily cap and escalation still decide how long a ban
+lasts; the ladder only decides the kind of punishment.
+
+How recurrence is counted:
+
+- When the ladder includes a visitor step and the request presents a valid cookie, the window
+  counter and the strike count follow the **visitor**, so the whole NAT does not share the
+  threshold.
+- Otherwise they follow the **address**. A client that throws cookies away still climbs the ladder
+  and reaches the IP step instead of resetting its count.
+- A visitor step with no cookie falls back to the challenge (or the IP ban if the host cannot
+  serve one); a challenge step on a host that cannot serve it becomes an IP ban. A step never
+  silently does nothing.
+
+What to know before turning the visitor step on:
 
 - A profile ban **needs `inspect: on`**: the core issues the cookie on the first response of the
-  host and reads it on every request; nginx alone cannot verify the signature. The panel labels
-  such rules *needs inspection* and shows them inactive on a host without it.
-- The first offence only hands the cookie out; the second is what can be banned. A client that
-  throws cookies away is never named — for those, keep the rule on the address, or combine it with
-  the address scope.
+  host and reads it on every request; nginx alone cannot verify the signature. The panel warns in
+  the Ban tab when inspection is off.
+- The first offence only hands the cookie out; the next one can be banned. A client that throws
+  cookies away is never named, which is why the ladder should end in an address step when it must
+  stop a bot.
 - The cookie is per hostname: the same person on two hosts is two different visitors.
 - **A visitor ban never leaves the process.** The kernel set (nftables), Cloudflare Lists and the
   ban feed take addresses; a profile ban is enforced by this core and by its nginx map only. The
@@ -359,9 +374,10 @@ What to know before turning it on:
 
 ### The challenge (instead of a ban)
 
-When a rule with **Visitor (cookie)** fires for a client that presents no cookie, banning the
-address would cut every neighbour — and banning the freshly minted id would be theatre, because a
-client that drops cookies drops that one too. The address is challenged instead:
+The challenge is what a **Challenge** step asks for; it is also where a **Visitor** step falls
+back when the client presents no cookie (banning the freshly minted id would be theatre, because
+a client that drops cookies drops that one too), and when an old profile-scope-style rule has no
+identity to name. The address is challenged instead:
 
 1. The core marks the address in memory (`challenge.map` in nginx, same batch and reload as the
    bans).
@@ -378,7 +394,8 @@ client that drops cookies drops that one too. The address is challenged instead:
 What to know:
 
 - It only exists on hosts in **proxy** mode: a host that answers with `return` has nothing to hand
-  over, and a gRPC service has no browser to solve anything. Those keep the address scope.
+  over, and a gRPC service has no browser to solve anything. A challenge step there acts as an IP
+  ban.
 - State is in memory on purpose: a challenge lasts ten minutes and a restart clears it.
 - A wrong or expired solution serves the page again. It is never a ban, never a strike.
 - **Firewall → Challenges in progress** lists what is being asked and can lift an address.
@@ -407,7 +424,7 @@ A host can cap the request rate and the simultaneous connections, and it can do 
 | `rps`, `burst`, `connections` | client address | the machine: a scraper, a broken client, a loop |
 | `profile_rps`, `profile_burst`, `profile_connections` | visitor cookie | the person: one browser inside a house or a CGNAT |
 
-The reason for the second pair is the same one behind a ban by visitor: a home router puts a family
+The reason for the second pair is the same one behind the visitor step of the ban ladder: a home router puts a family
 behind one address and a carrier-grade NAT (`100.64.0.0/10`) puts a neighbourhood there. A per-IP
 rate has to be loose enough for all of them; a per-visitor rate can be tight.
 
@@ -424,7 +441,7 @@ What to know:
 - `dry_run` covers both pairs: it is "measure, do not cut", and it means the same for every zone in
   that host.
 - A 429 from either zone lands in the traffic log with the visitor cookie, so the *429 flood* rule
-  can ban the visitor instead of the address it shares. Use **Ban by visitor** on it.
+  can use the visitor step on the host's **Ban** tab.
 
 ## Reachability by country
 
@@ -432,8 +449,8 @@ A site with an audience in one country can cut the rest of the world without a W
 interpreter in the request path. It takes two pieces: a **table of ranges** you load, and a
 **per-host decision** that nginx resolves itself (`geo` + `map` + one `if`).
 
-The host's **Countries** card is a **list of policies**, up to eight, and each one decides on its
-own. That is what makes "block Russia, challenge Italy" a single host: block one list and ask the
+The **Countries** card in the host's **Ban** tab is a **list of policies**, up to eight, and each
+one decides on its own. That is what makes "block Russia, challenge Italy" a single host: block one list and ask the
 other for the proof of work, and the first cut wins for the address that matches both.
 
 | Field | Values | Meaning |

@@ -50,6 +50,12 @@ export type ClientTls = {
 export type CountryMode = "off" | "allow" | "block";
 export type CountryAction = "block" | "challenge";
 
+/**
+ * What a ban does on this host, step by strike. `challenge` asks the address for the proof of
+ * work, `profile` bans the visitor's signed cookie and `ip` bans the address.
+ */
+export type BanStep = "challenge" | "profile" | "ip";
+
 /** Reachability by the country of the client address. */
 export type CountryPolicy = {
   mode: CountryMode;
@@ -131,6 +137,8 @@ export type HostConfig = {
   client_tls: ClientTls;
   /** Who may reach the host, by the country of the client address. */
   countries: CountryPolicy[];
+  /** What a ban does on this host, step by strike: challenge, visitor or address. */
+  ban_steps: BanStep[];
   /** Published through Cloudflare Tunnel: Cloudflare adds the certificate. */
   tunnel: boolean;
   /** Custom locations before `location /`. */
@@ -157,8 +165,8 @@ export type HostRuleSummary = {
   active: number;
   /** Of those, the ones only measuring. */
   dry_run: number;
-  /** Of those, the ones that ban the visitor instead of the address. */
-  profile: number;
+  /** Of those, the ones that ban (the host's Ban tab decides how). */
+  ban: number;
   /** Of those, the ones that need `inspect: on` to run. */
   needs_inspection: number;
 };

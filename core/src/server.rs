@@ -2472,6 +2472,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     crate::hosts::normalize_origin(&mut host);
                     crate::hosts::normalize_locations(&mut host.locations);
                     crate::hosts::normalize_country_list(&mut host.countries);
+                    crate::hosts::normalize_ban_steps(&mut host.ban_steps);
                     // The self-signed certificate writes /certs/<host_id>, so the id must exist
                     // before ensure_certificate (upsert would assign it too late).
                     app.hosts.assign_id(&mut host);
@@ -2492,6 +2493,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                             match app.hosts.upsert(host) {
                                 Ok(saved) => {
                                     app.rules.ensure_host(&saved.id);
+                                    app.rules.set_host_ban_policy(&saved);
                                     app.history.record(&saved, author.as_deref(), "create");
                                     schedule_acme(&app, &saved);
                                     let mut payload = app.apply().await;
@@ -2625,6 +2627,10 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                         crate::hosts::normalize_country_list(&mut countries);
                         host.countries = countries;
                     }
+                    if let Some(mut ban_steps) = patch.ban_steps {
+                        crate::hosts::normalize_ban_steps(&mut ban_steps);
+                        host.ban_steps = ban_steps;
+                    }
                     if let Some(tunnel) = patch.tunnel {
                         host.tunnel = tunnel;
                         // Behind Cloudflare the redirect to HTTPS loops back into nginx.
@@ -2665,6 +2671,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                             }
                             match app.hosts.upsert(host) {
                                 Ok(saved) => {
+                                    app.rules.set_host_ban_policy(&saved);
                                     app.history.record(&saved, author.as_deref(), "save");
                                     schedule_acme(&app, &saved);
                                     let mut payload = app.apply().await;
@@ -3469,6 +3476,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             }
             match app.hosts.upsert(host) {
                 Ok(saved) => {
+                    app.rules.set_host_ban_policy(&saved);
                     app.history.record(&saved, author.as_deref(), "rollback");
                     let mut payload = app.apply().await;
                     payload["host"] = json!(saved);

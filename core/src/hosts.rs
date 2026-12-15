@@ -414,6 +414,40 @@ pub fn normalize_countries(policy: &mut CountryPolicy) {
     }
 }
 
+/// What a ban does on this host, step by strike. The ladder lives on the host, not on each rule:
+/// a rule only says *when* a ban is earned, and the host decides *what* the punishment is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BanStep {
+    /// Ask the address for the proof-of-work challenge instead of banning it.
+    Challenge,
+    /// Ban the visitor's signed cookie (`guaita_vid`).
+    Profile,
+    /// Ban the address.
+    Ip,
+}
+
+/// How many steps a host ladder carries (1st, 2nd and 3rd+ offence).
+pub const BAN_STEPS: usize = 3;
+
+pub fn default_ban_steps() -> Vec<BanStep> {
+    vec![BanStep::Challenge, BanStep::Profile, BanStep::Ip]
+}
+
+/// Keeps exactly three steps: truncates, and pads a short list with its last step so
+/// `[challenge]` really means "challenge on every strike".
+pub fn normalize_ban_steps(steps: &mut Vec<BanStep>) {
+    if steps.is_empty() {
+        *steps = default_ban_steps();
+        return;
+    }
+    steps.truncate(BAN_STEPS);
+    while steps.len() < BAN_STEPS {
+        let last = *steps.last().unwrap_or(&BanStep::Ip);
+        steps.push(last);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Host {
     /// Identifier that nginx sends in `X-Host-Id` and key in the API. If empty it is
@@ -485,6 +519,9 @@ pub struct Host {
     /// live in the same host: they are rendered in order and the first cut wins.
     #[serde(default, deserialize_with = "one_or_many_countries")]
     pub countries: Vec<CountryPolicy>,
+    /// What a ban does on this host, step by strike: challenge, visitor ban or address ban.
+    #[serde(default = "default_ban_steps")]
+    pub ban_steps: Vec<BanStep>,
     /// Published through Cloudflare Tunnel: nginx serves it over plain HTTP and Cloudflare adds
     /// the certificate. It suppresses `force_https`, which would loop behind the tunnel.
     #[serde(default)]
@@ -542,6 +579,7 @@ impl Default for Host {
             forward_auth: ForwardAuth::default(),
             client_tls: ClientTls::default(),
             countries: Vec::new(),
+            ban_steps: default_ban_steps(),
             tunnel: false,
             locations: Vec::new(),
             upstream_options: UpstreamOptions::default(),
@@ -675,6 +713,8 @@ pub struct HostPatch {
     #[serde(default, deserialize_with = "one_or_many_countries_opt")]
     pub countries: Option<Vec<CountryPolicy>>,
     #[serde(default)]
+    pub ban_steps: Option<Vec<BanStep>>,
+    #[serde(default)]
     pub tunnel: Option<bool>,
     #[serde(default)]
     pub locations: Option<Vec<Location>>,
@@ -736,6 +776,11 @@ impl HostStore {
             let countries = host.countries.clone();
             normalize_country_list(&mut host.countries);
             if host.countries != countries {
+                changed = true;
+            }
+            let ban_steps = host.ban_steps.clone();
+            normalize_ban_steps(&mut host.ban_steps);
+            if host.ban_steps != ban_steps {
                 changed = true;
             }
         }
@@ -1746,6 +1791,40 @@ mod tests {
         // Empty is valid: it means the header is not sent.
         web.forwarded_host.value = String::new();
         assert!(validate(&web).is_ok());
+    }
+
+    #[test]
+    fn a_ban_ladder_is_always_three_steps() {
+        let mut steps = vec![];
+        normalize_ban_steps(&mut steps);
+        assert_eq!(
+            steps,
+            vec![BanStep::Challenge, BanStep::Profile, BanStep::Ip]
+        );
+
+        let mut steps = vec![BanStep::Challenge];
+        normalize_ban_steps(&mut steps);
+        assert_eq!(
+            steps,
+            vec![BanStep::Challenge, BanStep::Challenge, BanStep::Challenge]
+        );
+
+        let mut steps = vec![
+            BanStep::Challenge,
+            BanStep::Profile,
+            BanStep::Profile,
+            BanStep::Ip,
+        ];
+        normalize_ban_steps(&mut steps);
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[2], BanStep::Profile);
+
+        let json = r#"{"hostname":"a.local","upstream":"http://127.0.0.1:3000"}"#;
+        let host: Host = serde_json::from_str(json).expect("host");
+        assert_eq!(
+            host.ban_steps,
+            vec![BanStep::Challenge, BanStep::Profile, BanStep::Ip]
+        );
     }
 
     #[test]
