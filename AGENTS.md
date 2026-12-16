@@ -297,6 +297,11 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   mode paints the ink in the deep teal so it reads on the snow sidebar; the dark mode keeps the
   bright turquoise.
 - No SSR: `nuxt generate`. API on the same origin, no CORS.
+- **Every panel page links to its landing documentation**: `AppPageHeader` resolves the current
+  route through `panel/utils/docs.ts` and renders a `Documentation` link to
+  `https://jo3l.github.io/guaita/docs/panel.html#<section>` in a new tab. `site/docs/panel.html` is
+  the page-by-page reference; keep its section ids in sync with `PANEL_SECTIONS` and keep the docs
+  nav and footer links updated when a docs page is added.
 - **A message is text, never markup**: `unplugin-vue-i18n` aborts the build with *Detected HTML in
   message* when a catalogue value looks like a tag — an address written as `http://localhost:<port>`
   is enough. Write `(menor que)`, `[puerto]` or the bare port; a placeholder is `{name}`.
@@ -383,6 +388,9 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 - Everything is stored **per host and per minute**; a minute's total is the sum of its hosts. An
   invented `Host:` does not grow the snapshot: past 64 hosts in the minute, the rest goes to the
   `*` bucket (the panel labels it "others").
+- **The busiest paths ranking is per host**: each row is a `(host, method + path)` pair and carries
+  its host, so the same path on two hosts is two rows, not one merged number. `/api/stats/monitor`
+  returns `top_paths` as `{ host, name, count }`.
 - The **origins map** folds the live `top_ips` (last 60 min, 20 keys) into one **pin per country**
   at the weighted mean of its IPs, with the count inside and a **fixed size on screen** (36 px
   tall): a marker that grew with its share ended up covering the map it was drawn on. Hundreds
@@ -488,18 +496,16 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   file already had (they never curated the list); a host with a hand-picked list is left alone and
   the rule is offered in its Actions tab. Without this an existing installation would never see it.
 - **`auth_basic` (the Access lists) is answered by nginx before the proxy**: a failed basic-auth
-  never reaches the core, so the login rule does not count it. Response rules only see what the app
+  never reaches the core, so response rules never see it. The traffic log still records it as a
+  `401` with no upstream (`upstream_status` empty); `rules_from_log` resolves the host's Access
+  list and passes `access_auth` to `observe_log`, so `login-bruteforce` counts those failures with
+  `when.access_auth` **on any path**, wherever nginx shows the prompt. The rule's path regex stays
+  for the app's own `401/403/429` login responses. Response rules still only see what the app
   returns through the core, and only on hosts with `inspect: on`.
 - A rule's name and description are data, not i18n: they are not translated in the panel and are
   written in the language of whoever creates them. Built-ins are product text and are written in
   **English**; `BUILTIN_REV` makes existing installations adopt the new text on boot.
-- **Which actions need inspection**: `Ban` and `Log` are decided after the response, so they run
-  from nginx's traffic log and work on **every** host; `Block`, `Status`, `Redirect` and `Dom` have
-  to cut (or shape) the response, so they only exist on hosts with `inspect: on`
-  (`ActionKind::needs_inspection`). The panel labels those rules "needs inspection" and shows them
-  as inactive on a host where they cannot run. A ban by visitor does **not** join that group: the
-  traffic log carries `vid` (`$cookie_guaita_vid`), the core verifies the signature before
-  believing it, and the edge enforces it, so it works on every host.
+- **Which actions need inspection**: `Ban` and `Log` are decided after the response, so they run from nginx's traffic log and work on **every** host; `Block`, `Status`, `Redirect` and `Dom` have to cut (or shape) the response, so they only exist on hosts with `inspect: on` (`ActionKind::needs_inspection`). The panel presents this boolean as two inspection modes — **Fast** (`inspect: false`: nginx direct plus the traffic log; statistics, banning and logging, and nothing that cuts or shapes the response) and **Advanced** (`inspect: true`: the core in the path for flows, the Inspector, every action and the visitor cookie). The rule editor and the host's Actions tab carry the mode each action needs; the API and `hosts.json` keep the boolean. A ban by visitor does **not** join that group: the traffic log carries `vid` (`$cookie_guaita_vid`), the core verifies the signature before believing it, and the edge enforces it, so it works on every host.
 - **What a ban does is a per-host ladder** (`Host.ban_steps`: three steps, each `challenge`,
   `profile` or `ip`, default `challenge`, `profile`, `ip`). The rule only decides *when* a ban is earned
   and how long it lasts (`ttl_s`, `escalate`, `max_per_day`); the host's **Ban** tab decides
@@ -635,3 +641,11 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   neutral variants, flat (no drop shadow) with the ink in GitHub's text colour (`#1f2328` /
   `#e6edf3`); `guaita-logo.html` is the same artwork as a preview.
 - `research/` — reference clones (gitignored, never touched).
+- `site/docs/panel.html` — the panel, page by page; its anchors match `panel/utils/docs.ts`.
+- `site/docs/` — the landing wiki (overview, getting started, panel pages, hosts, TLS, rules, bans,
+  streams, API): static HTML, no build step.
+- **When `AGENTS.md` cannot be written**, append the intended edit (section, exact old text, exact
+  new text) to `MISSING_AGENTS.md` in the repository root instead of losing it. Once the user grants
+  permission, apply everything staged there to `AGENTS.md`, verify it landed, and leave
+  `MISSING_AGENTS.md` empty. `MISSING_AGENTS.md` is gitignored: it is a staging file, not
+  documentation.

@@ -34,7 +34,9 @@
     "dismiss": "Cerrar",
     "admin": "admin",
     "viewer": "Visor",
-    "operator": "Operador"
+    "operator": "Operador",
+    "docs": "Documentación",
+    "openDocs": "Abrir esta página en la documentación de la landing"
   },
   "common": {
     "close": "Cerrar",

@@ -77,8 +77,8 @@ site/
 ├── router.html           MikroTik RouterOS (arm/v7) container
 ├── benchmarks.html       methodology + a table filled from assets/bench.json
 ├── 404.html              not found
-├── docs/                 the wiki: overview, getting started, hosts, TLS, rules,
-│                         bans, streams, API
+├── docs/                 the wiki: overview, getting started, panel pages, hosts,
+│                         TLS, rules, bans, streams, API
 ├── robots.txt
 ├── sitemap.xml
 └── assets/

@@ -11,3 +11,4 @@ node_modules/
 *.sock
 .env
 /panel/dist
+MISSING_AGENTS.md

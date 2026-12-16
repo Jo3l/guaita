@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The panel, page by page — Guaita docs</title>
+  <meta name="description" content="Every page of the Guaita panel and the actions it offers: dashboard, networking, hosts, access, Inspector, streams, actions, firewall, certificates, activity, monitoring, users, settings and logs.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/docs/panel.html">
+  <meta name="theme-color" content="#0b1220">
+  <script>
+    (function () {
+      var root = document.documentElement;
+      try {
+        var saved = localStorage.getItem("guaita-theme");
+        if (saved === "light" || saved === "dark") {
+          root.dataset.theme = saved;
+        }
+      } catch (error) {
+        /* Storage unavailable: the markup already carries the default theme. */
+      }
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) {
+        meta.setAttribute("content", root.dataset.theme === "light" ? "#f8fafc" : "#0b1220");
+      }
+    })();
+  </script>
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="The panel, page by page — Guaita docs">
+  <meta property="og:description" content="Every page of the Guaita panel and the actions it offers: dashboard, networking, hosts, access, Inspector, streams, actions, firewall, certificates, activity, monitoring, users, settings and logs.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/docs/panel.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="The panel, page by page — Guaita docs">
+  <meta name="twitter:description" content="Every page of the Guaita panel and the actions it offers: dashboard, networking, hosts, access, Inspector, streams, actions, firewall, certificates, activity, monitoring, users, settings and logs.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <script type="application/ld+json">
+  {
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position": 1,
+      "name": "Home",
+      "item": "https://jo3l.github.io/guaita/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 2,
+      "name": "Documentation",
+      "item": "https://jo3l.github.io/guaita/docs/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 3,
+      "name": "Panel pages",
+      "item": "https://jo3l.github.io/guaita/docs/panel.html"
+    }
+  ]
+}
+  </script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="../index.html" aria-label="Guaita — home">
+      <img src="../assets/guaita-logo-vervet.svg" alt="Guaita" width="38" height="14">
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="../features.html">Features</a></li>
+          <li><a href="../inspector.html">Inspector</a></li>
+          <li><a href="../enterprise.html">Enterprise</a></li>
+          <li><a href="../security.html">Security</a></li>
+          <li><a href="../install.html">Install</a></li>
+          <li><a href="../router.html">RouterOS</a></li>
+          <li><a href="../benchmarks.html">Benchmarks</a></li>
+          <li><a href="../docs/index.html">Docs</a></li>
+          <li><a class="nav-github" href="https://github.com/Jo3l/guaita" aria-label="Source code on GitHub"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a></li>
+          <li><button class="nav-theme" type="button" aria-label="Switch to light theme" title="Switch to light theme" hidden><svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41 1.41"/></svg><svg class="icon-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20.5 14.6A8.5 8.5 0 1 1 9.4 3.5a6.8 6.8 0 0 0 11.1 11.1Z"/></svg></button></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+    <div class="wrap doc-layout">
+        <nav class="doc-nav" aria-label="Documentation">
+          <a class="back" href="../index.html">Guaita home</a>
+          <h2>Documentation</h2>
+          <ul>
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html">Getting started</a></li>
+          <li><a href="panel.html" aria-current="page">Panel pages</a></li>
+          <li><a href="hosts.html">Hosts</a></li>
+          <li><a href="tls.html">TLS &amp; certificates</a></li>
+          <li><a href="rules.html">Rules</a></li>
+          <li><a href="bans.html">Bans</a></li>
+          <li><a href="streams.html">Streams</a></li>
+          <li><a href="api.html">API</a></li>
+          </ul>
+          <h2>On this site</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </nav>
+    <article class="doc-body">
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <ol>
+          <li><a href="../index.html">Home</a></li><li><a href="index.html">Documentation</a></li><li aria-current="page">Panel pages</li>
+        </ol>
+      </nav>
+      <h1>The panel, page by page</h1>
+      <p class="lead">What each page in the Guaita panel is for, and the actions you can take there. The Documentation button in every page header opens this page at its section.</p>
+
+      <p>The panel is a static application served on the administration port; nginx never serves it through a host, and its requests are not counted in the traffic statistics. The left sidebar groups the pages into <strong>Panel</strong> and <strong>System</strong>, the topbar carries disk usage, the core status and a shortcut to Settings, and the page header on the right carries the <strong>Documentation</strong> link for the page you are on.</p>
+      <p>Two names appear throughout the panel: <strong>Fast</strong> and <strong>Advanced</strong>. They are the two faces of a host's inspection boolean. A Fast host is served straight by nginx; its traffic log feeds statistics, bans and logging, and the actions that cut or shape a response are inactive. An Advanced host puts the core in the path, which adds captured flows, the Inspector, every action and the signed visitor cookie. The API and <code>hosts.json</code> keep the boolean; the panel speaks in Fast and Advanced.</p>
+
+      <h2 id="dashboard">Dashboard</h2>
+      <p>The first page is the live summary of the installation.</p>
+      <ul>
+        <li><strong>Add host</strong> in the header (administrators) creates a host; the rest of the header also offers the page's documentation link.</li>
+        <li>The four stat cards cover requests since the panel loaded, requests per second in the last minute, unique client IPs and the error rate in the last minute.</li>
+        <li><strong>History</strong> summarises the last 24 hours of traffic, bytes and errors over a chart; <strong>Open live monitoring</strong> goes to the Monitoring page.</li>
+        <li>The <strong>topology diagram</strong> draws the path from the internet to nginx and the hosts: the public IP (or a Cloudflare node when a tunnel is active), network interfaces and Tailscale addresses, and the hosts; clicking a host opens Hosts.</li>
+        <li>The last panel lists the busiest client IPs of the live view with share, errors and last-seen time. Every address carries a flag and the IP details card on hover.</li>
+      </ul>
+
+      <h2 id="networking">Networking</h2>
+      <p>Network interfaces and the edges that connect Guaita to the outside.</p>
+      <ul>
+        <li><strong>Interfaces</strong> lists the interfaces the core can see, with an on/off switch per interface, kind, state, addresses, scope, MAC and Tailscale ranges.</li>
+        <li><strong>Public ports</strong> edits the HTTP and HTTPS listening ports. Saving goes through the same render → <code>nginx -t</code> → reload pipeline as a host, and a failure is rolled back. The administration port is shown read-only because it is a boot-time setting.</li>
+        <li><strong>Cloudflare Tunnel</strong> shows the tunnel state and token hint, turns it on or off, accepts the token or any install command Cloudflare displays, and exposes the source address under advanced options. Save, restart the process or forget the token; the last error and the process log are shown when something fails.</li>
+        <li><strong>Tailscale</strong> shows the addresses detected automatically and lets you add or remove additional addresses used by the local networks allowlist.</li>
+      </ul>
+
+      <h2 id="hosts">Hosts</h2>
+      <p>The list of hostnames and every setting that belongs to them.</p>
+      <ul>
+        <li>The list shows hostname (clicking it opens the site), upstream, id, <strong>Mode</strong> (Fast or Advanced), protection badges (TLS, Access, SSO, mTLS, limits, rules, CF tunnel, snippet), status and row actions: edit, certificate, history and delete. <strong>Preflight</strong> checks the hosts before switching images or generations.</li>
+        <li><strong>Add host</strong> opens the host form. The form keeps an explicit <strong>Save</strong> button; the header also has Back, Delete (existing non-default hosts, administrators) and the Documentation link.</li>
+        <li><strong>General</strong>: hostname, aliases, response mode (proxy, redirect, HTML, 404 or 444), upstream targets with weights, backup and balance method; redirect destination and status or the HTML page where relevant.</li>
+        <li><strong>Configuration</strong>: availability, HTTPS and ACME options, gRPC, the <strong>Inspection mode</strong> select with <strong>Fast</strong> and <strong>Advanced</strong> and an explanation of each, and the advanced snippet. The snippet is validated before saving (balanced braces, no top-level <code>server</code>/<code>http</code>/<code>stream</code>/<code>events</code>, absolute includes); nginx errors are mapped to its line.</li>
+        <li><strong>Limits</strong>: per-address and per-visitor rate and connection limits, with thresholds, bursts and dry-run switches. Per-visitor limits need an Advanced host because the core hands out the visitor cookie.</li>
+        <li><strong>Access</strong>: link Access lists and individual users to the host, and configure the host's own allow/deny rules and mTLS where applicable.</li>
+        <li><strong>Actions</strong>: the rules bound to this host, with per-host parameters, enabled/dry-run state and a Fast/Advanced tag on each action. A Fast host marks the actions that need the core as inactive.</li>
+        <li><strong>Ban</strong>: the host's three-step ban ladder (challenge, visitor profile, address) applied on each strike; saved with the host form.</li>
+        <li><strong>Certificate</strong>: the host's certificate, self-signed or ACME, renewal state, HSTS, OCSP and client TLS options.</li>
+        <li><strong>Logs</strong> and <strong>History</strong>: recent per-host log lines and the host's configuration versions, with restore.</li>
+      </ul>
+
+      <h2 id="access">Access</h2>
+      <p>Users and lists for HTTP basic auth and IP rules.</p>
+      <ul>
+        <li><strong>Users</strong>: add, edit and delete a username and password. The password is stored as an <code>$apr1$</code> hash; the panel never shows it again and a blank field while editing keeps the current one.</li>
+        <li><strong>Lists</strong>: group users and add allowed and denied IPs or networks. Allowed addresses pass without a password; denied addresses always get 403, and a network present in both lists is denied.</li>
+        <li>Hosts link whole lists and single users from their Access tab; deleting a user or list clears those references. Failed basic-auth attempts are counted by the login rule wherever nginx shows the prompt.</li>
+      </ul>
+
+      <h2 id="inspector">Inspector</h2>
+      <p>A developer-tools view of what the core captured.</p>
+      <ul>
+        <li>The header has a live/paused tag and a <strong>Pause</strong> / <strong>Resume</strong> button. Live flows arrive over SSE; pausing freezes the table without stopping the host.</li>
+        <li>The toolbar selects the <strong>Host</strong>, shows the <strong>Inspect</strong> switch with an <strong>On</strong>/<strong>Off</strong> label, selects the <strong>Client IP</strong> and counts the visitors seen on the host. Moving the switch saves immediately and applies a reload; when it is off, a banner explains that Fast mode produces no flows.</li>
+        <li>Below the toolbar, resource-kind chips filter requests (All, Doc, CSS, JS, Img, Font, Media, Fetch, WS, Other) and show their counts.</li>
+        <li>The <strong>Filter by path</strong> input sits directly under those chips and above the Requests card; it filters the request table case-insensitively by path.</li>
+        <li>The <strong>Requests</strong> card lists the captured requests for the selected host and visitor. Click a row to open it in the <strong>Inspector</strong> card: status, method and URL, address details, and the Headers, Payload, Preview, Response and Timing tabs. Bodies are bounded and marked when truncated; binary bodies are not shown; HTML previews run sandboxed without scripts.</li>
+        <li>Hosts without Advanced inspection expose no flows here. The page is also reachable as <code>/flows</code> and is where the Fast/Advanced vocabulary appears as the Inspect switch.</li>
+      </ul>
+
+      <h2 id="streams">Streams</h2>
+      <p>Layer 4 proxies that share nginx's configuration and reload with the vhosts.</p>
+      <ul>
+        <li><strong>New proxy</strong> opens a modal with name, listen port, protocol TCP or UDP, one or more <code>host:port</code> destinations, balance method (round robin or least connections), PROXY protocol and enabled. Add, edit or delete a proxy from its row.</li>
+        <li>Streams do not pass through the core: there is no inspection, rules, bans or flows, only a byte proxy. The header links to the <strong>Stream log</strong>.</li>
+      </ul>
+
+      <h2 id="actions">Actions</h2>
+      <p>The shared rule library and the rules that watch traffic and act on their own.</p>
+      <ul>
+        <li>The header offers <strong>New rule</strong>, <strong>Export</strong> (a JSON rule pack) and <strong>Import</strong> (a pack exported by Guaita; existing names are skipped unless replace is chosen, ids are regenerated and host bindings are dropped).</li>
+        <li>The stat cards count active rules, hits and blocks in the last 24 hours, and blocked IPs.</li>
+        <li>The <strong>Rules</strong> table lists each rule, a human-readable summary of its conditions, its action and hits, with row actions to <strong>simulate</strong> it against recent traffic, edit it or delete it (built-in rules cannot be deleted; they can be disabled or edited).</li>
+        <li>The rule editor has two steps: what it does (block, respond with a status, redirect, ban with escalating TTL, log or rewrite the DOM) and when it runs. Conditions are combined with AND: path, query and user-agent regular expressions, method (one or a <code>|</code>-separated list), response statuses where the engine reads them (ban/log and DOM), and <strong>Also count Access list failures</strong>.</li>
+        <li><strong>Also count Access list failures</strong> (<code>when.access_auth</code>) counts nginx's own <code>401</code> from an Access list on any path, wherever the password prompt appears. With path, query and agent empty the rule matches only those failures; with a route it adds them to what the route matches. The built-in <code>login-bruteforce</code> uses it together with the login-path condition for application <code>401/403/429</code> responses.</li>
+        <li>Ban and Log work on every host (they run from nginx's traffic log, in Fast or Advanced mode). Block, Status, Redirect and DOM rewrite need the core in the path and are marked as inactive on Fast hosts. A ban by visitor works on every host because a valid signed cookie travels in the log.</li>
+        <li>The simulator reads the last lines of the traffic log (with the core's flows as a fallback) and reports matches and which IPs would reach the threshold without touching counters or bans. Dry run records the hit but takes no action.</li>
+      </ul>
+
+      <h2 id="firewall">Firewall</h2>
+      <p>What is blocked now, what was blocked before, and the lists other firewalls can pull. The page is also reachable as <code>/blocked</code>.</p>
+      <ul>
+        <li><strong>Blocked IPs</strong>: the manual block form (IP and optional reason), the table of automatic and manual bans (address with flag and geo card, host, rule and reason, since, until, evidence count) and an <strong>Unban</strong> warning button in each row. Unban lifts the ban immediately and removes the address from the active list; the ban stays in the history. On narrow screens the action column stays sticky on the right so the button is visible without scrolling the table.</li>
+        <li><strong>Banned visitors</strong> lists bans that name the signed visitor cookie, with the addresses they were seen from, and the same Unban button; <strong>Challenges</strong> lists active browser challenges and lets you lift one.</li>
+        <li><strong>Ban history</strong> keeps the last 500 lifted or expired bans for 30 days; <strong>Rule hits</strong> shows the latest matches with the effect (including simulation).</li>
+        <li><strong>Kernel bans (nftables)</strong>: turn enforcement on or off, flush the set and see the public TCP ports. The panel explains missing <code>nft</code>, missing <code>NET_ADMIN</code>, namespace refusals or a tunnel/CDN setup where the kernel is not the right place to block.</li>
+        <li><strong>Community lists</strong>: add a preset or a custom source URL; new sources start disabled and in dry run. Fetch, switch a source to enforcing ban, lift its bans as a group or remove it. Private addresses and manual bans are never overwritten.</li>
+        <li><strong>Cloudflare Lists</strong>: account id, IP list id and API token, enable automatic sync, sync now or forget the token, with the WAF expression to block at the edge.</li>
+        <li><strong>Ban feed</strong>: issue, reissue or revoke its own token (shown once), copy the URL and download scripts for RouterOS or Linux/nft; formats are text, ipset, nft, json and routeros, and every entry carries its expiry.</li>
+      </ul>
+
+      <h2 id="certificates">Certificates</h2>
+      <p>Every host's certificate in one table: host, type (self-signed, CA-issued or ACME), expiry date and status (valid, expiring, expired, missing or disabled). The row action opens that host's Certificate tab; renewal runs automatically in the background. Disabled hosts are not retried as there is no vhost for the HTTP-01 challenge.</p>
+
+      <h2 id="activity">Activity</h2>
+      <p>The audit trail: sign-ins, failed sign-ins, setup, sign-out and changes, with time, user (or <em>system</em>), action tag, target and detail, and IP address with the details card. The filter searches user, action, target and detail; Refresh reloads the latest 300 entries.</p>
+
+      <h2 id="monitoring">Monitoring</h2>
+      <p>Per-minute series read from nginx's traffic log, refreshed every five seconds; panel requests are not logged.</p>
+      <ul>
+        <li>The header controls the <strong>host filter</strong> (it affects every panel), the <strong>1 h / 6 h / 24 h</strong> range, and <strong>Pause</strong> / <strong>Resume</strong> with a live/paused timestamp.</li>
+        <li>Stat cards show requests in the range, average requests per second, bytes transferred, bytes received and the error share (4xx + 5xx).</li>
+        <li>Charts cover requests per second, bandwidth, response classes per minute, latency (p50, p95 and worst), upstream time, and nginx connections from its status socket (active, reading, writing, waiting, dropped and requests since nginx started), marked stale if a sample fails.</li>
+        <li><strong>Where requests come from</strong> locates the top 20 client IPs of the last hour in your browser, folds them into one pin per country and ranks them by requests; private addresses are counted as LAN and never leave the panel.</li>
+        <li>Lower cards break down exact status codes, protocol and TLS version, and upstream outcome (request served, error returned by the backend, or 502/504 without an answer).</li>
+        <li><strong>Busiest paths</strong> is per host: each row carries the host before the path, and the same path on two hosts is two rows, not one merged number. <strong>Busiest IPs</strong> uses the same live 60-minute window and each row has the IP details card. The <strong>Hosts</strong> card ranks requests, bytes and errors per host in the chosen range.</li>
+      </ul>
+
+      <h2 id="users">Users</h2>
+      <p>Panel accounts, visible to administrators. The header adds a user; the table has a search field, each member's email, role, 2FA state and join date, with edit and delete actions. Deleting an account closes its session immediately.</p>
+      <ul>
+        <li><strong>Roles</strong>: an administrator can do everything, including accounts and tokens; an operator runs hosts, streams, rules, bans and edge sinks but cannot change accounts, feed, notifications, Cloudflare or community list configuration; a viewer can read everything except accounts. The check is enforced by the API, not only hidden in the menu.</li>
+        <li>The edit dialog changes email, role, password (at least 10 characters) and whether the account is blocked. Password, TOTP and passkey settings for the current account live under Settings → Account.</li>
+      </ul>
+
+      <h2 id="settings">Settings</h2>
+      <p>Installation preferences and core data, in tabs. Switches and selects save when they move and revert if the write fails.</p>
+      <ul>
+        <li><strong>Appearance</strong>: the theme picker (saved in this browser, with a description per palette).</li>
+        <li><strong>Language</strong>: English or Spanish for the panel, saved in this browser.</li>
+        <li><strong>Storage &amp; logs</strong>: disk usage of the log partition and warning threshold, switches for the access, traffic, stream and error logs with today's file sizes, and <strong>History on disk</strong> (turning it off deletes the history files).</li>
+        <li><strong>Countries</strong>: the IP-range-to-country table that country policies resolve against, loaded from a URL or placed by the operator.</li>
+        <li><strong>Notifications</strong>: webhook, ntfy and Telegram channels with their events.</li>
+        <li><strong>Account</strong>: the signed-in email, enable or disable TOTP with a QR code, register or remove passkeys when the panel is on HTTPS with a domain name, and revoke trusted devices.</li>
+        <li><strong>About</strong>: version, update notice with the container instructions and product information.</li>
+      </ul>
+
+      <h2 id="logs">Logs</h2>
+      <p>The raw nginx files, reachable from links such as the Streams page's Stream log and from Settings. Pick access, error or stream; the viewer follows the tail, stops following when you scroll up, filters lines by text, and shows a notice when that log is switched off.</p>
+
+      <div class="doc-foot">
+        <a href="getting-started.html">← Getting started</a>
+        <a href="hosts.html">Hosts →</a>
+      </div>
+    </article>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <img src="../assets/guaita-logo-vervet.svg" alt="Guaita" width="34" height="13">
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="../features.html">Feature set</a></li>
+            <li><a href="../inspector.html">Traffic inspector</a></li>
+            <li><a href="../enterprise.html">Enterprise & API</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="../docs/getting-started.html">Getting started</a></li>
+            <li><a href="../docs/panel.html">Panel pages</a></li>
+            <li><a href="../docs/hosts.html">Hosts</a></li>
+            <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/rules.html">Rules</a></li>
+            <li><a href="../docs/bans.html">Bans</a></li>
+            <li><a href="../docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="../assets/header-glass.js" defer></script>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>

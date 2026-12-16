@@ -34,7 +34,9 @@
     "dismiss": "Dismiss",
     "admin": "admin",
     "viewer": "Viewer",
-    "operator": "Operator"
+    "operator": "Operator",
+    "docs": "Documentation",
+    "openDocs": "Open this page in the landing documentation"
   },
   "common": {
     "close": "Close",
