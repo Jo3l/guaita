@@ -66,25 +66,31 @@
   --shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
-/* Dark mode is a mechanical remap of the surfaces. The brand hues
-   (turquoise, deep teal, coral) keep their exact values: the logo, the
-   accent fills and the coral eye read the same in both schemes. */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --snow: #0b1220;
-    --surface: #111c2e;
-    --ink: #e6edf3;
-    --muted: #9aa8ba;
-    --border: #1e293b;
-    --border-strong: #334155;
-    --link: #7fd1cb;
-    --brand-ink: #5eead4;
-    --coral-ink: #fb7185;
-    --code-bg: #16202f;
-    --code-ink: #e6edf3;
-    --chip-bg: #10312e;
-    --shadow: none;
-  }
+/* The theme is a preference, not an OS media query: the page stamps `data-theme`
+   on <html> before the first paint (dark when nothing is stored) and the icon in
+   the header toggles it. The light tokens are the base and the dark remap hangs
+   off the attribute. The brand hues (turquoise, deep teal, coral) keep their
+   exact values: the logo, the accent fills and the coral eye read the same in
+   both themes. */
+:root {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --snow: #0b1220;
+  --surface: #111c2e;
+  --ink: #e6edf3;
+  --muted: #9aa8ba;
+  --border: #1e293b;
+  --border-strong: #334155;
+  --link: #7fd1cb;
+  --brand-ink: #5eead4;
+  --coral-ink: #fb7185;
+  --code-bg: #16202f;
+  --code-ink: #e6edf3;
+  --chip-bg: #10312e;
+  --shadow: none;
 }
 
 *,
@@ -172,10 +178,8 @@ a:hover {
   text-decoration-color: var(--coral);
 }
 
-@media (prefers-color-scheme: dark) {
-  a:hover {
-    color: var(--brand);
-  }
+:root[data-theme="dark"] a:hover {
+  color: var(--brand);
 }
 
 strong {
@@ -398,6 +402,56 @@ section + section {
   opacity: 1;
 }
 
+/* Theme switch: a glyph, not a button with a box — the icon shows the theme a
+   click will switch to (sun while dark, moon while light). It stays hidden until
+   `site.js` binds it, like the menu toggle. */
+.site-nav .nav-theme {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.site-nav .nav-theme[hidden] {
+  display: none;
+}
+
+.site-nav .nav-theme:hover {
+  color: var(--link);
+}
+
+.site-nav .nav-theme svg {
+  display: block;
+  width: 17px;
+  height: 17px;
+  opacity: 0.75;
+}
+
+.site-nav .nav-theme:hover svg {
+  opacity: 1;
+}
+
+.site-nav .nav-theme .icon-moon {
+  display: none;
+}
+
+:root[data-theme="light"] .site-nav .nav-theme .icon-sun {
+  display: none;
+}
+
+:root[data-theme="light"] .site-nav .nav-theme .icon-moon {
+  display: block;
+}
+
 .site-nav a[aria-current="page"] {
   color: var(--link);
   font-weight: 650;
@@ -440,6 +494,14 @@ section + section {
   .site-nav a {
     padding: 9px 2px;
     font-size: 0.98rem;
+  }
+
+  .site-nav .nav-theme {
+    justify-content: flex-start;
+    width: auto;
+    height: auto;
+    padding: 9px 2px;
+    border-radius: 0;
   }
 
   .site-nav a[aria-current="page"] {
@@ -502,10 +564,8 @@ section + section {
   margin-bottom: 20px;
 }
 
-@media (prefers-color-scheme: dark) {
-  .eyebrow {
-    color: var(--brand);
-  }
+:root[data-theme="dark"] .eyebrow {
+  color: var(--brand);
 }
 
 /* On a phone the chip was breaking before "ONLY", which reads like a typo. */
@@ -822,10 +882,8 @@ section + section {
   margin-bottom: 14px;
 }
 
-@media (prefers-color-scheme: dark) {
-  .card-icon {
-    color: var(--brand);
-  }
+:root[data-theme="dark"] .card-icon {
+  color: var(--brand);
 }
 
 .card-link {
@@ -878,10 +936,8 @@ section + section {
   color: var(--teal);
 }
 
-@media (prefers-color-scheme: dark) {
-  .strip-item svg {
-    color: var(--brand);
-  }
+:root[data-theme="dark"] .strip-item svg {
+  color: var(--brand);
 }
 
 .strip-item strong {
@@ -1212,10 +1268,8 @@ td code {
   place-items: center;
 }
 
-@media (prefers-color-scheme: dark) {
-  .steps > li::before {
-    color: var(--brand);
-  }
+:root[data-theme="dark"] .steps > li::before {
+  color: var(--brand);
 }
 
 /* The logo's coral eye, one dot wide, on the kicker of every page. */
@@ -1439,10 +1493,8 @@ td code {
   background: var(--chip-bg);
 }
 
-@media (prefers-color-scheme: dark) {
-  .pill.on {
-    color: var(--brand);
-  }
+:root[data-theme="dark"] .pill.on {
+  color: var(--brand);
 }
 
 .mt-0 {

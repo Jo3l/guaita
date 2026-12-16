@@ -1,8 +1,9 @@
 /* Guaita — the only script on the site.
-   Two jobs, both optional:
+   Three jobs, all optional:
      1. collapse the menu behind a button on narrow screens (the list stays
         visible and usable when this file never runs);
-     2. fill the benchmark table from assets/bench.json, so the numbers on that
+     2. toggle the light/dark preference and persist it in localStorage;
+     3. fill the benchmark table from assets/bench.json, so the numbers on that
         page come from the harness and never from markup.
    No framework, no dependencies, no build step, no network calls except the
    same-origin JSON file. */
@@ -31,7 +32,39 @@
     });
   }
 
-  /* ---- 2. Benchmark table ------------------------------------------- */
+  /* ---- 2. Theme ------------------------------------------------------ */
+
+  var themeToggle = document.querySelector(".nav-theme");
+  var root = document.documentElement;
+  var themeMeta = document.querySelector('meta[name="theme-color"]');
+
+  function paintTheme() {
+    var dark = root.dataset.theme !== "light";
+    if (themeMeta) {
+      themeMeta.setAttribute("content", dark ? "#0b1220" : "#f8fafc");
+    }
+    if (themeToggle) {
+      var label = dark ? "Switch to light theme" : "Switch to dark theme";
+      themeToggle.setAttribute("aria-label", label);
+      themeToggle.setAttribute("title", label);
+    }
+  }
+
+  if (themeToggle) {
+    themeToggle.hidden = false;
+    paintTheme();
+    themeToggle.addEventListener("click", function () {
+      root.dataset.theme = root.dataset.theme === "light" ? "dark" : "light";
+      try {
+        localStorage.setItem("guaita-theme", root.dataset.theme);
+      } catch (error) {
+        /* Storage disabled: the switch still works for this page. */
+      }
+      paintTheme();
+    });
+  }
+
+  /* ---- 3. Benchmark table ------------------------------------------- */
 
   var table = document.querySelector("[data-bench-table]");
   if (!table) {

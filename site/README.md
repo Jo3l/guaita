@@ -171,6 +171,21 @@ moves pixels.
   gets the opaque snow bar. Without JavaScript the bar is a frosted strip — the effect is a finish,
   never the thing that makes the header usable.
 
+## Theme
+
+- The site opens in **dark** by default, whatever the OS asks for. `<html data-theme="dark">`
+  carries that default even without JavaScript, and the inline script in the head replaces it with
+  the stored `guaita-theme` (`light` or `dark`) before the first paint, so a visitor who chose light
+  never sees a dark flash. `assets/site.js` binds the sun/moon button after GitHub in the header:
+  it stays hidden in the markup until the script runs, and a click flips `data-theme`, saves the
+  preference and moves `meta[name="theme-color"]` with it (`#0b1220` dark, `#f8fafc` light).
+- The icon shows the theme a click switches **to**: a sun while dark, a moon while light.
+- `styles.css` does not use `prefers-color-scheme`: the light tokens are the base and every dark
+  rule is keyed to `:root[data-theme="dark"]` (plus `color-scheme` per theme for native controls).
+  When adding a page, copy the head bootstrap, `<html data-theme="dark">`, the dark `theme-color`
+  meta and the toggle `<li>`; without the bootstrap a visitor who saved light gets dark until the
+  script loads.
+
 ## The images
 
 `assets/screenshots/*.svg` are **wireframes** — grey placeholder blocks, dashed outlines and a
@@ -185,7 +200,8 @@ are ever added, they should be labelled as such and re-taken when the interface 
   does not break them.
 - The icon set is hand-written inline SVG with `stroke="currentColor"`; no icon font, no sprite sheet.
 - `styles.css` carries light and dark values for surfaces and text; the brand colours (turquoise,
-  deep teal, coral) keep the same values in both schemes.
+  deep teal, coral) keep the same values in both themes. The theme is a stored preference (dark by
+  default), not a `prefers-color-scheme` query: see **Theme**.
 - If you add a page: create the HTML, add it to `sitemap.xml`, add it to the navigation in the other
   pages, and to the documentation sidebar if it lives under `docs/`.
 
