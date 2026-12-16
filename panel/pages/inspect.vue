@@ -452,8 +452,11 @@ onBeforeUnmount(disconnect);
             {{ kindCounts.get(option.value) }}
           </span>
         </button>
-        <SInput v-model="search" class="search" :placeholder="$t('flows.searchPlaceholder')" />
       </section>
+
+      <div class="path-filter">
+        <SInput v-model="search" :placeholder="$t('flows.searchPlaceholder')" />
+      </div>
 
       <div class="flow-grid">
         <AppPanel :title="$t('flows.requests')" flush>
@@ -711,7 +714,8 @@ onBeforeUnmount(disconnect);
   background: var(--s-accent);
 }
 .chip-count { font-size: 11px; opacity: 0.75; }
-.filters .search { margin-left: auto; width: 260px; }
+.path-filter { max-width: 420px; }
+.path-filter :deep(.s-input-wrap) { width: 100%; }
 
 .empty-hosts {
   display: grid;

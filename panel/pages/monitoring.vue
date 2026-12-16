@@ -37,6 +37,8 @@ type Connections = {
   at: number;
 };
 
+type TopPath = NamedCount & { host: string };
+
 type HostRow = {
   host: string;
   requests: number;
@@ -57,7 +59,7 @@ type Monitor = {
   tls: NamedCount[];
   methods: NamedCount[];
   upstream: { requests: number; errors: number; gateways: number };
-  top_paths: NamedCount[];
+  top_paths: TopPath[];
   top_ips: NamedCount[];
   connections: Connections;
   retain_minutes: number;
@@ -471,8 +473,10 @@ function updated(): string {
     <section class="grid two">
       <AppPanel :title="$t('monitor.panelPaths')" :subtitle="$t('monitor.topSub', { minutes: data?.top_minutes ?? 60 })">
         <ul v-if="topPaths.length" class="rank plain">
-          <li v-for="item in topPaths" :key="item.name">
-            <span class="rank-name mono">{{ item.name }}</span>
+          <li v-for="item in topPaths" :key="`${item.host}\u0000${item.name}`">
+            <span class="rank-name mono" :title="`${item.host} · ${item.name}`">
+              <span class="rank-host">{{ item.host }}</span> {{ item.name }}
+            </span>
             <span class="rank-bar"><span :style="{ width: `${barWidth(item.count)}%` }" /></span>
             <span class="rank-count">{{ item.count }}</span>
           </li>
@@ -562,6 +566,7 @@ function updated(): string {
 .rank.hosts li { grid-template-columns: minmax(0, 1fr) 80px 92px 92px 56px; }
 .rank li.current .rank-name { font-weight: 600; color: var(--s-text); }
 .rank-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank-host { color: var(--s-text-secondary); }
 .rank-bar { height: 6px; border-radius: 999px; background: var(--s-bg-hover); overflow: hidden; }
 .rank-bar span { display: block; height: 100%; border-radius: 999px; background: var(--s-accent); }
 .rank-count, .rank-bytes, .rank-errors, .rank-share {

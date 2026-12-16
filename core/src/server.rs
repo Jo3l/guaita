@@ -3968,7 +3968,18 @@ fn rules_from_log(app: &Arc<App>, sample: &crate::stats::Sample<'_>) {
         user_agent: sample.agent.unwrap_or(""),
         profile: &profile,
     };
-    if let Some(placed) = app.rules.observe_log(&info, sample.status, inspect) {
+    // nginx answered 401 itself (no upstream behind it) on a host whose Access list asks for
+    // basic auth: the password was wrong before the app was ever reached.
+    let access_auth = sample.status == 401
+        && sample.upstream_status.is_none()
+        && app
+            .hosts
+            .get(&host_id)
+            .is_some_and(|host| app.access.resolve(&host).needs_auth());
+    if let Some(placed) = app
+        .rules
+        .observe_log(&info, sample.status, inspect, access_auth)
+    {
         match &placed {
             // The kernel, Cloudflare and the feed speak addresses: a profile ban cannot leave
             // this host, and pretending otherwise would block an innocent NAT at the edge.

@@ -129,6 +129,10 @@ pub struct Conditions {
     /// Response statuses that count. Non-empty = response rule.
     #[serde(default)]
     pub status: Vec<u16>,
+    /// Also count a failed password on the Access list's basic auth (nginx's own 401) on any
+    /// path. With path, query and agent empty it matches **only** those failures.
+    #[serde(default)]
+    pub access_auth: bool,
 }
 
 impl Conditions {
@@ -142,6 +146,7 @@ impl Conditions {
             && self.method.trim().is_empty()
             && self.agent.trim().is_empty()
             && self.status.is_empty()
+            && !self.access_auth
     }
 }
 
@@ -1080,7 +1085,7 @@ impl RuleStore {
 
         let mut out = Vec::new();
         for index in indexes {
-            if !matches_request(&inner.rules[index], req) {
+            if !matches_request(&inner.rules[index], req, false) {
                 continue;
             }
             let binding =
@@ -1417,7 +1422,7 @@ impl RuleStore {
             .collect();
 
         for index in indexes {
-            if !matches_request(&inner.rules[index], req) {
+            if !matches_request(&inner.rules[index], req, false) {
                 continue;
             }
             let binding =
@@ -1482,7 +1487,7 @@ impl RuleStore {
     /// This is the fallback used while the traffic log is off: with the log on,
     /// [`Self::observe_log`] is the one that counts and this path would double every hit.
     pub fn observe_response(&self, req: &RequestInfo<'_>, status: u16) -> Option<Placed> {
-        self.count(req, status, false)
+        self.count(req, status, false, false)
     }
 
     /// Feeds a request nginx already wrote to its traffic log.
@@ -1498,12 +1503,20 @@ impl RuleStore {
         req: &RequestInfo<'_>,
         status: u16,
         inspected: bool,
+        access_auth: bool,
     ) -> Option<Placed> {
-        self.count(req, status, !inspected)
+        self.count(req, status, !inspected, access_auth)
     }
 
     /// `attribute`: also the request rules whose action is decided after the response.
-    fn count(&self, req: &RequestInfo<'_>, status: u16, attribute: bool) -> Option<Placed> {
+    /// `access_auth`: nginx answered 401 itself because the Access list's password was wrong.
+    fn count(
+        &self,
+        req: &RequestInfo<'_>,
+        status: u16,
+        attribute: bool,
+        access_auth: bool,
+    ) -> Option<Placed> {
         if is_allowlisted(req.client_ip) {
             return None;
         }
@@ -1543,7 +1556,7 @@ impl RuleStore {
             .collect();
 
         for index in indexes {
-            if !matches_request(&inner.rules[index], req) {
+            if !matches_request(&inner.rules[index], req, access_auth) {
                 continue;
             }
             let binding =
@@ -1875,7 +1888,7 @@ impl RuleStore {
                 user_agent: &sample.agent,
                 profile: &sample.profile,
             };
-            if !matches_request(&compiled, &req) {
+            if !matches_request(&compiled, &req, false) {
                 continue;
             }
             // Non-empty status = filter (response rules and DOM rules with a status).
@@ -2078,25 +2091,34 @@ impl Compiled {
 // Evaluation
 // ---------------------------------------------------------------------------------------------
 
-fn matches_request(compiled: &Compiled, req: &RequestInfo<'_>) -> bool {
+fn matches_request(compiled: &Compiled, req: &RequestInfo<'_>, access_auth: bool) -> bool {
     let conditions = &compiled.rule.when;
     if !conditions.method.trim().is_empty() && !method_matches(&conditions.method, req.method) {
         return false;
     }
-    if let Some(path) = &compiled.path
-        && !path.is_match(req.path)
-    {
-        return false;
+    let failed_access = conditions.access_auth && access_auth;
+    let has_route = compiled.path.is_some() || compiled.query.is_some() || compiled.agent.is_some();
+    // `access_auth` alone (no path, query or agent) matches only the Access list's failed
+    // password; with a route it adds those failures to what the route already matches.
+    if conditions.access_auth && !has_route {
+        return failed_access;
     }
-    if let Some(query) = &compiled.query
-        && !query.is_match(req.query)
-    {
-        return false;
-    }
-    if let Some(agent) = &compiled.agent
-        && !agent.is_match(req.user_agent)
-    {
-        return false;
+    if !failed_access {
+        if let Some(path) = &compiled.path
+            && !path.is_match(req.path)
+        {
+            return false;
+        }
+        if let Some(query) = &compiled.query
+            && !query.is_match(req.query)
+        {
+            return false;
+        }
+        if let Some(agent) = &compiled.agent
+            && !agent.is_match(req.user_agent)
+        {
+            return false;
+        }
     }
     true
 }
@@ -2707,7 +2729,7 @@ fn compile_all(rules: &[Rule]) -> Vec<Compiled> {
 
 /// Version of the builtin rule text. Bumping it when names or descriptions are touched makes
 /// existing installations adopt the new text at startup.
-const BUILTIN_REV: u32 = 5;
+const BUILTIN_REV: u32 = 6;
 
 fn rule(
     id: &str,
@@ -2843,11 +2865,11 @@ pub fn builtin_rules() -> Vec<Rule> {
             "Login brute force",
             "Three authentication failures (401/403/429) from the same IP within half an hour → 1 h ban, escalating to 6 h, 24 h and 7 days on repeat. The classic fail2ban case: maxretry 3, findtime 30m, bantime.increment. \
              The logins are matched wherever they sit in the path (/login, /app/login, /mi-app/api/login), \
-             and nginx's own 401 (the basic auth of the Access lists) counts too, because the rule reads \
-             nginx's log.",
+             and a wrong password on an Access list counts too wherever nginx prompts for it (its own 401 never reaches the app), because the rule reads nginx's log.",
             Conditions {
                 path: r"(?i)(^|/)(login|signin|sign-in|admin|administrator|wp-login\.php|wp-admin|user/login|api/auth/login|api/login)(/|$)".to_string(),
                 status: vec![401, 403, 429],
+                access_auth: true,
                 ..Conditions::default()
             },
             3,
@@ -3140,11 +3162,18 @@ pub fn builtin_rules() -> Vec<Rule> {
 /// conditions forever with a single expected value.
 fn previous_conditions(id: &str) -> Vec<Conditions> {
     match id {
-        "login-bruteforce" => vec![Conditions {
-            path: r"(?i)^/(login|signin|sign-in|admin|administrator|wp-login\.php|wp-admin|user/login|api/auth/login|api/login)(/|\?|$)".to_string(),
-            status: vec![401, 403, 429],
-            ..Conditions::default()
-        }],
+        "login-bruteforce" => vec![
+            Conditions {
+                path: r"(?i)(^|/)(login|signin|sign-in|admin|administrator|wp-login\.php|wp-admin|user/login|api/auth/login|api/login)(/|$)".to_string(),
+                status: vec![401, 403, 429],
+                ..Conditions::default()
+            },
+            Conditions {
+                path: r"(?i)^/(login|signin|sign-in|admin|administrator|wp-login\.php|wp-admin|user/login|api/auth/login|api/login)(/|\?|$)".to_string(),
+                status: vec![401, 403, 429],
+                ..Conditions::default()
+            },
+        ],
         "exploits-paths" => vec![
             Conditions {
                 path: r"(?i)(^|/)\.(git|svn|hg|env|ds_store|htaccess|htpasswd|npmrc|aws)(/|$)|(^|/)(wp-config\.php|configuration\.php|settings\.py|backup\.(sql|zip|tar\.gz)|dump\.sql|database\.sql)$|(^|/)(phpmyadmin|pma|myadmin|adminer|dbadmin)(/|$)".to_string(),
@@ -3574,10 +3603,10 @@ mod tests {
         };
         // The response crossed the core and nginx logged it: the log is still the one source,
         // and the only place where nginx's own 401 (basic auth) would appear.
-        assert!(store.observe_log(&req, 401, true).is_none());
-        assert!(store.observe_log(&req, 401, true).is_none());
+        assert!(store.observe_log(&req, 401, true, false).is_none());
+        assert!(store.observe_log(&req, 401, true, false).is_none());
         let ban = ip_ban(
-            store.observe_log(&req, 401, true),
+            store.observe_log(&req, 401, true, false),
             "ban on the third failure",
         );
         assert_eq!(ban.rule_id, "login-bruteforce");
@@ -3603,9 +3632,9 @@ mod tests {
         };
         // The cookie is in the log line now, so the honest host does not need the core in the
         // path: the ban names the visitor and never the shared address.
-        assert!(store.observe_log(&req, 401, false).is_none());
+        assert!(store.observe_log(&req, 401, false, false).is_none());
         let placed = store
-            .observe_log(&req, 401, false)
+            .observe_log(&req, 401, false, false)
             .expect("ban from the log");
         let Placed::Profile(ban) = placed else {
             panic!("a profile ban names the visitor");
@@ -3619,8 +3648,8 @@ mod tests {
             client_ip: "203.0.113.67",
             ..req
         };
-        assert!(store.observe_log(&anonymous, 401, false).is_none());
-        assert!(store.observe_log(&anonymous, 401, false).is_none());
+        assert!(store.observe_log(&anonymous, 401, false, false).is_none());
+        assert!(store.observe_log(&anonymous, 401, false, false).is_none());
         assert!(store.is_banned("203.0.113.67").is_none());
         assert!(store.is_challenged("203.0.113.67").is_some());
     }
@@ -3649,15 +3678,18 @@ mod tests {
         };
         // On an inspected host the request already went through `check_request`: counting it
         // here as well would double every hit.
-        assert!(store.observe_log(&bot, 200, true).is_none());
+        assert!(store.observe_log(&bot, 200, true, false).is_none());
         assert!(store.is_banned("203.0.113.63").is_none());
-        let ban = ip_ban(store.observe_log(&bot, 200, false), "ban from the log");
+        let ban = ip_ban(
+            store.observe_log(&bot, 200, false, false),
+            "ban from the log",
+        );
         assert_eq!(ban.rule_id, "scanner-agents");
 
         // A rule that has to answer needs the core in the path: the log cannot close a door
         // that was already opened.
         let closet = info("/.git/config", "", "203.0.113.64");
-        assert!(store.observe_log(&closet, 404, false).is_none());
+        assert!(store.observe_log(&closet, 404, false, false).is_none());
         assert!(store.is_banned("203.0.113.64").is_none());
     }
 
@@ -3676,10 +3708,13 @@ mod tests {
             let ip = format!("203.0.113.7{index}");
             let req = info(path, "", &ip);
             for _ in 0..2 {
-                assert!(store.observe_log(&req, 401, false).is_none(), "{path}");
+                assert!(
+                    store.observe_log(&req, 401, false, false).is_none(),
+                    "{path}"
+                );
             }
             let ban = ip_ban(
-                store.observe_log(&req, 401, false),
+                store.observe_log(&req, 401, false, false),
                 "a path that looks like a login bans",
             );
             assert_eq!(ban.rule_id, "login-bruteforce");
@@ -3689,10 +3724,30 @@ mod tests {
         for path in ["/login-help", "/blog/administracion", "/api/lista"] {
             let req = info(path, "", "203.0.113.80");
             for _ in 0..5 {
-                assert!(store.observe_log(&req, 401, false).is_none(), "{path}");
+                assert!(store.observe_log(&req, 401, false, false).is_none());
             }
         }
         assert!(store.is_banned("203.0.113.80").is_none());
+    }
+
+    #[test]
+    fn access_list_failures_count_for_the_login_rule_on_any_path() {
+        let (store, _dir) = temp_store();
+        let req = info("/", "", "203.0.113.81");
+        // A 401 from nginx's basic auth on the root: the login rule sees it with the flag.
+        for _ in 0..2 {
+            assert!(store.observe_log(&req, 401, false, true).is_none());
+        }
+        let ban = ip_ban(
+            store.observe_log(&req, 401, false, true),
+            "the third access list failure bans",
+        );
+        assert_eq!(ban.rule_id, "login-bruteforce");
+        // Without the flag the same root 401 is not a login path.
+        let other = info("/", "", "203.0.113.82");
+        for _ in 0..5 {
+            assert!(store.observe_log(&other, 401, false, false).is_none());
+        }
     }
 
     #[test]
@@ -4399,7 +4454,7 @@ mod tests {
             query: &query,
             ..*req
         };
-        matches_request(&Compiled::try_new(rule).expect("compiles"), &seen)
+        matches_request(&Compiled::try_new(rule).expect("compiles"), &seen, false)
     }
 
     fn request<'a>(path: &'a str, query: &'a str, agent: &'a str) -> RequestInfo<'a> {

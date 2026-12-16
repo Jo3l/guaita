@@ -320,6 +320,15 @@ pub struct NamedCount {
     pub count: u64,
 }
 
+/// A path in the busiest ranking: `name` is `"METHOD URI"` and `host` says which vhost it
+/// belongs to — the same path on two hosts is two rows, not one merged number.
+#[derive(Debug, Serialize)]
+pub struct TopPath {
+    pub host: String,
+    pub name: String,
+    pub count: u64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CodeCount {
     pub code: u16,
@@ -361,7 +370,7 @@ pub struct Monitor {
     pub methods: Vec<NamedCount>,
     pub upstream: Upstream,
     /// Last hour only: the map is a live view, not history.
-    pub top_paths: Vec<NamedCount>,
+    pub top_paths: Vec<TopPath>,
     pub top_ips: Vec<NamedCount>,
     pub connections: Connections,
     pub retain_minutes: i64,
@@ -973,11 +982,11 @@ impl TrafficStats {
         }
     }
 
-    fn tops(&self, host: Option<&str>) -> (Vec<NamedCount>, Vec<NamedCount>) {
+    fn tops(&self, host: Option<&str>) -> (Vec<TopPath>, Vec<NamedCount>) {
         let Ok(data) = self.inner.lock() else {
             return (Vec::new(), Vec::new());
         };
-        let mut paths: BTreeMap<String, u64> = BTreeMap::new();
+        let mut paths: BTreeMap<(String, String), u64> = BTreeMap::new();
         let mut ips: BTreeMap<String, u64> = BTreeMap::new();
         for by_host in data.tops.values() {
             for (name, entry) in by_host {
@@ -985,14 +994,14 @@ impl TrafficStats {
                     continue;
                 }
                 for (path, count) in &entry.paths {
-                    *paths.entry(path.clone()).or_default() += u64::from(*count);
+                    *paths.entry((name.clone(), path.clone())).or_default() += u64::from(*count);
                 }
                 for (ip, count) in &entry.ips {
                     *ips.entry(ip.clone()).or_default() += u64::from(*count);
                 }
             }
         }
-        (rank(&paths), rank(&ips))
+        (rank_paths(&paths), rank(&ips))
     }
 }
 
@@ -1028,6 +1037,26 @@ fn codes(counts: &BTreeMap<u16, u64>) -> Vec<CodeCount> {
             .cmp(&left.count)
             .then(left.code.cmp(&right.code))
     });
+    list
+}
+
+fn rank_paths(counts: &BTreeMap<(String, String), u64>) -> Vec<TopPath> {
+    let mut list: Vec<TopPath> = counts
+        .iter()
+        .map(|((host, name), count)| TopPath {
+            host: host.clone(),
+            name: name.clone(),
+            count: *count,
+        })
+        .collect();
+    list.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then(left.host.cmp(&right.host))
+            .then(left.name.cmp(&right.name))
+    });
+    list.truncate(TOP_KEYS);
     list
 }
 

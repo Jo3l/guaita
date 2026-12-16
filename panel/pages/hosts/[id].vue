@@ -166,6 +166,11 @@ const originOptions = computed(() => [
   { label: t("hosts.originCustom"), value: "custom" },
 ]);
 
+const inspectModeOptions = computed(() => [
+  { label: t("hosts.modeFast"), value: "fast" },
+  { label: t("hosts.modeAdvanced"), value: "advanced" },
+]);
+
 const originHelp = computed(() => {
   const keys: Record<OriginMode, string> = {
     internal: "originHelpInternal",
@@ -675,12 +680,16 @@ onMounted(load);
                     <span class="mdi mdi-radar" />
                     {{ $t("hosts.optionsGroupTraffic") }}
                   </h3>
-                  <HostOptionRow
-                    :model-value="form.inspect"
-                    :label="$t('hosts.inspect')"
-                    :description="$t('hosts.inspectHelp')"
-                    @update:model-value="form.inspect = $event"
-                  />
+                  <SFormItem :label="$t('hosts.inspect')">
+                    <SSelect
+                      :model-value="form.inspect ? 'advanced' : 'fast'"
+                      :options="inspectModeOptions"
+                      @update:model-value="form.inspect = $event === 'advanced'"
+                    />
+                  </SFormItem>
+                  <p class="option-group-hint">
+                    {{ form.inspect ? $t("hosts.inspectAdvancedHelp") : $t("hosts.inspectFastHelp") }}
+                  </p>
                   <HostOptionRow
                     :model-value="form.grpc"
                     :label="$t('hosts.grpc')"

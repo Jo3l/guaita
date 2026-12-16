@@ -4,7 +4,7 @@
 import type { BanStep } from "~/types/hosts";
 import type { Binding, HostActions, Rule } from "~/types/rules";
 import { banLadderText } from "~/utils/ban";
-import { effectiveRule, needsInspection, whenText } from "~/utils/rules";
+import { effectiveRule, kindNeedsInspection, needsInspection, whenText } from "~/utils/rules";
 
 const props = defineProps<{ hostId: string; inspect: boolean; banSteps?: BanStep[] }>();
 const emit = defineEmits<{ changed: [] }>();
@@ -66,6 +66,15 @@ function inert(row: Row): boolean {
 
 function inertRule(rule: Rule): boolean {
   return !props.inspect && needsInspection(rule);
+}
+
+/** Which inspection mode the rule's action needs: Fast or Advanced. */
+function modeLabel(rule: Rule): string {
+  return t(kindNeedsInspection(rule.action.kind) ? "actions.modeAdvanced" : "actions.modeFast");
+}
+
+function modeHelp(rule: Rule): string {
+  return t(kindNeedsInspection(rule.action.kind) ? "actions.modeAdvancedHelp" : "actions.modeFastHelp");
 }
 
 const columns = computed(() => [
@@ -181,6 +190,9 @@ onMounted(() => {
             <STag v-if="inert(row)" size="sm" variant="warning" :title="$t('actions.needsInspectionInert')">
               {{ $t("actions.needsInspection") }}
             </STag>
+            <STag v-else size="sm" :title="modeHelp(row.effective)">
+              {{ modeLabel(row.effective) }}
+            </STag>
           </div>
         </template>
         <template #cell-when="{ row }">
@@ -212,6 +224,9 @@ onMounted(() => {
             <RuleName :rule="rule" />
             <STag v-if="inertRule(rule)" size="sm" variant="warning" :title="$t('actions.needsInspectionInert')">
               {{ $t("actions.needsInspection") }}
+            </STag>
+            <STag v-else size="sm" :title="modeHelp(rule)">
+              {{ modeLabel(rule) }}
             </STag>
           </div>
           <RuleAction :rule="rule" />

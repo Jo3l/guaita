@@ -22,6 +22,7 @@ const draft = ref({
   method: "",
   agent: "",
   statuses: "",
+  accessAuth: false,
   threshold: 0,
   windowMin: 30,
   kind: "block" as ActionKind,
@@ -82,6 +83,7 @@ function resetDraft() {
   draft.value.method = "";
   draft.value.agent = "";
   draft.value.statuses = "";
+  draft.value.accessAuth = false;
   draft.value.threshold = 0;
   draft.value.windowMin = 30;
   draft.value.kind = "block";
@@ -113,6 +115,7 @@ function fill(rule: Rule | null) {
   draft.value.method = rule.when.method;
   draft.value.agent = rule.when.agent;
   draft.value.statuses = rule.when.status.join(", ");
+  draft.value.accessAuth = Boolean(rule.when.access_auth);
   draft.value.threshold = rule.threshold;
   draft.value.windowMin = Math.max(1, Math.round(rule.window_s / 60)) || 30;
   draft.value.kind = rule.action.kind;
@@ -200,7 +203,14 @@ async function submit() {
     error.value = t("actions.errDomTarget");
     return;
   }
-  if (!path && !query && !agent && !draft.value.method && statuses.length === 0) {
+  if (
+    !path &&
+    !query &&
+    !agent &&
+    !draft.value.method &&
+    !draft.value.accessAuth &&
+    statuses.length === 0
+  ) {
     error.value = t("actions.errConditions");
     return;
   }
@@ -233,6 +243,7 @@ async function submit() {
       method: draft.value.method,
       agent,
       status: statuses,
+      access_auth: draft.value.accessAuth,
     },
     threshold,
     window_s,
@@ -291,8 +302,12 @@ async function submit() {
           <span class="mdi" :class="option.icon" />
           <strong>{{ $t(actionKindKey(option.kind)) }}</strong>
           <small>{{ $t(`actions.${option.desc}`) }}</small>
-          <em v-if="kindNeedsInspection(option.kind)" class="inspect-hint">
-            {{ $t("actions.needsInspection") }}
+          <em
+            class="mode-hint"
+            :class="{ advanced: kindNeedsInspection(option.kind) }"
+            :title="$t(kindNeedsInspection(option.kind) ? 'actions.modeAdvancedHelp' : 'actions.modeFastHelp')"
+          >
+            {{ $t(kindNeedsInspection(option.kind) ? "actions.modeAdvanced" : "actions.modeFast") }}
           </em>
         </button>
       </div>
@@ -341,6 +356,11 @@ async function submit() {
             <SSelect v-model="draft.method" :options="methodOptions" />
           </SFormItem>
         </div>
+
+        <SFormItem :label="$t('actions.fAccessAuth')">
+          <SSwitch v-model="draft.accessAuth" />
+        </SFormItem>
+        <p class="muted small">{{ $t("actions.fAccessAuthHelp") }}</p>
 
         <SFormItem
           v-if="showStatuses"
@@ -463,9 +483,12 @@ async function submit() {
   transition: border-color 0.15s, background 0.15s;
 }
 .type-card:hover { border-color: var(--s-border-focus); background: var(--s-bg-hover); }
-.inspect-hint {
+.mode-hint {
   font-style: normal;
   font-size: 11px;
+  color: var(--s-text-secondary);
+}
+.mode-hint.advanced {
   color: var(--s-warning, var(--s-text-secondary));
 }
 

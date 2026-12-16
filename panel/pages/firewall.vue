@@ -48,7 +48,7 @@ const banColumns = computed(() => [
   { key: "created_at_ms", label: t("actions.colSince"), width: 118 },
   { key: "until_ms", label: t("actions.colUntil"), width: 118 },
   { key: "evidence", label: t("actions.colEvidence"), width: 74 },
-  { key: "row-actions", label: "", width: 82, align: "right" as const },
+  { key: "row-actions", label: "", width: 124, align: "right" as const },
 ]);
 
 const profileColumns = computed(() => [
@@ -59,7 +59,7 @@ const profileColumns = computed(() => [
   { key: "created_at_ms", label: t("actions.colSince"), width: 118 },
   { key: "until_ms", label: t("actions.colUntil"), width: 118 },
   { key: "strikes", label: t("actions.colStrikes"), width: 84 },
-  { key: "row-actions", label: "", width: 82, align: "right" as const },
+  { key: "row-actions", label: "", width: 124, align: "right" as const },
 ]);
 
 const hitColumns = computed(() => [
@@ -874,14 +874,24 @@ curl -s "{{ feedUrl || "https://guaita.example/admin/api/bans/feed?token=…" }}
         />
       </div>
 
-      <STable :data="bans" :columns="banColumns" row-key="ip" :max-height="380" :loading="loading">
+      <STable :data="bans" class="bans-table" :columns="banColumns" row-key="ip" :max-height="380" :loading="loading">
         <template #cell-ip="{ row }"><IpDetails class="mono" :ip="row.ip" /><STag v-if="row.manual" size="sm" variant="danger">{{ $t("actions.manual") }}</STag></template>
         <template #cell-host="{ row }"><span class="mono">{{ hostLabel(row.host_id) }}</span></template>
         <template #cell-rule_name="{ row }"><span>{{ row.rule_name }}</span><span class="muted block small">{{ row.reason }}</span></template>
         <template #cell-created_at_ms="{ row }"><span class="mono muted">{{ formatDateTime(row.created_at_ms) }}</span></template>
         <template #cell-until_ms="{ row }"><span class="mono">{{ formatDateTime(row.until_ms) }}</span></template>
         <template #cell-evidence="{ row }"><span class="mono">{{ row.evidence.length }}</span></template>
-        <template #cell-row-actions="{ row }"><SButton size="mini" :label="$t('actions.unban')" @click="unban(row)" /></template>
+        <template #cell-row-actions="{ row }">
+          <SButton
+            size="sm"
+            variant="warning"
+            class="unban-btn"
+            icon="mdi-lock-open-variant-outline"
+            :label="$t('actions.unban')"
+            :title="$t('actions.unban')"
+            @click="unban(row)"
+          />
+        </template>
         <template #empty>{{ $t("actions.emptyBans") }}</template>
       </STable>
     </AppPanel>
@@ -915,7 +925,15 @@ curl -s "{{ feedUrl || "https://guaita.example/admin/api/bans/feed?token=…" }}
         </template>
         <template #cell-strikes="{ row }"><span class="mono">{{ row.strikes }}</span></template>
         <template #cell-row-actions="{ row }">
-          <SButton size="mini" :label="$t('actions.unban')" @click="unbanProfile(row)" />
+          <SButton
+            size="sm"
+            variant="warning"
+            class="unban-btn"
+            icon="mdi-lock-open-variant-outline"
+            :label="$t('actions.unban')"
+            :title="$t('actions.unban')"
+            @click="unbanProfile(row)"
+          />
         </template>
         <template #empty>{{ $t("actions.emptyProfiles") }}</template>
       </STable>
@@ -1026,5 +1044,40 @@ curl -s "{{ feedUrl || "https://guaita.example/admin/api/bans/feed?token=…" }}
 .feed-recipes h4 { margin: 10px 0 4px; font-size: 13px; }
 @media (max-width: 900px) {
   .manual { grid-template-columns: 1fr 1fr; }
+}
+
+/* Flat themes turn row actions into ghost text; unban is an action that removes a block, so
+   it keeps the filled warning button shape instead of reading as a plain label. */
+:deep(.s-table tbody .s-btn.unban-btn .button-inside) {
+  border-color: transparent;
+  background: var(--s-warning);
+  color: var(--s-text-inverse);
+}
+:deep(.s-table tbody .s-btn.unban-btn:hover:not(:disabled) .button-inside),
+:deep(.s-table tbody .s-btn.unban-btn:focus-visible .button-inside) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--s-warning) 84%, black);
+  color: var(--s-text-inverse);
+}
+
+/* On a narrow panel the table scrolls sideways; keep the unban button in view instead of
+   hiding it off the right edge. */
+@media (max-width: 720px) {
+  .bans-table :deep(th:last-child),
+  .bans-table :deep(td:last-child) {
+    position: sticky;
+    right: 0;
+  }
+  .bans-table :deep(th:last-child) {
+    background: var(--s-table-header-bg);
+    z-index: 2;
+  }
+  .bans-table :deep(td:last-child) {
+    background: var(--s-bg-surface);
+    box-shadow: -6px 0 8px -6px color-mix(in srgb, var(--s-text) 18%, transparent);
+  }
+  .bans-table :deep(tbody tr:hover td:last-child) {
+    background: var(--s-table-hover-bg);
+  }
 }
 </style>

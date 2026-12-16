@@ -9,6 +9,8 @@ export interface RuleConditions {
   method: string;
   agent: string;
   status: number[];
+  /** Also count nginx's 401 from the Access list's basic auth on any path. */
+  access_auth: boolean;
 }
 
 export interface RuleAction {

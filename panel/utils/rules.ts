@@ -82,6 +82,7 @@ export function whenText(
   if (rule.when.path) parts.push(t("actions.inPath", { pattern: rule.when.path }));
   if (rule.when.query) parts.push(t("actions.inQuery", { pattern: rule.when.query }));
   if (rule.when.agent) parts.push(t("actions.inAgent", { pattern: rule.when.agent }));
+  if (rule.when.access_auth) parts.push(t("actions.inAccessAuth"));
   if (rule.when.status.length) parts.push(`HTTP ${rule.when.status.join("/")}`);
   if (rule.threshold > 0) {
     parts.push(
