@@ -1,0 +1,14 @@
+research/
+data/
+target/
+*.db
+*.db-wal
+*.db-shm
+node_modules/
+.nuxt/
+.output/
+.dev.pid
+*.sock
+.env
+/panel/dist
+MISSING_AGENTS.md

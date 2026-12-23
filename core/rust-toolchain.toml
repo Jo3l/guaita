@@ -1,0 +1,6 @@
+# Core toolchain: the same locally, in CI and in the production image.
+# When bumping it, also change RUST_IMAGE in docker/Dockerfile and docker/dev/Dockerfile.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

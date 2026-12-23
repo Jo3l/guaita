@@ -1,0 +1,20 @@
+[package]
+name = "guaita-bench"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "Closed-loop HTTP/1.1 load generator used to benchmark the Guaita proxy"
+
+[[bin]]
+name = "guaita-bench"
+path = "src/main.rs"
+
+[dependencies]
+# TLS client only: the harness measures the `tls` scenario against nginx's self-signed
+# certificate, so the certificate chain is not verified (see README).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+
+[profile.release]
+lto = true
+codegen-units = 1

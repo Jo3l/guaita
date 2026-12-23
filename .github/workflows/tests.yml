@@ -1,0 +1,75 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Cargo.toml, Cargo.lock, package.json, package-lock.json and constants.ts
+      # must carry the same number: the image tag and the panel read it.
+      - name: Versions
+        run: ./scripts/release.sh check
+
+      # The tests apply the render with a real `nginx -t` and use `http2 on;` (>= 1.25.1),
+      # so Ubuntu's nginx will not do: the one from the official repo is installed. Stable
+      # (1.30.x), because that is the branch the image builds from source.
+      - name: nginx (stable)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl gnupg ca-certificates
+          curl -fsSL https://nginx.org/keys/nginx_signing.key \
+            | sudo gpg --dearmor -o /usr/share/keyrings/nginx-archive-keyring.gpg
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] http://nginx.org/packages/ubuntu ${VERSION_CODENAME} nginx" \
+            | sudo tee /etc/apt/sources.list.d/nginx.list
+          sudo apt-get update
+          sudo apt-get install -y nginx
+          nginx -v
+
+      # The toolchain comes from core/rust-toolchain.toml: if the stable of the day brings new lints,
+      # CI does not switch compilers by surprise. It is bumped by hand, and the image with it.
+      - name: Project toolchain
+        working-directory: core
+        run: |
+          rustup show
+          rustup component add clippy rustfmt
+          cargo --version
+          cargo clippy --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: Format
+        run: cargo fmt --manifest-path core/Cargo.toml --check
+
+      - name: Tests
+        run: cargo test --manifest-path core/Cargo.toml --locked
+
+      - name: Clippy
+        run: cargo clippy --manifest-path core/Cargo.toml --all-targets --locked -- -D warnings
+
+  panel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: panel
+      - name: Typecheck
+        run: npx nuxi typecheck
+        working-directory: panel
+      - name: Generate
+        run: npm run generate
+        working-directory: panel

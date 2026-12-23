@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Enterprise — roles, API and edge bans | Guaita</title>
+  <meta name="description" content="Admin, operator and viewer roles in one gate, an audit trail, the JSON API the panel uses, Cloudflare Lists at the edge and a read-only ban feed.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/enterprise.html">
+  <meta name="theme-color" content="#0b1220">
+  <script>
+    (function () {
+      var root = document.documentElement;
+      try {
+        var saved = localStorage.getItem("guaita-theme");
+        if (saved === "light" || saved === "dark") {
+          root.dataset.theme = saved;
+        }
+      } catch (error) {
+        /* Storage unavailable: the markup already carries the default theme. */
+      }
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) {
+        meta.setAttribute("content", root.dataset.theme === "light" ? "#f8fafc" : "#0b1220");
+      }
+    })();
+  </script>
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="Enterprise — roles, API and edge bans | Guaita">
+  <meta property="og:description" content="Admin, operator and viewer roles in one gate, an audit trail, the JSON API the panel uses, Cloudflare Lists at the edge and a read-only ban feed.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/enterprise.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Enterprise — roles, API and edge bans | Guaita">
+  <meta name="twitter:description" content="Admin, operator and viewer roles in one gate, an audit trail, the JSON API the panel uses, Cloudflare Lists at the edge and a read-only ban feed.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="index.html" aria-label="Guaita — home">
+      <img src="assets/guaita-logo-vervet.svg" alt="Guaita" width="116" height="44">
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="features.html">Features</a></li>
+          <li><a href="inspector.html">Inspector</a></li>
+          <li><a href="enterprise.html" aria-current="page">Enterprise</a></li>
+          <li><a href="security.html">Security</a></li>
+          <li><a href="install.html">Install</a></li>
+          <li><a href="router.html">RouterOS</a></li>
+          <li><a href="benchmarks.html">Benchmarks</a></li>
+          <li><a href="docs/index.html">Docs</a></li>
+          <li><a class="nav-github" href="https://github.com/Jo3l/guaita" aria-label="Source code on GitHub"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a></li>
+          <li><button class="nav-theme" type="button" aria-label="Switch to light theme" title="Switch to light theme" hidden><svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41 1.41"/></svg><svg class="icon-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20.5 14.6A8.5 8.5 0 1 1 9.4 3.5a6.8 6.8 0 0 0 11.1 11.1Z"/></svg></button></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap">
+    <div class="page-head">
+      <h1>Run it like infrastructure</h1>
+      <p class="lead">A proxy sits in front of everything, so the questions that matter are the boring
+      ones: who changed it, what did the change do, and can I automate it without a browser. Guaita
+      answers those with roles, an audit trail, a JSON API and bans that reach the edge.</p>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <section>
+      <h2 id="roles">Three roles, one gate</h2>
+      <p>Roles are enforced in the core, in front of every route — not hidden in the interface. A
+      viewer who posts to <code>/api/hosts</code> is refused the same way a viewer clicking a button
+      that is not there would be.</p>
+      <div class="table-wrap">
+        <table>
+          <caption>What each role can do</caption>
+          <thead>
+            <tr><th scope="col">Role</th><th scope="col">Read</th><th scope="col">Write</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>admin</strong></td>
+              <td>Everything, including accounts and every token.</td>
+              <td>Everything, including creating accounts and rotating credentials.</td>
+            </tr>
+            <tr>
+              <td><strong>operator</strong></td>
+              <td>Everything except <code>/api/users</code>.</td>
+              <td>Hosts, streams, rules, bans, the kernel sink and the edge sinks. Not the ban feed, the notification channels, the tunnel credentials or the community lists, and no account creation.</td>
+            </tr>
+            <tr>
+              <td><strong>viewer</strong></td>
+              <td>Everything except accounts.</td>
+              <td>Nothing. Useful for a dashboard on a wall, or for someone who needs to look during an incident.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The split matters in practice: the person who has to react to an attack at 02:00 needs to
+      ban an address without also being able to change where certificates are issued from or who can
+      sign in.</p>
+    </section>
+
+    <section>
+      <h2 id="api">The API the panel uses</h2>
+      <p>There is no second API for automation. The panel is a static client of the same JSON
+      endpoints, on the same origin, which is why there is no CORS configuration to get wrong and no
+      proxy-specific client library to keep in sync.</p>
+      <pre><code><span class="c"># sign in once; the session travels in an HttpOnly cookie</span>
+curl -s -c jar.txt -X POST http://127.0.0.1:8090/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"you@example.com","password":"…"}'
+
+<span class="c"># list the hosts this installation serves</span>
+curl -s -b jar.txt http://127.0.0.1:8090/api/hosts
+
+<span class="c"># simulate a draft rule without enforcing it</span>
+curl -s -b jar.txt -X POST http://127.0.0.1:8090/api/rules/&lt;id&gt;/simulate</code></pre>
+      <div class="table-wrap">
+        <table>
+          <caption>A representative slice; the full list is in the API reference</caption>
+          <thead><tr><th scope="col">Endpoint</th><th scope="col">Methods</th><th scope="col">Purpose</th></tr></thead>
+          <tbody>
+            <tr><td><code>/api/hosts</code></td><td>GET, POST</td><td>List and create vhosts. <code>/api/hosts/{id}</code> takes GET, PATCH and DELETE.</td></tr>
+            <tr><td><code>/api/hosts/{id}/certificate</code></td><td>GET, PUT, DELETE</td><td>Inspect, upload or remove the certificate a host serves.</td></tr>
+            <tr><td><code>/api/hosts/{id}/rollback/{v}</code></td><td>POST</td><td>Put a previous version of the host back.</td></tr>
+            <tr><td><code>/api/rules</code></td><td>GET, POST</td><td>Rules, with <code>/export</code>, <code>/import</code> and <code>/{id}/simulate</code> alongside.</td></tr>
+            <tr><td><code>/api/bans</code></td><td>GET, POST</td><td>Active bans; <code>DELETE /api/bans/{address}</code> lifts one.</td></tr>
+            <tr><td><code>/api/flows</code></td><td>GET</td><td>The in-memory flow list, with <code>/api/events</code> as a server-sent event stream.</td></tr>
+            <tr><td><code>/api/nginx/preflight</code></td><td>POST</td><td>Test the current state against a candidate image before switching.</td></tr>
+            <tr><td><code>/api/audit</code></td><td>GET</td><td>The audit trail.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Every mutating request is recorded with the account that made it. A write that arrives from a
+      script is not anonymous: it carries the session, so it carries a name into the audit log.</p>
+    </section>
+
+    <section>
+      <h2 id="audit">Audit and history</h2>
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9l-5.5-5.5Z"/><path d="M13.5 3.5V9H19"/></svg></div>
+          <h3>The audit trail</h3>
+          <p>Who, what, when and from where, appended as the requests arrive. Sign-ins, host changes,
+          rule edits, bans, token rotations and settings writes all land in it.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.5V12l3 2"/></svg></div>
+          <h3>Version history per host</h3>
+          <p>Each host keeps its versions, so a change that seemed harmless and behaved badly can be
+          rolled back as a transaction — rendered, tested and reloaded like any other save.</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="edge">Bans at the edge</h2>
+      <p>Blocking an address at the origin still spends bandwidth and connections on it. When the
+      zone is on Cloudflare, Guaita can push the ban list to the edge as well, so the request is
+      refused before it reaches your network.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Layer</th><th scope="col">Where the decision is enforced</th></tr></thead>
+          <tbody>
+            <tr><td>Core</td><td>On every inspected request, before the upstream is contacted.</td></tr>
+            <tr><td>nginx</td><td><code>geo</code> and a map, refreshed in batches, for hosts that are not inspected.</td></tr>
+            <tr><td>nftables</td><td>An address set on the host, for TCP to the public HTTP ports. The administration port is never filtered and loopback is always allowed, so the core and the tunnel keep talking to nginx.</td></tr>
+            <tr><td>Cloudflare Lists</td><td>A list at the edge. The whole list is replaced on each write — no item ids to keep, nothing to drift — at most once a minute, and a rate-limited answer leaves the change pending instead of hammering the API.</td></tr>
+            <tr><td>Ban feed</td><td>Read-only, for the firewall you already have.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The kernel and edge layers refuse to turn on when they would block the wrong thing: the
+      nftables sink stays off while a tunnel is active, because there the client address a packet
+      carries is the proxy's, and blocking it would block everybody.</p>
+    </section>
+
+    <section>
+      <h2 id="feed">The ban feed</h2>
+      <p>The feed lets a router, an appliance or a script pull the active bans without being given the
+      panel password. It has its own token, stored <code>0600</code> in <code>/data</code>, shown in
+      the interface as its last four characters, and revocable on its own.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Format</th><th scope="col">Shape</th></tr></thead>
+          <tbody>
+            <tr><td><code>text</code></td><td>One address per line, with its expiry, for a script that wants to decide.</td></tr>
+            <tr><td><code>ipset</code></td><td>A restore file that swaps atomically, so a router never sees a half-written set.</td></tr>
+            <tr><td><code>nft</code></td><td>Add and flush a table, for a host that runs nftables itself.</td></tr>
+            <tr><td><code>json</code></td><td>Structured entries with expiry and the reason, for anything else.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Every response carries <code>ETag</code> and <code>Last-Modified</code>, so a device that
+      polls every minute costs a <code>304</code> and nothing more. Expiries travel with the entries:
+      the consumer does not have to guess when a ban ends, and a ban that has expired is not sent.</p>
+      <pre><code><span class="c"># poll the feed; the token is the credential, not a session</span>
+curl -s -H "Authorization: Bearer &lt;feed-token&gt;" \
+  "http://127.0.0.1:8090/feed?format=ipset"</code></pre>
+    </section>
+
+    <section>
+      <h2 id="remote">Managing production hosts</h2>
+      <p>The panel is published on its own port, plain HTTP, on purpose: a broken certificate there
+      would lock you out of the thing that issues certificates. For a production box that is not
+      enough, so the supported pattern is to create a normal host that points at
+      <code>http://127.0.0.1:8090</code> with inspection off. nginx then proxies to itself over TLS,
+      with ACME, HSTS and an access list — and the plain listener stays as the way back in.</p>
+      <p>That host is recognised as the panel's own, so a ban never cuts it for the local networks.
+      An internet address that got itself banned is still refused there, which keeps the exemption
+      from being a hole.</p>
+      <div class="note">
+        <strong>What the API is for</strong>
+        <p>Creating and updating hosts from a pipeline, reading the flow list during an incident,
+        exporting rules between installations, pulling bans into another firewall, and checking that
+        the running configuration is the one you meant to deploy.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="operations">Operations</h2>
+      <div class="grid grid-3">
+        <div class="card">
+          <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.5 21 19.5H3L12 4.5Z"/><path d="M12 10v4M12 16.6h.01"/></svg></div>
+          <h3>Notifications</h3>
+          <p>Webhook with an HMAC signature over the exact body, ntfy or Telegram. A condition is
+          announced when it appears and forgotten when it clears — never one message a minute.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5v-3a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/></svg></div>
+          <h3>Preflight</h3>
+          <p>Before switching images, every vhost is tested against the new one. The version and
+          compiled modules of nginx are on screen, so an upgrade is a decision and not a surprise.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2 20 7v10l-8 3.8L4 17V7l8-3.8Z"/><path d="M4 7l8 3.8L20 7M12 10.8v10"/></svg></div>
+          <h3>Storage control</h3>
+          <p>Statistics and ban history can be turned off and deleted from the panel, for a box where
+          the disk is not negotiable. Live bans are never deleted by that switch.</p>
+        </div>
+      </div>
+    </section>
+
+    <div class="cta-band">
+      <h2>Automate the boring part</h2>
+      <p>The API reference lists every endpoint the panel calls, grouped by area, with the roles each
+      one needs.</p>
+      <div class="btn-row">
+        <a class="btn btn-primary" href="docs/api.html">API reference</a>
+        <a class="btn btn-ghost" href="security.html">Security model</a>
+      </div>
+    </div>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <img src="assets/guaita-logo-vervet.svg" alt="Guaita" width="104" height="39">
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="features.html">Feature set</a></li>
+            <li><a href="inspector.html">Traffic inspector</a></li>
+            <li><a href="enterprise.html">Enterprise & API</a></li>
+            <li><a href="security.html">Security model</a></li>
+            <li><a href="benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="docs/getting-started.html">Getting started</a></li>
+            <li><a href="docs/panel.html">Panel pages</a></li>
+            <li><a href="docs/hosts.html">Hosts</a></li>
+            <li><a href="docs/tls.html">TLS & certificates</a></li>
+            <li><a href="docs/rules.html">Rules</a></li>
+            <li><a href="docs/bans.html">Bans</a></li>
+            <li><a href="docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="install.html">Install</a></li>
+            <li><a href="router.html">MikroTik RouterOS</a></li>
+            <li><a href="docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="assets/header-glass.js" defer></script>
+<script src="assets/site.js" defer></script>
+</body>
+</html>

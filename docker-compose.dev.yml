@@ -1,0 +1,62 @@
+name: guaita-dev
+
+services:
+  guaita:
+    build:
+      context: .
+      dockerfile: docker/dev/Dockerfile
+    image: guaita-dev:local
+    init: true
+    stop_grace_period: 5s
+    # Host networking: the core sees the real interfaces (enp1s0) and no ports need publishing.
+    network_mode: host
+    # The kernel ban sink (nftables) writes the host's ruleset; nothing else needs this in dev.
+    cap_add:
+      - NET_ADMIN
+    working_dir: /src
+    environment:
+      GUAITA_DATA_DIR: /data
+      GUAITA_API_ADDR: 127.0.0.1:3080
+      GUAITA_SOCK: /data/guaita.sock
+      GUAITA_ADMIN_PORT: "${ADMIN_PORT:-8090}"
+      ADMIN_PORT: "${ADMIN_PORT:-8090}"
+      API_PORT: "${API_PORT:-3080}"
+      PANEL_PORT: "${PANEL_PORT:-3000}"
+      GUAITA_HOSTS_PORT: "${HOSTS_PORT:-8091}"
+      GUAITA_PANEL_PORT: "${PANEL_PORT:-3000}"
+      GUAITA_HTTPS_PORT: "${HTTPS_PORT:-8443}"
+      GUAITA_HOSTS: /data/hosts.json
+      GUAITA_NGINX_CONF: /data/nginx/nginx.conf
+      GUAITA_ACME_DIR: /data/acme
+      # Let's Encrypt by default; ACME_DIRECTORY/ACME_CA allow Pebble for testing.
+      GUAITA_ACME_DIRECTORY: "${ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}"
+      GUAITA_ACME_CA: "${ACME_CA:-}"
+      # Point the Cloudflare sink at a local stand-in while developing (see docs/deployment.md).
+      GUAITA_CLOUDFLARE_API: "${CLOUDFLARE_API:-https://api.cloudflare.com/client/v4}"
+      # The update check asks the image registry for its tag list; a stand-in answers it in dev.
+      GUAITA_GHCR: "${GHCR_API:-https://ghcr.io}"
+      # The kernel sink shells out to a tool; a script stands in for `nft` when a refusal has to be
+      # reproduced (no NET_ADMIN, a kernel that answers EINVAL).
+      GUAITA_NFT: "${GUAITA_NFT:-nft}"
+      # Development only: no login (the panel opens as the administrator below).
+      GUAITA_DEV_NO_AUTH: "1"
+      GUAITA_DEV_USER: "dev@guaita.local"
+      RUST_LOG: guaita=debug,info
+    volumes:
+      - ./core:/src
+      - ./data/dev:/data
+      - ./docker/dev/nginx.conf.tmpl:/etc/nginx/guaita-dev.conf.tmpl:ro
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-git:/usr/local/cargo/git
+      - core-target:/src/target
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3080/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 60s
+
+volumes:
+  cargo-registry:
+  cargo-git:
+  core-target:

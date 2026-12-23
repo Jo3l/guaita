@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Florida theme: buttons use tron's original SButton (bevel, accent border,
+// shadow and animated hover). Only the gradients outside the buttons remain here.
+
+// Florida's violet is darker than tron's cyan: the primary variant uses white text.
+[data-theme="florida"] .s-btn--primary {
+  --btn-text: #ffffff;
+}
+[data-theme="florida"] .s-btn--primary:hover:not(:disabled) .button-inside,
+[data-theme="florida"] .s-btn--primary:focus-visible .button-inside {
+  color: #ffffff;
+}
+
+// Thin gradient frame around the topbar. `border-image` ignores `border-radius`, so the
+// corners stay square on purpose in this theme.
+html[data-theme="florida"] .topbar {
+  -o-border-image: var(--florida-grad) 1;
+  border-image: var(--florida-grad) 1;
+  border-radius: 0;
+}
+
+// Rail and background of the active sidebar item.
+html[data-theme="florida"] .nav-item.is-active {
+  background: var(--florida-grad-soft);
+}
+html[data-theme="florida"] .nav-item.is-active::before {
+  background: var(--florida-grad);
+}
+
+// Underline of the active tab.
+html[data-theme="florida"] .s-tabs__tab.is-active {
+  position: relative;
+  border-bottom-color: transparent;
+}
+html[data-theme="florida"] .s-tabs__tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 2px;
+  background: var(--florida-grad);
+}

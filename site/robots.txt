@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+
+# Nothing here is private: the site is static and has no admin area.
+# The screenshots folder is linked from the pages, so it is allowed on purpose.
+
+Sitemap: https://jo3l.github.io/guaita/sitemap.xml

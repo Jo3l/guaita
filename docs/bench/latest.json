@@ -1,0 +1,187 @@
+{
+  "generated_at": "2026-12-13T11:58:14Z",
+  "tool": {
+    "name": "guaita-bench",
+    "version": "0.1.0",
+    "model": "closed loop: one worker thread per connection, one request in flight each, blocking sockets, TLS optional (certificate not verified)",
+    "upstream": "guaita-bench --serve \u2014 200 ok, 2 bytes, in memory (http://127.0.0.1:18090)"
+  },
+  "machine": {
+    "cpu": "Genuine Intel(R) CPU 0000 @ 2.60GHz",
+    "cpus": 4,
+    "kernel": "6.12.74+deb13+1-amd64",
+    "os": "Debian GNU/Linux 13 (trixie)",
+    "host": "yori"
+  },
+  "proxy": {
+    "nginx": "nginx/1.30.8",
+    "core": "0.1.5",
+    "core_binary": "target/debug/guaita",
+    "license": "GPL-3.0-only",
+    "hosts_port": 8091,
+    "https_port": 8443
+  },
+  "environment": {
+    "notes": "the core runs from target/debug/guaita with RUST_LOG=guaita=debug (dev stack), so inspect:on is a floor rather than the release build's cost; generator and proxy share the same 4 cores and kernel, all traffic on loopback"
+  },
+  "load": {
+    "connections": 50,
+    "duration_s": 10.0,
+    "warmup_s": 1.0,
+    "keepalive": true,
+    "closed_loop": true
+  },
+  "scenarios": [
+    {
+      "name": "baseline-nginx",
+      "description": "inspect: false \u2014 nginx proxying straight to the in-memory upstream (the ceiling)",
+      "command": "guaita-bench --url http://127.0.0.1:8091/ --host bench.local --connections 50 --duration 10 --warmup 1 --keepalive on --json",
+      "config": {
+        "url": "http://127.0.0.1:8091/",
+        "scheme": "http",
+        "keepalive": true,
+        "body_size": 0
+      },
+      "result": {
+        "requests": 524912,
+        "errors": 0,
+        "reconnects": 500,
+        "rps": 52473.5,
+        "elapsed_s": 10.003,
+        "latency_us": {
+          "min": 74,
+          "mean": 951.9,
+          "p50": 925,
+          "p95": 1120,
+          "p99": 1377,
+          "max": 12005
+        }
+      }
+    },
+    {
+      "name": "inspect-on",
+      "description": "inspect: true \u2014 the request goes nginx -> core (Unix socket) -> upstream",
+      "command": "guaita-bench --url http://127.0.0.1:8091/ --host bench.local --connections 50 --duration 10 --warmup 1 --keepalive on --json",
+      "config": {
+        "url": "http://127.0.0.1:8091/",
+        "scheme": "http",
+        "keepalive": true,
+        "body_size": 0
+      },
+      "result": {
+        "requests": 81443,
+        "errors": 0,
+        "reconnects": 50,
+        "rps": 8139.4,
+        "elapsed_s": 10.006,
+        "latency_us": {
+          "min": 459,
+          "mean": 6138.6,
+          "p50": 5994,
+          "p95": 9251,
+          "p99": 11222,
+          "max": 20581
+        }
+      }
+    },
+    {
+      "name": "no-keepalive",
+      "description": "inspect: false, keep-alive off \u2014 one TCP connection per request",
+      "command": "guaita-bench --url http://127.0.0.1:8091/ --host bench.local --connections 50 --duration 10 --warmup 1 --keepalive off --json",
+      "config": {
+        "url": "http://127.0.0.1:8091/",
+        "scheme": "http",
+        "keepalive": false,
+        "body_size": 0
+      },
+      "result": {
+        "requests": 284223,
+        "errors": 0,
+        "reconnects": 0,
+        "rps": 28414.3,
+        "elapsed_s": 10.003,
+        "latency_us": {
+          "min": 163,
+          "mean": 1728.8,
+          "p50": 1704,
+          "p95": 2068,
+          "p99": 2439,
+          "max": 9373
+        }
+      }
+    },
+    {
+      "name": "tls",
+      "description": "inspect: false over TLS on :8443 with the host's self-signed certificate (not verified by the client)",
+      "command": "guaita-bench --url https://127.0.0.1:8443/ --host bench.local --connections 50 --duration 10 --warmup 1 --keepalive on --json",
+      "config": {
+        "url": "https://127.0.0.1:8443/",
+        "scheme": "https",
+        "keepalive": true,
+        "body_size": 0
+      },
+      "result": {
+        "requests": 372639,
+        "errors": 0,
+        "reconnects": 400,
+        "rps": 37252.2,
+        "elapsed_s": 10.003,
+        "latency_us": {
+          "min": 733,
+          "mean": 1341.1,
+          "p50": 1287,
+          "p95": 1634,
+          "p99": 2039,
+          "max": 9840
+        }
+      }
+    },
+    {
+      "name": "rules",
+      "description": "inspect: true plus 20 enabled block rules bound to the host (same traffic)",
+      "command": "guaita-bench --url http://127.0.0.1:8091/ --host bench.local --connections 50 --duration 10 --warmup 1 --keepalive on --json",
+      "config": {
+        "url": "http://127.0.0.1:8091/",
+        "scheme": "http",
+        "keepalive": true,
+        "body_size": 0
+      },
+      "result": {
+        "requests": 80303,
+        "errors": 0,
+        "reconnects": 50,
+        "rps": 8025.7,
+        "elapsed_s": 10.006,
+        "latency_us": {
+          "min": 426,
+          "mean": 6225.6,
+          "p50": 6100,
+          "p95": 9354,
+          "p99": 11120,
+          "max": 15859
+        }
+      }
+    }
+  ],
+  "restore": {
+    "fixtures_removed": true,
+    "hosts_created": [
+      "bench"
+    ],
+    "rules_created": 20,
+    "hosts_before": [
+      {
+        "id": "default",
+        "hostname": "_",
+        "inspect": false,
+        "tls": false
+      },
+      {
+        "id": "dev",
+        "hostname": "dev.guaita.local",
+        "inspect": true,
+        "tls": false
+      }
+    ]
+  }
+}

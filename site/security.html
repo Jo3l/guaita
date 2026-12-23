@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security model — TLS, bans and accounts | Guaita</title>
+  <meta name="description" content="No database, argon2id and passkeys, ACME with rollback-safe reloads, mTLS, forward auth, five ban layers and snippets validated before they go live.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/security.html">
+  <meta name="theme-color" content="#0b1220">
+  <script>
+    (function () {
+      var root = document.documentElement;
+      try {
+        var saved = localStorage.getItem("guaita-theme");
+        if (saved === "light" || saved === "dark") {
+          root.dataset.theme = saved;
+        }
+      } catch (error) {
+        /* Storage unavailable: the markup already carries the default theme. */
+      }
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) {
+        meta.setAttribute("content", root.dataset.theme === "light" ? "#f8fafc" : "#0b1220");
+      }
+    })();
+  </script>
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="Security model — TLS, bans and accounts | Guaita">
+  <meta property="og:description" content="No database, argon2id and passkeys, ACME with rollback-safe reloads, mTLS, forward auth, five ban layers and snippets validated before they go live.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/security.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Security model — TLS, bans and accounts | Guaita">
+  <meta name="twitter:description" content="No database, argon2id and passkeys, ACME with rollback-safe reloads, mTLS, forward auth, five ban layers and snippets validated before they go live.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="index.html" aria-label="Guaita — home">
+      <img src="assets/guaita-logo-vervet.svg" alt="Guaita" width="116" height="44">
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="features.html">Features</a></li>
+          <li><a href="inspector.html">Inspector</a></li>
+          <li><a href="enterprise.html">Enterprise</a></li>
+          <li><a href="security.html" aria-current="page">Security</a></li>
+          <li><a href="install.html">Install</a></li>
+          <li><a href="router.html">RouterOS</a></li>
+          <li><a href="benchmarks.html">Benchmarks</a></li>
+          <li><a href="docs/index.html">Docs</a></li>
+          <li><a class="nav-github" href="https://github.com/Jo3l/guaita" aria-label="Source code on GitHub"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a></li>
+          <li><button class="nav-theme" type="button" aria-label="Switch to light theme" title="Switch to light theme" hidden><svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41 1.41"/></svg><svg class="icon-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20.5 14.6A8.5 8.5 0 1 1 9.4 3.5a6.8 6.8 0 0 0 11.1 11.1Z"/></svg></button></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap">
+    <div class="page-head">
+      <h1>The security model, spelled out</h1>
+      <p class="lead">A reverse proxy terminates other people's TLS and sees other people's traffic.
+      It is also the thing that can lock you out of your own network. This page says what the
+      guarantees are, where they are enforced, and what they do not cover.</p>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <section>
+      <h2 id="shape">What runs, and what is reachable</h2>
+      <p>One container holds nginx, the core and the compiled panel. nginx is the only process
+      listening on the public ports and the only one that speaks TLS. The core listens on a Unix
+      socket inside the container, with an internal HTTP API bound to loopback. The panel is static
+      files served from disk.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Surface</th><th scope="col">Reachable from</th><th scope="col">What it is</th></tr></thead>
+          <tbody>
+            <tr><td>80 and 443</td><td>The network</td><td>nginx: virtual hosts, ACME challenges, TLS.</td></tr>
+            <tr><td>8090</td><td>Wherever you publish it</td><td>The panel and the JSON API, plain HTTP by design.</td></tr>
+            <tr><td>Unix socket</td><td>nginx, inside the container</td><td>The core's data plane. No TCP port.</td></tr>
+            <tr><td><code>127.0.0.1:3080</code></td><td>The container itself</td><td>The core's internal API. Not published.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The container runs no Node, no Python and no shell service. The panel is compiled at build
+      time; at runtime nothing interprets it.</p>
+    </section>
+
+    <section>
+      <h2 id="database">There is no database</h2>
+      <p>State is JSON files under <code>/data</code>, written atomically by the core. This removes a
+      whole class of problems at once: no database port to expose, no credentials in a connection
+      string, no SQL to inject into, and no second service that can be the only copy of your
+      configuration. The files are readable, greppable and part of the backup.</p>
+      <p>The trade is deliberate too: no database means no queries across a million flows. Flows are
+      an in-memory ring with hard caps, and disk keeps the compact things — hosts, rules, bans,
+      statistics, history.</p>
+    </section>
+
+    <section>
+      <h2 id="accounts">Panel accounts</h2>
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="14" r="4"/><path d="m11 11 8-8M16.5 3.5 20 7M14 6l3 3"/></svg></div>
+          <h3>Sign-in</h3>
+          <p>Email and password, hashed with argon2id. A TOTP code on top, from any authenticator
+          app. A passkey can replace both — password and code — but only over HTTPS with a domain
+          name, never an IP, and password plus code always remains as the way back in.</p>
+          <p>Sessions are <code>HttpOnly</code> and <code>SameSite=Strict</code> cookies, so a page
+          on another origin cannot read them or drive them.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.5V12l3 2"/></svg></div>
+          <h3>Remembered devices</h3>
+          <p>Ticking <em>Remember this device</em> skips the code for thirty days on that browser. It
+          stores a cookie, not a password: the token is kept in <code>auth.json</code> as a SHA-256,
+          so a copy of that file signs nobody in. Devices are listed and revoked in Settings, and
+          changing the password forgets all of them.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5c0-2.8 2.7-5 6-5s6 2.2 6 5"/><path d="M16.5 6.2a3 3 0 0 1 0 5.6M18 14.8c2 .5 3.5 2.2 3.5 4.7"/></svg></div>
+          <h3>Roles</h3>
+          <p>admin, operator and viewer are enforced in the core in front of every route, including
+          reads. A viewer cannot write through the API even with a valid session and a hand-written
+          request.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9l-5.5-5.5Z"/><path d="M13.5 3.5V9H19"/></svg></div>
+          <h3>Recovery and audit</h3>
+          <p>A recovery link is issued for the account email, and every sign-in, change and token
+          rotation is appended to the audit trail with the account behind it.</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="tls">TLS and certificates</h2>
+      <p>A host with TLS on gets a self-signed certificate immediately, so it works before a name is
+      validated. ACME HTTP-01 then takes over: the challenge is served from <code>/data/acme</code> in
+      every vhost, ahead of the upstream, and it is exempt from authentication and access lists
+      because the certificate authority cannot log in.</p>
+      <ul>
+        <li>Renewal runs every six hours and issues when fewer than thirty days remain. The first pass
+        at boot is immediate; disabled hosts are skipped.</li>
+        <li>Only TLS 1.2 and 1.3 are offered. Older protocols are not compiled in.</li>
+        <li><code>force_https</code> emits a second server block that answers 301, keeping the
+        challenge on HTTP. <code>hsts</code> adds the header; <code>ocsp</code> enables stapling with
+        a resolver declared in the HTTP context.</li>
+        <li>Certificate and configuration are replaced in the same transaction, so a rejected change
+        never leaves a host pointing at a certificate that was not written.</li>
+      </ul>
+      <div class="note">
+        <strong>The administration port stays plain HTTP on purpose</strong>
+        <p>An expired certificate there would lock you out of the software that renews certificates.
+        To serve the panel over TLS, create a normal host pointing at <code>http://127.0.0.1:8090</code>
+        with inspection off. That host is recognised as the panel's own, so a ban never cuts it for
+        local networks; a public address that got itself banned is still refused.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="access">Who gets in</h2>
+      <p>Four mechanisms, all per host, and they compose:</p>
+      <ul>
+        <li><strong>Basic auth users</strong>, stored only as the hash nginx understands, written to
+        a file per host before validation.</li>
+        <li><strong>Allowed and denied networks</strong>, with <code>satisfy any</code> when both users
+        and addresses are configured — an allowed address is not asked for a password.</li>
+        <li><strong>Forward auth</strong> against a service you already trust: <code>auth_request</code>,
+        a 401 redirect to the login page with the original address in <code>?rd=</code>, and user,
+        email and groups forwarded to the backend as <code>X-Auth-Request-*</code>.</li>
+        <li><strong>Client certificates</strong> with your own CA, mandatory or optional, with the
+        identity optionally passed to the backend as <code>X-Client-Verify</code> and
+        <code>X-Client-DN</code>.</li>
+      </ul>
+      <p>A host that answers with a fixed response — HTML, a redirect, 404, 444 — cuts the request
+      before the access phase. There is nothing behind it to protect, so the list has nothing to do.</p>
+    </section>
+
+    <section>
+      <h2 id="bans">Bans, and why the allowlist wins</h2>
+      <p>Bans are enforced where the request is: in the core on inspected hosts, in nginx through a
+      <code>geo</code> map on the rest, in an nftables set on the host when you enable it, in
+      Cloudflare Lists at the edge, and through a read-only feed for other firewalls.</p>
+      <div class="defs">
+        <div>
+          <dt>The allowlist always wins</dt>
+          <dd>An address you allowlisted is never banned by a rule, whatever it did. That is the
+          difference between an anti-abuse system and a way to lock yourself out.</dd>
+        </div>
+        <div>
+          <dt>A manual ban cancels the automatic one</dt>
+          <dd>Lifting a ban by hand means the rule stops re-banning the address for that decision;
+          the evidence stays in the history.</dd>
+        </div>
+        <div>
+          <dt>Bans are batched</dt>
+          <dd>Writes land every five to ten seconds with a cap on reloads per minute, so an attack
+          burst cannot turn into a reload storm. The batch is validated before it is applied.</dd>
+        </div>
+        <div>
+          <dt>The kernel layer refuses to lie</dt>
+          <dd>It only filters public addresses, only TCP to the public HTTP ports, and never the
+          administration port. It refuses to turn on when a tunnel is active, because there the
+          client address is the proxy's and blocking it blocks everybody.</dd>
+        </div>
+        <div>
+          <dt>Evidence, not a score in the dark</dt>
+          <dd>Each block records the rule, the score and five requests, so a ban can be explained to
+          the person who complains about it.</dd>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="visitor">Per-visitor identity and the challenge</h2>
+      <p>Banning an address punishes everyone behind it. Behind a CGNAT that is a neighbourhood; in a
+      shared office it is a company. When inspection is on, the core issues a signed first-party
+      cookie — signed with a key kept under <code>/data</code>, mode <code>0600</code> — and a rule
+      can act on the visitor instead of the address: ban that visitor, or challenge them.</p>
+      <p>The challenge is a proof-of-work page. A browser solves it and continues; a script that
+      floods endpoints has to spend the same CPU per request, which is usually enough to make the
+      traffic pointless without refusing real people. Rate limits keyed on the visitor work the same
+      way: a household gets its own budget while the per-address limit stays loose.</p>
+      <p>Without inspection there is no cookie, no visitor key, and the per-visitor features are
+      simply absent — the panel does not pretend otherwise.</p>
+    </section>
+
+    <section>
+      <h2 id="snippets">Hostile input: custom snippets</h2>
+      <p>The advanced snippet is the one place where the operator writes raw nginx, so it is treated
+      as hostile input:</p>
+      <ol class="steps">
+        <li>
+          <h3>Shape checks before anything else</h3>
+          <p>Brace balance, and a refusal of top-level <code>server</code>, <code>http</code>,
+          <code>stream</code> and <code>events</code> blocks — a snippet is a fragment, not a
+          configuration.</p>
+        </li>
+        <li>
+          <h3>The count has to add up</h3>
+          <p>The number of <code>server{}</code> blocks in the rendered file must equal the number of
+          active hosts, plus the extra block a <code>force_https</code> host emits. A snippet cannot
+          smuggle in a listener nobody asked for.</p>
+        </li>
+        <li>
+          <h3>The whole configuration is tested</h3>
+          <p><code>nginx -t</code> runs against the complete file, and errors are mapped back to the
+          line of the snippet the operator wrote — not to a line in the generated output.</p>
+        </li>
+        <li>
+          <h3>A failure is a form error</h3>
+          <p>Nothing is renamed into place. The previous configuration keeps serving, and the host is
+          flagged with the message.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section>
+      <h2 id="pipeline">Nothing goes live unvalidated</h2>
+      <p>Every write — a host, a certificate, an access list, a ban batch, a stream — goes through the
+      same path: render to a temporary file, validate the complete configuration, rename atomically,
+      reload with a short debounce, then confirm which generation is running. The panel reports the
+      confirmed generation, so "saved" and "live" are not the same word by accident.</p>
+      <p>If validation fails, the last valid configuration stays and the change is reported as an
+      error. There is no state in which nginx is running a file that failed its own test.</p>
+    </section>
+
+    <section>
+      <h2 id="headers">What the proxy does with the request</h2>
+      <ul>
+        <li>The <code>Host</code> header reaches the application untouched. Whether it carries the
+        client's value or the internal one is decided by the host's origin policy, but the core never
+        substitutes the upstream's authority.</li>
+        <li>The client address is taken from <code>X-Forwarded-For</code> only because the peer is the
+        Unix socket. The header is rebuilt for the application from the value nginx appended, so a
+        client cannot smuggle a chain in. <code>Forwarded</code> is dropped.</li>
+        <li>Cross-site decisions belong to the app: <code>Origin</code>, <code>X-Forwarded-Host</code>
+        and <code>X-Forwarded-Proto</code> can be set to external, internal or a custom value per
+        host, and custom values are validated against header injection.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2 id="limits">What this model does not do</h2>
+      <div class="note warn">
+        <strong>Read this before trusting it with anything</strong>
+        <p>Guaita is a reverse proxy with an anti-abuse layer, not a web application firewall and not
+        a guarantee. It does not inspect TLS payloads, it does not know your application's
+        authorisation model, and the rules it ships are a starting point, not a security policy. A
+        compromised upstream stays compromised; an allowlisted address stays allowed.</p>
+      </div>
+      <p>It is also one container with one <code>/data</code>: there is no cluster, no distributed
+      lock and no shared session store. Two instances in front of the same application would each
+      keep their own bans and their own flows, which is worth knowing before you build that shape by
+      accident.</p>
+    </section>
+
+    <section>
+      <h2 id="report">Reporting a problem</h2>
+      <p>Security reports are best sent as a private advisory on the project's repository rather than
+      a public issue, so a fix can exist before the details do. Include the version from the panel,
+      the configuration shape and the smallest reproduction you can manage.</p>
+      <p><a class="btn btn-ghost" href="https://github.com/Jo3l/guaita/security/advisories/new">Open a private advisory</a>
+      <a class="btn btn-ghost" href="docs/bans.html">Bans in detail</a></p>
+    </section>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <img src="assets/guaita-logo-vervet.svg" alt="Guaita" width="104" height="39">
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="features.html">Feature set</a></li>
+            <li><a href="inspector.html">Traffic inspector</a></li>
+            <li><a href="enterprise.html">Enterprise & API</a></li>
+            <li><a href="security.html">Security model</a></li>
+            <li><a href="benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="docs/getting-started.html">Getting started</a></li>
+            <li><a href="docs/panel.html">Panel pages</a></li>
+            <li><a href="docs/hosts.html">Hosts</a></li>
+            <li><a href="docs/tls.html">TLS & certificates</a></li>
+            <li><a href="docs/rules.html">Rules</a></li>
+            <li><a href="docs/bans.html">Bans</a></li>
+            <li><a href="docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="install.html">Install</a></li>
+            <li><a href="router.html">MikroTik RouterOS</a></li>
+            <li><a href="docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="assets/header-glass.js" defer></script>
+<script src="assets/site.js" defer></script>
+</body>
+</html>
