@@ -834,9 +834,69 @@ function setAlertPercent(value: number) {
                 @click="forgetGeoIpKey"
               />
             </div>
+            <div class="geoip-guide">
+              <p class="geoip-guide-title">{{ $t("settings.geoipGuideTitle") }}</p>
+              <p class="muted small">{{ $t("settings.geoipGuideIntro") }}</p>
+              <ol class="geoip-guide-steps">
+                <li>
+                  <span>{{ $t("settings.geoipGuideStep1") }}</span>
+                  <a
+                    class="geoip-link"
+                    href="https://www.maxmind.com/en/geolite2/signup"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {{ $t("settings.geoipGuideCreate") }}
+                    <span class="mdi mdi-open-in-new" aria-hidden="true" />
+                  </a>
+                </li>
+                <li>
+                  <span>{{ $t("settings.geoipGuideStep2") }}</span>
+                  <a
+                    class="geoip-link"
+                    href="https://www.maxmind.com/en/accounts/current/license-key"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {{ $t("settings.geoipGuideKeys") }}
+                    <span class="mdi mdi-open-in-new" aria-hidden="true" />
+                  </a>
+                  <a
+                    class="geoip-link"
+                    href="https://support.maxmind.com/knowledge-base/articles/generate-a-maxmind-license-key"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {{ $t("settings.geoipGuideHow") }}
+                    <span class="mdi mdi-open-in-new" aria-hidden="true" />
+                  </a>
+                </li>
+                <li>{{ $t("settings.geoipGuideStep3") }}</li>
+                <li>{{ $t("settings.geoipGuideStep4") }}</li>
+              </ol>
+              <p class="geoip-guide-links muted small">
+                <a
+                  class="geoip-link"
+                  href="https://www.maxmind.com/en/accounts/current/geoip/downloads"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {{ $t("settings.geoipGuideDownloads") }}
+                  <span class="mdi mdi-open-in-new" aria-hidden="true" />
+                </a>
+                <a
+                  class="geoip-link"
+                  href="https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {{ $t("settings.geoipGuideDocs") }}
+                  <span class="mdi mdi-open-in-new" aria-hidden="true" />
+                </a>
+              </p>
+            </div>
             <p v-if="!isAdmin" class="muted small">{{ $t("settings.geoipAdminOnly") }}</p>
             <p class="muted small">{{ $t("settings.geoipWhere") }}</p>
-            <p class="muted small">{{ $t("settings.geoipFree") }}</p>
           </AppPanel>
         </section>
       </STabPane>
@@ -1113,6 +1173,27 @@ function setAlertPercent(value: number) {
   min-width: 0;
 }
 .geoip-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
+.geoip-guide {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--s-border);
+  border-radius: 10px;
+  background: var(--s-bg-surface-alt);
+  font-size: 13px;
+}
+.geoip-guide p { margin: 0; }
+.geoip-guide-title { font-weight: 600; margin-bottom: 4px; }
+.geoip-guide-steps { margin: 8px 0; padding-left: 20px; display: grid; gap: 5px; }
+.geoip-guide-links { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.geoip-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--s-accent);
+  text-decoration: none;
+}
+.geoip-link:hover, .geoip-link:focus-visible { text-decoration: underline; }
+.geoip-link .mdi { font-size: 13px; }
 
 .page { display: grid; gap: 16px; }
 .block-alert { margin: 0; }
