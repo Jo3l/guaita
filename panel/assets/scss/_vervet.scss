@@ -46,9 +46,12 @@
   .chart svg .line:not([stroke]) {
     stroke: var(--s-coral);
   }
-  .chart .line[stroke="var(--s-accent)"],
-  .chart circle[fill="var(--s-accent)"] {
+  /* A line keeps `fill: none`: painting it would make the open line path close itself from
+     the last point to the first and fill a wedge across the chart. Only the dots are filled. */
+  .chart .line[stroke="var(--s-accent)"] {
     stroke: var(--s-coral);
+  }
+  .chart circle[fill="var(--s-accent)"] {
     fill: var(--s-coral);
   }
   .chart stop {
