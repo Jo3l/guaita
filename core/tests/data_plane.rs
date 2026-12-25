@@ -659,7 +659,7 @@ async fn la_lista_de_hosts_lleva_el_resumen_de_sus_reglas() {
         .expect("the new host");
     assert_eq!(
         host["ban_steps"],
-        serde_json::json!(["challenge", "profile", "ip"]),
+        serde_json::json!(["challenge", "challenge", "ip"]),
         "the default ladder starts with the challenge"
     );
     let summary = host.get("rules").expect("the list carries the summary");
@@ -1812,7 +1812,7 @@ async fn data_request(
 }
 
 /// The same, carrying a cookie and returning the `Set-Cookie` the core answered with: that is how
-/// the visitor identity is handed out and how a profile ban is proved.
+/// the visitor identity is handed out and how the visitor challenge and pass are proved.
 async fn data_request_cookie(
     addr: SocketAddr,
     method: Method,
@@ -1910,7 +1910,7 @@ async fn las_reglas_bloquean_antes_de_llegar_al_upstream() {
 }
 
 #[tokio::test]
-async fn un_ban_por_visita_no_corta_la_direccion_compartida() {
+async fn el_reto_del_visitante_sparea_al_vecino_del_nat() {
     let upstream = upstream_h1(Arc::new(AtomicUsize::new(0))).await;
     let (addr, api, app, _dir) =
         start_core(vec![host("app", &format!("http://{upstream}"), false)]).await;
@@ -1920,19 +1920,52 @@ async fn un_ban_por_visita_no_corta_la_direccion_compartida() {
     let (status, cookie, _) = data_request_cookie(addr, Method::GET, "/", ip, None).await;
     assert_eq!(status, StatusCode::OK);
     let cookie = cookie.expect("the core issues the visitor cookie");
-    assert!(cookie.starts_with("guaita_vid=v1."), "{cookie}");
+    assert!(cookie.starts_with("guaita_vid=v2."), "{cookie}");
     assert!(cookie.contains("HttpOnly"), "{cookie}");
     assert!(cookie.contains("SameSite=Lax"), "{cookie}");
     assert!(cookie.contains("Max-Age="), "{cookie}");
     let pair = cookie.split(';').next().expect("name=value").to_string();
 
-    // A cookie this installation signed is not reissued.
+    // A cookie this installation signed for this client is not reissued.
     let (status, again, _) = data_request_cookie(addr, Method::GET, "/", ip, Some(&pair)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(again, None, "a valid cookie is not replaced");
 
-    // A rule that bans, with the host ladder set to name the visitor on every strike.
+    // A cookie issued to another browser (a different User-Agent) was copied: it is ignored and
+    // a fresh identity is handed out instead.
+    let (status, headers, _) = data_request_full(
+        addr,
+        Method::GET,
+        "/",
+        ip,
+        &[("cookie", &pair), ("user-agent", "OtroNavegador/1.0")],
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        headers
+            .iter()
+            .any(|(name, value)| name == "set-cookie" && value.starts_with("guaita_vid=v2.")),
+        "{headers:?}"
+    );
+
+    // A rule that bans, with the host ladder configured by the panel.
     let session = setup_session(api, "contraseña-larga-123").await;
+    let (status, body) = api_json(
+        api,
+        Method::PATCH,
+        "/api/hosts/app",
+        &session,
+        Some(serde_json::json!({ "ban_steps": ["challenge", "challenge", "ip"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["host"]["ban_steps"],
+        serde_json::json!(["challenge", "challenge", "ip"])
+    );
+    // The retired visitor step saved by an older release becomes a challenge, never an IP ban.
     let (status, body) = api_json(
         api,
         Method::PATCH,
@@ -1944,8 +1977,17 @@ async fn un_ban_por_visita_no_corta_la_direccion_compartida() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body["host"]["ban_steps"],
-        serde_json::json!(["profile", "profile", "profile"])
+        serde_json::json!(["challenge", "challenge", "challenge"])
     );
+    let (status, body) = api_json(
+        api,
+        Method::PATCH,
+        "/api/hosts/app",
+        &session,
+        Some(serde_json::json!({ "ban_steps": ["challenge", "challenge", "ip"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = api_json(
         api,
         Method::POST,
@@ -1968,38 +2010,53 @@ async fn un_ban_por_visita_no_corta_la_direccion_compartida() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 
-    // The cookie minted on the first request does not name anybody yet, so that hit counted
-    // against the address and did nothing. With the cookie in hand the visitor is named.
+    // The cookie minted on the first request does not name anybody yet; with the cookie in hand
+    // the visitor is named, and the strike places a challenge on that visitor, not on the address.
     let (status, _, _) = data_request_cookie(addr, Method::GET, "/login", ip, Some(&pair)).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _, _) = data_request_cookie(addr, Method::GET, "/login", ip, Some(&pair)).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the challenge is at the edge, not a 403"
+    );
+
+    let id = pair
+        .trim_start_matches("guaita_vid=v2.")
+        .split('.')
+        .next()
+        .expect("id")
+        .to_string();
+    assert!(app.rules().visitor_challenged(&id).is_some());
+    assert!(
+        app.rules().is_challenged(ip).is_none(),
+        "the shared address is innocent"
+    );
+    assert!(app.rules().is_banned(ip).is_none());
 
     // ...and the address is not: another browser sharing that NAT keeps working.
     let (status, neighbour, _) = data_request_cookie(addr, Method::GET, "/login", ip, None).await;
     assert_eq!(status, StatusCode::OK, "{neighbour:?}");
-    assert!(
-        app.rules().is_banned(ip).is_none(),
-        "a profile ban must not name the address"
-    );
+    assert!(app.rules().is_banned(ip).is_none());
 
-    // The panel lists it, and lifting it frees the visitor.
-    let (status, body) = api_json(api, Method::GET, "/api/profiles", &session, None).await;
+    // The panel lists the challenge with its visitor and lifts it by that id.
+    let (status, body) = api_json(api, Method::GET, "/api/challenges", &session, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["count"], 1, "{body}");
-    let id = body["profiles"][0]["id"].as_str().expect("id").to_string();
+    let entries = body["challenges"].as_array().expect("list");
+    assert!(
+        entries.iter().any(|entry| entry["visitor"] == id.as_str()),
+        "{body}"
+    );
     let (status, _) = api_json(
         api,
         Method::DELETE,
-        &format!("/api/profiles/{id}"),
+        &format!("/api/challenges/{id}"),
         &session,
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, body) = api_json(api, Method::GET, "/api/profiles", &session, None).await;
-    assert_eq!(body["count"], 0, "{body}");
-    assert!(app.rules().is_profile_banned(&id).is_none());
+    assert!(app.rules().visitor_challenged(&id).is_none());
 }
 
 #[tokio::test]
@@ -2050,8 +2107,9 @@ async fn an_unnamed_visitor_gets_a_challenge_instead_of_a_ban() {
         .expect("the address is on a challenge");
     assert_eq!(entry.rule_name, "reto");
 
-    // nginx answered 418 and handed the request over: the page comes back with a token.
-    let (status, _, page) = data_request_full(
+    // nginx answered 418 and handed the request over: the page comes back with a token and
+    // hands out the visitor cookie, so the pass can name whoever solves it.
+    let (status, page_headers, page) = data_request_full(
         addr,
         Method::GET,
         "/retos",
@@ -2062,6 +2120,12 @@ async fn an_unnamed_visitor_gets_a_challenge_instead_of_a_ban() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(page.contains("crypto.subtle.digest"), "{page}");
+    assert!(
+        page_headers
+            .iter()
+            .any(|(name, value)| name == "set-cookie" && value.starts_with("guaita_vid=v2.")),
+        "{page_headers:?}"
+    );
     let token = page
         .split("var token = \"")
         .nth(1)
@@ -2087,15 +2151,26 @@ async fn an_unnamed_visitor_gets_a_challenge_instead_of_a_ban() {
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER, "the pass is handed out");
-    let pass = headers
+    let pairs: Vec<String> = headers
         .iter()
-        .find(|(name, _)| name == "set-cookie")
-        .map(|(_, value)| value.clone())
+        .filter(|(name, _)| name == "set-cookie")
+        .map(|(_, value)| value.split(';').next().unwrap().to_string())
+        .collect();
+    let pass = pairs
+        .iter()
+        .find(|value| value.starts_with("guaita_pass=p1."))
+        .cloned()
         .expect("guaita_pass");
     assert!(pass.contains("guaita_pass=p1."), "{pass}");
-    let pair = pass.split(';').next().unwrap().to_string();
+    let visitor = pairs
+        .iter()
+        .find(|value| value.starts_with("guaita_vid=v2."))
+        .cloned()
+        .expect("guaita_vid is issued with the pass");
+    let pair = format!("{visitor}; {pass}");
 
-    // With the pass the same request reaches the app, even while the address stays challenged.
+    // With the pass and its visitor the same request reaches the app, even while the address
+    // stays challenged.
     let (status, _, body) = data_request_full(
         addr,
         Method::GET,
@@ -2107,6 +2182,22 @@ async fn an_unnamed_visitor_gets_a_challenge_instead_of_a_ban() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "ok");
+
+    // The pass of a visitor does not serve another: a different visitor cookie is challenged.
+    let (status, _, body) = data_request_full(
+        addr,
+        Method::GET,
+        "/ok",
+        ip,
+        &[
+            ("x-guaita-challenge", "1"),
+            ("cookie", &format!("guaita_vid=v2.0123456789abcdef0123456789abcdef.0000000000000000.0000000000000000; {pass}")),
+        ],
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("crypto.subtle.digest"), "{body}");
 
     // A wrong solution is answered with the page again, never with a ban.
     let (status, _, page) = data_request_full(

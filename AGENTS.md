@@ -526,7 +526,8 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 ## Actions (rules)
 
 - The engine lives in `core/src/rules.rs`: attribute rules (evaluated when the request arrives),
-  behaviour rules (evaluated when the response arrives and counted per IP over a window) and DOM
+  behaviour rules (evaluated when the response arrives and counted over a window per visitor when
+  the request presents a valid cookie, per address otherwise) and DOM
   rules (they rewrite the response body).
 - Built-in rules are seeded into `/data/rules.json`: common exploits, login brute force
   (3 failures / 30 min → 1 h, with escalation), a 404 storm from directory scanning (20 in
@@ -570,27 +571,29 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 - A rule's name and description are data, not i18n: they are not translated in the panel and are
   written in the language of whoever creates them. Built-ins are product text and are written in
   **English**; `BUILTIN_REV` makes existing installations adopt the new text on boot.
-- **Which actions need inspection**: `Ban` and `Log` are decided after the response, so they run from nginx's traffic log and work on **every** host; `Block`, `Status`, `Redirect` and `Dom` have to cut (or shape) the response, so they only exist on hosts with `inspect: on` (`ActionKind::needs_inspection`). The panel presents this boolean as two inspection modes — **Fast** (`inspect: false`: nginx direct plus the traffic log; statistics, banning and logging, and nothing that cuts or shapes the response) and **Advanced** (`inspect: true`: the core in the path for flows, the Inspector, every action and the visitor cookie). The rule editor and the host's Actions tab carry the mode each action needs; the API and `hosts.json` keep the boolean. A ban by visitor does **not** join that group: the traffic log carries `vid` (`$cookie_guaita_vid`), the core verifies the signature before believing it, and the edge enforces it, so it works on every host.
-- **What a ban does is a per-host ladder** (`Host.ban_steps`: three steps, each `challenge`,
-  `profile` or `ip`, default `challenge`, `profile`, `ip`). The rule only decides *when* a ban is earned
-  and how long it lasts (`ttl_s`, `escalate`, `max_per_day`); the host's **Ban** tab decides
-  *what* each strike gets, and a rule never names an address or a visitor by itself. `RuleStore`
-  keeps a `HostBanPolicy` per host, synced from `HostStore` at boot and on every host save,
-  rollback and delete. A home NAT or a carrier CGNAT (`100.64.0.0/10`) puts many people behind one
-  address, so the `profile` step names the signed first-party cookie `guaita_vid` instead
-  (`profile.rs`: `v1.<id 32 hex>.<hmac 16 hex>`, key in `/data/profile.key`, 0600, generated on
-  boot). The core issues it on the first response of an inspected host; nginx also cuts with
-  `map $cookie_guaita_vid` → `$guaita_profile_id` → `profiles.map`, written in the same `-t` and
-  the same reload as `bans.map`. The window counter and the recurrence count follow the **visitor**
-  when the ladder includes a profile step and the request presents a valid cookie, and the
-  **address** otherwise, so a client that drops cookies still climbs the ladder to the IP step.
-  Consequences that are not negotiable: a profile ban never leaves the process (nftables,
-  Cloudflare Lists and the feed take addresses), and a client that throws cookies away cannot be
-  named — the address is **challenged** instead of banned (`challenge.rs`). A `challenge` step
-  needs a proxy host that is not gRPC (elsewhere it acts as an IP ban), and a `profile` step with
-  no cookie becomes a challenge (or the IP ban where the host cannot serve one); a step never
-  silently does nothing. A brand-new cookie never bans: an id minted on the request itself does
-  not name anybody, because the client that dropped its cookies drops this one too.
+- **Which actions need inspection**: `Ban` and `Log` are decided after the response, so they run from nginx's traffic log and work on **every** host; `Block`, `Status`, `Redirect` and `Dom` have to cut (or shape) the response, so they only exist on hosts with `inspect: on` (`ActionKind::needs_inspection`). The panel presents this boolean as two inspection modes — **Fast** (`inspect: false`: nginx direct plus the traffic log; statistics, banning and logging, and nothing that cuts or shapes the response) and **Advanced** (`inspect: true`: the core in the path for flows, the Inspector and every action). The visitor cookie is handed out on the first response of an inspected host and, on a Fast host, when the challenge is served (`challenge_gate`, where the core is already in the path for every proxy host). The rule editor and the host's Actions tab carry the mode each action needs; the API and `hosts.json` keep the boolean.
+- **What a ban does is a per-host ladder** (`Host.ban_steps`: three steps, each `challenge` or
+  `ip`, default `challenge`, `challenge`, `ip`; a `profile` step saved by an older release
+  deserializes as `challenge`). The rule only decides *when* a ban is earned and how long it lasts
+  (`ttl_s`, `escalate`, `max_per_day`); the host's **Ban** tab decides *what* each strike gets,
+  and a rule never names an address or a visitor by itself. `RuleStore` keeps a `HostBanPolicy` per
+  host, synced from `HostStore` at boot and on every host save, rollback and delete. A home NAT or
+  a carrier CGNAT (`100.64.0.0/10`) puts many people behind one address, so the visitor has its own
+  identity: the signed first-party cookie `guaita_vid` (`profile.rs`:
+  `v2.<id 32 hex>.<id tag 16 hex>.<binding tag 16 hex>`, key in `/data/profile.key`, 0600,
+  generated on boot). Both tags are HMAC-SHA256 with that key: the id tag proves this installation
+  issued the id, and the binding tag signs the id together with the client (canonical address +
+  User-Agent, which never travel in the cookie). A copied cookie — another machine or another
+  address — does not verify (`Check::Copied`): it names nobody, is reissued, and the core logs it
+  and records a `vid:copied` flow on inspected hosts. The cookie is issued on an inspected host's
+  first response and by `challenge_gate` on every host. The window counter and the recurrence
+  count follow the **visitor** when the request presents a valid cookie, and the **address**
+  otherwise, so a client that drops cookies still climbs the ladder to the IP step. A `challenge`
+  step with a valid cookie marks that visitor alone (`challenges_vid.map`, keyed by
+  `$guaita_profile_id`); without one it marks the address (`challenge.map`); nginx answers 418 for
+  both, in the same `-t` and reload as `bans.map`. A `challenge` step needs a proxy host that is
+  not gRPC (elsewhere it acts as an IP ban); a step never silently does nothing. A brand-new cookie
+  never names anybody: an id minted on the request itself does not name the visitor.
 - **The log is the source for the status rules**: `observe_log` counts them for every host — it is
   the only place where nginx's own `401` of the Access lists appears, and nginx is the one that
   knows the status — and evaluates the ban/log attribute rules of hosts without inspection. On an
@@ -624,7 +627,7 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   rewrite the DOM) and then **when**, with the conditions visible and combined with AND. They are
   not exclusive types: "a given User-Agent and status 200 → rewrite the DOM" is built in the same
   form. Every option is offered in step 1, with no "more types" menus. Statuses only appear where
-  the engine reads them: ban/log (response phase, counted per IP) and DOM (which responses get
+  the engine reads them: ban/log (response phase, counted per visitor or address) and DOM (which responses get
   rewritten); block, respond and redirect do not accept a response rule. In DOM the path is
   `when.path` and either a path or a query is required: it limits which responses are rewritten
   (`.*` for all).
@@ -635,10 +638,10 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 - Layers: core (always), nginx (`geo $guaita_blocked` + `/data/nginx/bans.map`, flushed in batches
   every 5 s with a cap of 8 reloads/min and `nginx -t` before the `rename`), an nftables set on this
   host, Cloudflare Lists at the edge, and the **ban feed** for other firewalls.
-- **A visitor ban uses the same pipeline, not the same file**: `profiles.map` (keyed by
-  `$guaita_profile_id`, the id nginx extracts from the signed cookie) goes in that same `-t` and
-  reload, and `profiles.json` is separate from `bans.json` so lifting one can never take the other.
-  Neither the kernel, nor Cloudflare, nor the feed knows what to do with a cookie.
+- **A visitor challenge uses the same pipeline, not the same file**: `challenges_vid.map` (keyed by
+  `$guaita_profile_id`, the id nginx extracts from the signed cookie; the core checks the tags)
+  goes in that same `-t` and reload as `bans.map` and `challenge.map`. Neither the kernel, nor
+  Cloudflare, nor the feed knows what to do with a cookie.
 - The `if ($guaita_blocked) { return 403; }` goes in every host `server{}`.
 - **The host that serves the panel itself** (`Host::serves_panel`: every target is
   `http://127.0.0.1:<admin port>`) is the documented way to put the panel behind TLS, so a ban must

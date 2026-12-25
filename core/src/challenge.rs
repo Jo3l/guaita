@@ -33,10 +33,14 @@ pub const PASS_TTL_MS: u64 = 30 * 60 * 1000;
 /// How long an address stays challenged without solving it.
 pub const DEFAULT_TTL_S: u64 = 600;
 
-/// An address serving a challenge, with the rule that asked for it.
+/// An address or a visitor serving a challenge, with the rule that asked for it.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Entry {
+    /// The address: the client that was challenged, or the one the visitor was seen from.
     pub ip: String,
+    /// The visitor id, empty for an address challenge.
+    #[serde(default)]
+    pub visitor: String,
     pub created_at_ms: u64,
     pub until_ms: u64,
     #[serde(default)]
@@ -45,10 +49,18 @@ pub struct Entry {
     pub rule_name: String,
 }
 
-/// The addresses currently challenged. Not persisted: it lives for minutes.
+/// The challenged addresses and the challenged visitors, kept apart: an address challenge covers
+/// everyone behind it, a visitor challenge only the browser that earned it.
+#[derive(Default)]
+struct Entries {
+    ips: HashMap<String, Entry>,
+    visitors: HashMap<String, Entry>,
+}
+
+/// The addresses and visitors currently challenged. Not persisted: it lives for minutes.
 #[derive(Default)]
 pub struct Store {
-    inner: Mutex<HashMap<String, Entry>>,
+    inner: Mutex<Entries>,
 }
 
 impl Store {
@@ -63,6 +75,7 @@ impl Store {
         let ttl = ttl_s.clamp(60, 86_400);
         let mut inner = self.inner.lock().unwrap();
         inner
+            .ips
             .entry(ip.to_string())
             .and_modify(|entry| {
                 entry.until_ms = entry.until_ms.max(now + ttl * 1000);
@@ -71,6 +84,44 @@ impl Store {
             })
             .or_insert(Entry {
                 ip: ip.to_string(),
+                visitor: String::new(),
+                created_at_ms: now,
+                until_ms: now + ttl * 1000,
+                rule_id: rule_id.to_string(),
+                rule_name: rule_name.to_string(),
+            });
+    }
+
+    /// Marks a visitor. The address is kept only for the panel: the challenge follows the cookie,
+    /// so the neighbours behind the same address keep browsing. An empty id falls back to the
+    /// address challenge, which is what a cookie-less client gets.
+    pub fn mark_visitor(
+        &self,
+        visitor: &str,
+        ip: &str,
+        ttl_s: u64,
+        rule_id: &str,
+        rule_name: &str,
+    ) {
+        let visitor = visitor.trim();
+        if visitor.is_empty() {
+            return self.mark(ip, ttl_s, rule_id, rule_name);
+        }
+        let now = now_ms();
+        let ttl = ttl_s.clamp(60, 86_400);
+        let mut inner = self.inner.lock().unwrap();
+        inner
+            .visitors
+            .entry(visitor.to_string())
+            .and_modify(|entry| {
+                entry.ip = ip.trim().to_string();
+                entry.until_ms = entry.until_ms.max(now + ttl * 1000);
+                entry.rule_id = rule_id.to_string();
+                entry.rule_name = rule_name.to_string();
+            })
+            .or_insert(Entry {
+                ip: ip.trim().to_string(),
+                visitor: visitor.to_string(),
                 created_at_ms: now,
                 until_ms: now + ttl * 1000,
                 rule_id: rule_id.to_string(),
@@ -79,38 +130,86 @@ impl Store {
     }
 
     pub fn is_challenged(&self, ip: &str) -> Option<Entry> {
-        let now = now_ms();
+        live(&mut self.inner.lock().unwrap().ips, ip.trim())
+    }
+
+    /// The challenge in force for a visitor id, if any.
+    pub fn visitor_challenged(&self, visitor: &str) -> Option<Entry> {
+        if visitor.trim().is_empty() {
+            return None;
+        }
+        live(&mut self.inner.lock().unwrap().visitors, visitor.trim())
+    }
+
+    /// The challenge a request has to answer: the visitor's or the address's, whichever lasts
+    /// longer. `None` when neither is challenged.
+    pub fn entry_for(&self, ip: &str, visitor: &str) -> Option<Entry> {
         let mut inner = self.inner.lock().unwrap();
-        match inner.get(ip.trim()) {
-            Some(entry) if entry.until_ms > now => Some(entry.clone()),
-            Some(_) => {
-                inner.remove(ip.trim());
-                None
-            }
-            None => None,
+        let by_ip = live(&mut inner.ips, ip.trim());
+        let by_visitor = if visitor.trim().is_empty() {
+            None
+        } else {
+            live(&mut inner.visitors, visitor.trim())
+        };
+        match (by_ip, by_visitor) {
+            (Some(a), Some(b)) => Some(if a.until_ms >= b.until_ms { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
         }
     }
 
-    /// The addresses to write into nginx's map.
+    /// The addresses to write into nginx's challenge map.
     pub fn ips(&self) -> Vec<String> {
         let now = now_ms();
         let mut inner = self.inner.lock().unwrap();
-        inner.retain(|_, entry| entry.until_ms > now);
-        inner.keys().cloned().collect()
+        inner.ips.retain(|_, entry| entry.until_ms > now);
+        inner.ips.keys().cloned().collect()
+    }
+
+    /// The visitor ids to write into nginx's challenge map.
+    pub fn visitors(&self) -> Vec<String> {
+        let now = now_ms();
+        let mut inner = self.inner.lock().unwrap();
+        inner.visitors.retain(|_, entry| entry.until_ms > now);
+        inner.visitors.keys().cloned().collect()
     }
 
     pub fn active(&self) -> Vec<Entry> {
         let now = now_ms();
         let mut inner = self.inner.lock().unwrap();
-        inner.retain(|_, entry| entry.until_ms > now);
-        let mut list: Vec<Entry> = inner.values().cloned().collect();
+        inner.ips.retain(|_, entry| entry.until_ms > now);
+        inner.visitors.retain(|_, entry| entry.until_ms > now);
+        let mut list: Vec<Entry> = inner
+            .ips
+            .values()
+            .chain(inner.visitors.values())
+            .cloned()
+            .collect();
         list.sort_by_key(|entry| std::cmp::Reverse(entry.created_at_ms));
         list
     }
 
-    /// Lifts the challenge for one address. `false` if it was not there.
-    pub fn lift(&self, ip: &str) -> bool {
-        self.inner.lock().unwrap().remove(ip.trim()).is_some()
+    /// Lifts the challenge of an address or a visitor. `false` if it was not there.
+    pub fn lift(&self, id: &str) -> bool {
+        let id = id.trim();
+        let mut inner = self.inner.lock().unwrap();
+        let by_ip = inner.ips.remove(id).is_some();
+        let by_visitor = inner.visitors.remove(id).is_some();
+        by_ip || by_visitor
+    }
+}
+
+/// The live entry for a key, expiring it on the way out.
+fn live(map: &mut HashMap<String, Entry>, key: &str) -> Option<Entry> {
+    let now = now_ms();
+    match map.get(key) {
+        Some(entry) if entry.until_ms > now => Some(entry.clone()),
+        Some(_) => {
+            map.remove(key);
+            None
+        }
+        None => None,
     }
 }
 
@@ -154,10 +253,12 @@ pub fn solution_ok(token: &str, counter: &str) -> bool {
     hex.starts_with(&"0".repeat(ZERO_HEX))
 }
 
-/// `Set-Cookie` for a solved challenge: `p1.<expiry>.<hmac>`, signed over the address.
-pub fn pass_cookie(signer: &Signer, ip: &str, secure: bool) -> String {
+/// `Set-Cookie` for a solved challenge: `p1.<expiry>.<hmac>`, signed over the visitor (when the
+/// request carries one) and the address. A pass for one browser does not serve another, and one
+/// issued to an address does not travel to a different address.
+pub fn pass_cookie(signer: &Signer, visitor: &str, ip: &str, secure: bool) -> String {
     let expires = now_ms() + PASS_TTL_MS;
-    let payload = pass_payload(ip, expires);
+    let payload = pass_payload(visitor, ip, expires);
     format!(
         "{PASS_COOKIE}=p1.{expires}.{}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
         signer.mac(&payload),
@@ -166,12 +267,17 @@ pub fn pass_cookie(signer: &Signer, ip: &str, secure: bool) -> String {
     )
 }
 
-fn pass_payload(ip: &str, expires: u64) -> String {
-    format!("p1.{}.{expires}", ip.trim())
+fn pass_payload(visitor: &str, ip: &str, expires: u64) -> String {
+    let visitor = if visitor.trim().is_empty() {
+        "-"
+    } else {
+        visitor.trim()
+    };
+    format!("p1.{visitor}.{}.{expires}", ip.trim())
 }
 
-/// Whether a `guaita_pass` value is valid for this address right now.
-pub fn pass_ok(signer: &Signer, ip: &str, value: &str) -> bool {
+/// Whether a `guaita_pass` value is valid for this visitor and address right now.
+pub fn pass_ok(signer: &Signer, visitor: &str, ip: &str, value: &str) -> bool {
     let Some(rest) = value.strip_prefix("p1.") else {
         return false;
     };
@@ -184,7 +290,7 @@ pub fn pass_ok(signer: &Signer, ip: &str, value: &str) -> bool {
     if expires <= now_ms() {
         return false;
     }
-    signer.mac_ok(&pass_payload(ip, expires), signature)
+    signer.mac_ok(&pass_payload(visitor, ip, expires), signature)
 }
 
 /// The page the visitor solves. Static, inline and small: it has to render with no other request
@@ -296,17 +402,24 @@ mod tests {
     }
 
     #[test]
-    fn the_pass_follows_the_address_and_expires() {
+    fn the_pass_follows_the_visitor_and_the_address_and_expires() {
         let signer = Signer::ephemeral();
-        let cookie = pass_cookie(&signer, "203.0.113.9", false);
+        let cookie = pass_cookie(&signer, "", "203.0.113.9", false);
         let value = cookie.split(';').next().unwrap().split_once('=').unwrap().1;
-        assert!(pass_ok(&signer, "203.0.113.9", value));
-        assert!(!pass_ok(&signer, "203.0.113.10", value));
-        assert!(!pass_ok(&signer, "203.0.113.9", "p1.1.0"));
-        assert!(!pass_ok(&signer, "203.0.113.9", "nonsense"));
+        assert!(pass_ok(&signer, "", "203.0.113.9", value));
+        assert!(!pass_ok(&signer, "", "203.0.113.10", value));
+        // A pass issued to a visitor does not serve another browser or another address.
+        let named = pass_cookie(&signer, "abc", "203.0.113.9", false);
+        let named_value = named.split(';').next().unwrap().split_once('=').unwrap().1;
+        assert!(pass_ok(&signer, "abc", "203.0.113.9", named_value));
+        assert!(!pass_ok(&signer, "other", "203.0.113.9", named_value));
+        assert!(!pass_ok(&signer, "", "203.0.113.9", named_value));
+        assert!(!pass_ok(&signer, "abc", "203.0.113.10", named_value));
+        assert!(!pass_ok(&signer, "", "203.0.113.9", "p1.1.0"));
+        assert!(!pass_ok(&signer, "", "203.0.113.9", "nonsense"));
         assert!(cookie.contains("HttpOnly"));
         assert!(!cookie.contains("Secure"));
-        assert!(pass_cookie(&signer, "203.0.113.9", true).contains("; Secure"));
+        assert!(pass_cookie(&signer, "", "203.0.113.9", true).contains("; Secure"));
     }
 
     #[test]
@@ -321,6 +434,29 @@ mod tests {
         // An empty address is never marked: that would challenge the whole world.
         store.mark("  ", 600, "r1", "Rule");
         assert!(store.active().is_empty());
+    }
+
+    #[test]
+    fn a_visitor_challenge_does_not_touch_its_neighbours() {
+        let store = Store::default();
+        let visitor = "0123456789abcdef0123456789abcdef";
+        store.mark_visitor(visitor, "203.0.113.9", 600, "r1", "Rule");
+        assert!(store.visitor_challenged(visitor).is_some());
+        assert_eq!(store.visitors(), vec![visitor.to_string()]);
+        assert!(store.ips().is_empty(), "the address is not challenged");
+        assert!(store.entry_for("203.0.113.9", visitor).is_some());
+        // A neighbour behind the same address with another cookie is not.
+        assert!(
+            store
+                .entry_for("203.0.113.9", "ffffffffffffffffffffffffffffffff")
+                .is_none()
+        );
+        // The panel lifts it by the visitor id.
+        assert!(store.lift(visitor));
+        assert!(store.visitor_challenged(visitor).is_none());
+        // No cookie at all falls back to the address.
+        store.mark_visitor("  ", "203.0.113.9", 600, "r1", "Rule");
+        assert!(store.is_challenged("203.0.113.9").is_some());
     }
 
     #[test]

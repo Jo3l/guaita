@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Bans: five layers and the feed — Guaita docs</title>
-  <meta name="description" content="Core, nginx, nftables, Cloudflare Lists and the read-only feed; precedence with the allowlist, batching and reload budget, history and per-visitor bans.">
+  <meta name="description" content="Core, nginx, nftables, Cloudflare Lists and the read-only feed; precedence with the allowlist, batching and reload budget, history and per-visitor challenges.">
   <link rel="canonical" href="https://jo3l.github.io/guaita/docs/bans.html">
   <meta name="theme-color" content="#0b1220">
   <script>
@@ -27,7 +27,7 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Guaita">
   <meta property="og:title" content="Bans: five layers and the feed — Guaita docs">
-  <meta property="og:description" content="Core, nginx, nftables, Cloudflare Lists and the read-only feed; precedence with the allowlist, batching and reload budget, history and per-visitor bans.">
+  <meta property="og:description" content="Core, nginx, nftables, Cloudflare Lists and the read-only feed; precedence with the allowlist, batching and reload budget, history and per-visitor challenges.">
   <meta property="og:url" content="https://jo3l.github.io/guaita/docs/bans.html">
   <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
   <meta property="og:image:width" content="1200">
@@ -35,7 +35,7 @@
   <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Bans: five layers and the feed — Guaita docs">
-  <meta name="twitter:description" content="Core, nginx, nftables, Cloudflare Lists and the read-only feed; precedence with the allowlist, batching and reload budget, history and per-visitor bans.">
+  <meta name="twitter:description" content="Core, nginx, nftables, Cloudflare Lists and the read-only feed; precedence with the allowlist, batching and reload budget, history and per-visitor challenges.">
   <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
   <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" sizes="any">
@@ -132,7 +132,7 @@
         <table>
           <thead><tr><th scope="col">Layer</th><th scope="col">Enforced by</th><th scope="col">Covers</th><th scope="col">Off when</th></tr></thead>
           <tbody>
-            <tr><td>Core</td><td>The Rust process, per request</td><td>Inspected hosts, including per-visitor rules</td><td>Never — it is always on</td></tr>
+            <tr><td>Core</td><td>The Rust process, per request</td><td>Inspected hosts; the visitor id also comes from the traffic log on every host</td><td>Never — it is always on</td></tr>
             <tr><td>nginx</td><td><code>geo</code> plus a map, refreshed in batches</td><td>Every host, inspected or not</td><td>Never</td></tr>
             <tr><td>nftables</td><td>An address set on the host</td><td>TCP to the public HTTP ports</td><td>No <code>NET_ADMIN</code>, a tunnel is active, or the operator leaves it off</td></tr>
             <tr><td>Cloudflare Lists</td><td>The edge, before your network</td><td>Every request through the zone</td><td>No token stored</td></tr>
@@ -199,12 +199,18 @@
       asks why their address is blocked, the answer is a list of requests, not "the system decided".</p>
 
       <h2 id="visitor">Addresses and visitors</h2>
-      <p>An address is a bad identity: behind a CGNAT it is a neighbourhood. With inspection on, the
-      core issues a signed first-party cookie and can ban or challenge the visitor instead. The
-      cookie is signed with a key under <code>/data</code>, mode <code>0600</code>, and it is the key
-      that both the ban and the tight per-visitor rate limits use.</p>
-      <p>Without inspection there is no cookie, so there is no visitor — the panel says so rather than
-      quietly banning the whole address.</p>
+      <p>An address is a bad identity: behind a CGNAT it is a neighbourhood. Guaita issues a signed
+      first-party cookie (<code>guaita_vid</code>) that names the browser, and the challenge ladder and
+      the tight per-visitor rate limits read it so neighbours behind the same address do not answer
+      for each other.</p>
+      <p>The signature is HMAC with a key under <code>/data</code>, mode <code>0600</code>, and covers
+      the client too: its address and User-Agent take part in the signature but never travel in the
+      cookie. A cookie copied to another machine or used from another address does not verify, names
+      nobody, is replaced, and is logged (and shown as a <code>vid:copied</code> flow on inspected
+      hosts).</p>
+      <p>The cookie is handed out on the first response of an inspected host and when the challenge is
+      solved on a fast one; a visitor with no cookie is counted, challenged and cut by the address
+      instead.</p>
 
       <h2 id="feed">The feed</h2>
       <p><code>/feed</code> is read-only and authenticated with its own token, kept in

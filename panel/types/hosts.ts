@@ -51,10 +51,10 @@ export type CountryMode = "off" | "allow" | "block";
 export type CountryAction = "block" | "challenge";
 
 /**
- * What a ban does on this host, step by strike. `challenge` asks the address for the proof of
- * work, `profile` bans the visitor's signed cookie and `ip` bans the address.
+ * What a ban does on this host, step by strike. `challenge` asks the visitor (or the address,
+ * when there is no visitor cookie) for the proof of work; `ip` bans the address.
  */
-export type BanStep = "challenge" | "profile" | "ip";
+export type BanStep = "challenge" | "ip";
 
 /** Reachability by the country of the client address. */
 export type CountryPolicy = {
@@ -137,7 +137,7 @@ export type HostConfig = {
   client_tls: ClientTls;
   /** Who may reach the host, by the country of the client address. */
   countries: CountryPolicy[];
-  /** What a ban does on this host, step by strike: challenge, visitor or address. */
+  /** What a ban does on this host, step by strike: challenge or address. */
   ban_steps: BanStep[];
   /** Published through Cloudflare Tunnel: Cloudflare adds the certificate. */
   tunnel: boolean;

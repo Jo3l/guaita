@@ -202,9 +202,6 @@ function protection(host: HostConfig): ProtectionBadge[] {
       variant: rules.dry_run === rules.active ? "warning" : "default",
       title: t("hosts.badgeRulesTitle", { needs: rules.needs_inspection }),
     });
-    if (rules.ban && host.ban_steps?.includes("profile")) {
-      badges.push({ label: t("hosts.badgeVisitor"), variant: "warning", title: t("hosts.badgeVisitorTitle") });
-    }
   }
   if (host.tunnel) {
     badges.push({ label: t("hosts.badgeTunnel"), variant: "info", title: t("hosts.badgeTunnelTitle") });

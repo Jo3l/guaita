@@ -7,14 +7,12 @@ import { banStepLabelKey, normalizeSteps } from "~/utils/ban";
 const props = defineProps<{
   modelValue: BanStep[];
   canChallenge: boolean;
-  inspect: boolean;
 }>();
 const emit = defineEmits<{ "update:modelValue": [BanStep[]] }>();
 const { t } = useI18n();
 
 const stepOptions = computed(() => [
   { label: t("hosts.banStepChallenge"), value: "challenge" },
-  { label: t("hosts.banStepProfile"), value: "profile" },
   { label: t("hosts.banStepIp"), value: "ip" },
 ]);
 
@@ -42,7 +40,7 @@ function preset(value: BanStep[]) {
       <p class="muted small">{{ $t("hosts.banHelp") }}</p>
 
       <div class="presets">
-        <SButton size="sm" :label="$t('hosts.banPresetLadder')" @click="preset(['challenge', 'profile', 'ip'])" />
+        <SButton size="sm" :label="$t('hosts.banPresetLadder')" @click="preset(['challenge', 'challenge', 'ip'])" />
         <SButton size="sm" :label="$t('hosts.banPresetIp')" @click="preset(['ip', 'ip', 'ip'])" />
         <SButton size="sm" :label="$t('hosts.banPresetChallenge')" @click="preset(['challenge', 'challenge', 'challenge'])" />
       </div>
@@ -60,15 +58,11 @@ function preset(value: BanStep[]) {
 
       <ul class="legend muted small">
         <li>{{ $t("hosts.banStepChallengeHelp") }}</li>
-        <li>{{ $t("hosts.banStepProfileHelp") }}</li>
         <li>{{ $t("hosts.banStepIpHelp") }}</li>
       </ul>
 
       <SAlert v-if="steps.includes('challenge') && !canChallenge" variant="warning">
         {{ $t("hosts.banChallengeNeedsProxy") }}
-      </SAlert>
-      <SAlert v-if="steps.includes('profile') && !inspect" variant="warning">
-        {{ $t("hosts.banProfileNeedsInspect") }}
       </SAlert>
       <p class="muted small">{{ $t("hosts.banRuleNote") }}</p>
     </div>

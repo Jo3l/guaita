@@ -67,29 +67,15 @@ export interface Evidence {
   status: number | null;
 }
 
-/** A ban that names a visitor instead of an address (`profiles.json`). */
-export interface ProfileBan {
-  /** The cookie's id; the HMAC is not stored. */
-  id: string;
-  host_id: string;
-  rule_id: string;
-  rule_name: string;
-  reason: string;
-  manual: boolean;
-  created_at_ms: number;
-  until_ms: number;
-  strikes: number;
-  /** Addresses this visitor was seen from (bounded). */
-  ips: string[];
-  evidence: Evidence[];
-}
-
 /**
- * An address on a challenge instead of a ban: nginx answers 418 and the core asks for the proof of
- * work. It lasts minutes and lives in memory.
+ * An address or a visitor on a challenge instead of a ban: nginx answers 418 and the core asks
+ * for the proof of work. It lasts minutes and lives in memory.
  */
 export interface Challenge {
+  /** The address challenged, or the one the visitor was seen from. */
   ip: string;
+  /** The visitor id when the challenge is theirs alone; empty for an address challenge. */
+  visitor: string;
   created_at_ms: number;
   until_ms: number;
   rule_id: string;
@@ -132,8 +118,6 @@ export interface BanRecord {
   created_at_ms: number;
   until_ms: number;
   strikes: number;
-  /** Visitor id when the ban named one; empty for an address ban. */
-  profile: string;
 }
 
 export interface BanHistory {
@@ -160,8 +144,6 @@ export interface RulesOverview {
   activity: Record<string, { hits: number; last_ms: number }>;
   recent: Hit[];
   bans: Ban[];
-  /** Bans keyed by the visitor cookie. */
-  profiles: ProfileBan[];
   stats: RuleStats;
 }
 
@@ -176,7 +158,7 @@ export interface SimulateResult {
   source: "log" | "flows";
   offenders: {
     ip: string;
-    /** The visitor the rule names, when its scope is `profile`; empty otherwise. */
+    /** The visitor the strike is counted against, when the line carried a valid cookie. */
     visitor: string;
     hits: number;
     first_ms: number;

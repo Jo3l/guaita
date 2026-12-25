@@ -143,7 +143,7 @@ The public ports are also changed at runtime from **Networking** (they are store
 ├── ban-history.json the bans that already happened, expired or not
 ├── certs/<id>/     fullchain.pem + privkey.pem
 ├── acme/           ACME account and http-01 challenges
-├── nginx/          generated nginx.conf, bans.map, profiles.map, access htpasswd
+├── nginx/          generated nginx.conf, bans.map, challenge maps, access htpasswd
 ├── history/        versions of each host
 └── logs/           nginx-access.log, nginx-error.log, stream-access.log
 ```
@@ -337,77 +337,75 @@ is, step by strike:
 
 | Step | What it does | Notes |
 |---|---|---|
-| **Challenge** | Asks the address for the proof-of-work challenge instead of cutting it | Needs a proxy host that is not gRPC; elsewhere it acts as an IP ban |
-| **Visitor (cookie)** | Bans the signed first-party cookie (`guaita_vid`) | Needs `inspect: on` to hand out the cookie; a client with no cookie gets the challenge instead (or the IP ban where there is no challenge) |
-| **IP address** | Bans the address at the edge (`bans.json`, `nginx/bans.map`, `geo $guaita_blocked`) | The hard option: it cuts everyone behind a shared NAT |
+| **Challenge** | Asks for the proof-of-work challenge instead of cutting | With a visitor cookie the challenge is that browser's alone; without one it applies to the address. Needs a proxy host that is not gRPC; elsewhere it acts as an IP ban |
+| **IP address** | Bans the address at the edge (`bans.json`, `nginx/bans.map`, `geo $guaita_blocked`) | Optional: the hard option that cuts everyone behind a shared NAT |
 
 A host carries three steps — first offence, second, third and later — and each is one of the
-three above. The panel offers three presets: *Challenge → visitor → IP* (the default, what new
-hosts start with), *IP from the start* (what earlier releases did) and *Challenge only*, and any
-combination is allowed. Each rule's own TTL, daily cap and escalation still decide how long a ban
-lasts; the ladder only decides the kind of punishment.
+two above. The panel offers three presets: *Challenge → challenge → IP* (the default, what new
+hosts start with), *Challenge only* (it never bans the address) and *IP
+from the start* (what earlier releases did), and any combination is allowed. Each rule's own TTL,
+daily cap and escalation still decide how long a ban or challenge lasts; the ladder only decides
+the kind of punishment.
 
 How recurrence is counted:
 
-- When the ladder includes a visitor step and the request presents a valid cookie, the window
-  counter and the strike count follow the **visitor**, so the whole NAT does not share the
-  threshold.
+- When the request presents a valid visitor cookie, the window counter and the strike count follow
+  the **visitor**, so the whole NAT does not share the threshold and a neighbour does not climb the
+  ladder for someone else.
 - Otherwise they follow the **address**. A client that throws cookies away still climbs the ladder
   and reaches the IP step instead of resetting its count.
-- A visitor step with no cookie falls back to the challenge (or the IP ban if the host cannot
-  serve one); a challenge step on a host that cannot serve it becomes an IP ban. A step never
-  silently does nothing.
+- A challenge step on a host that cannot serve it becomes an IP ban. A step never silently does
+  nothing.
 
-What to know before turning the visitor step on:
+What to know about the visitor cookie:
 
-- A profile ban **needs `inspect: on`**: the core issues the cookie on the first response of the
-  host and reads it on every request; nginx alone cannot verify the signature. The panel warns in
-  the Ban tab when inspection is off.
-- The first offence only hands the cookie out; the next one can be banned. A client that throws
-  cookies away is never named, which is why the ladder should end in an address step when it must
-  stop a bot.
+- **A cookie copied from another machine or address does not count.** The cookie is signed with
+  the installation key plus the client (address and User-Agent): the latter never travel in the
+  cookie, they are part of the signature. A copied value is logged and recorded as a `vid:copied`
+  flow on inspected hosts; it names nobody and is replaced.
+- On an inspected host the cookie is handed out on the first response; on a Fast host, when the
+  challenge page is served (the core is already the one serving it). The first offence only hands
+  it out: a client that throws cookies away is never named, which is why the ladder should end in
+  an address step when it must stop a bot.
 - The cookie is per hostname: the same person on two hosts is two different visitors.
-- **A visitor ban never leaves the process.** The kernel set (nftables), Cloudflare Lists and the
-  ban feed take addresses; a profile ban is enforced by this core and by its nginx map only. The
-  Firewall page shows them in *Bans by visitor*, with the addresses the visitor was seen from and
-  a lift button.
-- `profiles.json` (next to `bans.json`) is live state: it is not deleted when *History on disk* is
-  turned off, exactly like `bans.json`.
 - The key that signs the cookie is `/data/profile.key` (0600, generated on first boot). Losing it
   invalidates the cookies already handed out: they simply stop naming anyone, which breaks no
   request.
+- The retired *Bans by visitor* store (`profiles.json`) is deleted on boot; a `profile` step in an
+  old host ladder becomes `challenge`.
 
 ### The challenge (instead of a ban)
 
-The challenge is what a **Challenge** step asks for; it is also where a **Visitor** step falls
-back when the client presents no cookie (banning the freshly minted id would be theatre, because
-a client that drops cookies drops that one too), and when an old profile-scope-style rule has no
-identity to name. The address is challenged instead:
+The challenge is what a **Challenge** step asks for:
 
-1. The core marks the address in memory (`challenge.map` in nginx, same batch and reload as the
-   bans).
-2. Every request from that address gets `418` from nginx, which the `error_page` turns into a
-   named location that proxies **to the core** with `X-Guaita-Challenge: 1`. There is no second hop
-   for the rest of the site: the core is already the proxy.
+1. A strike with a valid visitor cookie marks that **visitor** in memory
+   (`challenges_vid.map` in nginx); without one, the **address** (`challenge.map`). Both go in the
+   same batch and reload as the bans.
+2. Every request from that visitor (or address) gets `418` from nginx, which the `error_page`
+   turns into a named location that proxies **to the core** with `X-Guaita-Challenge: 1`. There is
+   no second hop for the rest of the site: the core is already the proxy, on Fast hosts too.
 3. The core answers a small page that computes a SHA-256 with three leading zero nibbles in
-   JavaScript (~a few thousand hashes, well under a second). A script that only fires requests does
-   not run it.
-4. The solution comes back as a form post; the core verifies it, sets `guaita_pass` (HMAC over the
-   address, 30 minutes) and redirects with `303` to exactly the path and query that was asked for.
-5. With the pass, the same requests go through to the upstream while the address stays challenged.
+   JavaScript (~a few thousand hashes, well under a second) and hands out the visitor cookie when
+   the request has none. A script that only fires requests does not run the page.
+4. The solution comes back as a form post; the core verifies it, sets `guaita_pass` (HMAC over
+   the visitor and the address, 30 minutes) and redirects with `303` to exactly the path and query
+   that was asked for.
+5. With the pass, the same requests go through to the upstream while the challenge stays active.
 
 What to know:
 
 - It only exists on hosts in **proxy** mode: a host that answers with `return` has nothing to hand
   over, and a gRPC service has no browser to solve anything. A challenge step there acts as an IP
   ban.
-- State is in memory on purpose: a challenge lasts ten minutes and a restart clears it.
+- State is in memory on purpose: a challenge lasts as long as the rule's `ttl`/`escalate` says
+  (ten minutes by default) and a restart clears it.
 - A wrong or expired solution serves the page again. It is never a ban, never a strike.
-- **Firewall → Challenges in progress** lists what is being asked and can lift an address.
+- **Firewall → Challenges in progress** lists what is being asked (address and visitor) and can
+  lift either one.
 
-**Known limit:** while the address is challenged, every request from it takes the named location
-until the pass is presented — that is the cost of not banning the whole NAT, and it only lasts as
-long as the challenge does.
+**Known limit:** while an address is challenged, every request from it takes the named location
+until the pass is presented; a visitor challenge only hits that browser. It lasts as long as the
+challenge does.
 
 **Export and import** (top of the Actions page) carry your own rules as a JSON pack:
 `{"format":"guaita-rules", "version":1, "rules":[…]}`. Only the rules somebody made here travel —
@@ -428,7 +426,7 @@ A host can cap the request rate and the simultaneous connections, and it can do 
 | `rps`, `burst`, `connections` | client address | the machine: a scraper, a broken client, a loop |
 | `profile_rps`, `profile_burst`, `profile_connections` | visitor cookie | the person: one browser inside a house or a CGNAT |
 
-The reason for the second pair is the same one behind the visitor step of the ban ladder: a home router puts a family
+The reason for the second pair is the same one behind the visitor challenge: a home router puts a family
 behind one address and a carrier-grade NAT (`100.64.0.0/10`) puts a neighbourhood there. A per-IP
 rate has to be loose enough for all of them; a per-visitor rate can be tight.
 
@@ -436,16 +434,16 @@ What to know:
 
 - Both use separate zones (`guaita_rl_<host>` / `guaita_prl_<host>`), so raising one never loosens
   the other. Both answer **429**.
-- The per-visitor key is the `guaita_vid` cookie, which the **core** hands out: it needs
-  `inspect: on`. Without inspection there is no cookie and nothing is counted — the panel says so in
-  the form.
+- The per-visitor key is the `guaita_vid` cookie, which the **core** hands out: on an inspected
+  host on the first visit, on a Fast host when the challenge is served. Without a cookie nothing
+  is counted; the panel says so in the form.
 - An empty key is not counted by nginx at all, and the key is empty for two cases: a request with no
   cookie yet, and loopback and private ranges. The allowlist wins here exactly as it does for the
   rules.
 - `dry_run` covers both pairs: it is "measure, do not cut", and it means the same for every zone in
   that host.
 - A 429 from either zone lands in the traffic log with the visitor cookie, so the *429 flood* rule
-  can use the visitor step on the host's **Ban** tab.
+  counts per visitor.
 
 ## Reachability by country
 

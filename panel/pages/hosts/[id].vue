@@ -144,7 +144,7 @@ const form = ref({
   // One row per country policy. The codes travel as text: rewriting the field while somebody
   // types "e", "es" is worse than parsing once, on save.
   countries: [{ mode: "off" as CountryMode, action: "block" as CountryAction, text: "" }],
-  banSteps: ["challenge", "profile", "ip"] as BanStep[],
+  banSteps: ["challenge", "challenge", "ip"] as BanStep[],
   tunnel: false,
   locations: [] as HostLocation[],
   upstreamOptions: defaultOptions(),
@@ -890,7 +890,6 @@ onMounted(load);
           <HostBan
             v-model="form.banSteps"
             :can-challenge="form.response === 'proxy' && !form.grpc"
-            :inspect="form.response === 'proxy' && !isDefault && form.inspect"
           />
 
           <AppPanel

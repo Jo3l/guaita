@@ -378,13 +378,13 @@ impl NginxConfig {
             .unwrap_or_else(|| PathBuf::from("/data/nginx/countries.map"))
     }
 
-    /// `map` keys with the visitor ids banned by profile. Same pipeline as the IP map: written in
-    /// batches, `nginx -t` before the rename and one reload for both.
-    pub fn profiles_map_path(&self) -> PathBuf {
+    /// `map` keys with the visitor ids serving a challenge. Same pipeline as the IP maps: written
+    /// in batches, `nginx -t` before the rename and one reload for all of them.
+    pub fn challenges_vid_map_path(&self) -> PathBuf {
         self.conf_path
             .parent()
-            .map(|dir| dir.join("profiles.map"))
-            .unwrap_or_else(|| PathBuf::from("/data/nginx/profiles.map"))
+            .map(|dir| dir.join("challenges_vid.map"))
+            .unwrap_or_else(|| PathBuf::from("/data/nginx/challenges_vid.map"))
     }
 
     /// IPs with their own entry in the map (comment headers and blank lines do not count).
@@ -407,9 +407,9 @@ impl NginxConfig {
         if !path.exists() {
             let _ = std::fs::write(&path, bans_map_text(&[]));
         }
-        let path = self.profiles_map_path();
+        let path = self.challenges_vid_map_path();
         if !path.exists() {
-            let _ = std::fs::write(&path, profiles_map_text(&[]));
+            let _ = std::fs::write(&path, challenged_vid_map_text(&[]));
         }
         let path = self.challenge_map_path();
         if !path.exists() {
@@ -613,23 +613,29 @@ impl NginxConfig {
         line!("        default 0;");
         line!("        include {};", self.bans_map_path().display());
         line!("    }}");
-        line!(
-            "    # visitor ids banned by profile: a shared address is innocent, the cookie is not"
-        );
+        line!("    # visitor identity: the id inside the signed cookie. Limits and the challenge");
+        line!("    # map read it; the signature and the client binding are checked by the core");
         line!("    map $cookie_guaita_vid $guaita_profile_id {{");
         line!("        default \"\";");
         // The capture cannot be called `pid`: nginx already has a `$pid` variable and the
         // duplicate makes the whole config fail.
-        line!("        \"~^v1\\.(?<guaita_vid>[0-9a-f]{{32}})\\.[0-9a-f]+$\" $guaita_vid;");
+        line!(
+            "        \"~^v2\\.(?<guaita_vid>[0-9a-f]{{32}})\\.[0-9a-f]{{16}}\\.[0-9a-f]{{16}}$\" $guaita_vid;"
+        );
         line!("    }}");
-        line!("    map $guaita_profile_id $guaita_profile_blocked {{");
-        line!("        default 0;");
-        line!("        include {};", self.profiles_map_path().display());
-        line!("    }}");
-        line!("    # addresses on a challenge instead of a ban: a shared NAT is innocent");
+        line!(
+            "    # addresses and visitors on a challenge instead of a ban (a shared NAT is innocent)"
+        );
         line!("    geo $guaita_challenged {{");
         line!("        default 0;");
         line!("        include {};", self.challenge_map_path().display());
+        line!("    }}");
+        line!("    map $guaita_profile_id $guaita_challenged_vid {{");
+        line!("        default 0;");
+        line!(
+            "        include {};",
+            self.challenges_vid_map_path().display()
+        );
         line!("    }}");
         line!("");
 
@@ -666,13 +672,13 @@ impl NginxConfig {
             line!("        default 0;");
             line!("        \"1:0\"   1;");
             line!("    }}");
-            line!(
-                "    map \"$guaita_profile_blocked:$guaita_local\" $guaita_panel_profile_blocked {{"
-            );
+            line!("    map \"$guaita_challenged:$guaita_local\" $guaita_panel_challenged {{");
             line!("        default 0;");
             line!("        \"1:0\"   1;");
             line!("    }}");
-            line!("    map \"$guaita_challenged:$guaita_local\" $guaita_panel_challenged {{");
+            line!(
+                "    map \"$guaita_challenged_vid:$guaita_local\" $guaita_panel_challenged_vid {{"
+            );
             line!("        default 0;");
             line!("        \"1:0\"   1;");
             line!("    }}");
@@ -1157,15 +1163,15 @@ impl NginxConfig {
             if host.serves_panel(self.admin_port) {
                 // The operator's way back in — from the local networks only.
                 line!("        if ($guaita_panel_blocked) {{ return 403; }}");
-                line!("        if ($guaita_panel_profile_blocked) {{ return 403; }}");
                 if challenge {
                     line!("        if ($guaita_panel_challenged) {{ return 418; }}");
+                    line!("        if ($guaita_panel_challenged_vid) {{ return 418; }}");
                 }
             } else {
                 line!("        if ($guaita_blocked) {{ return 403; }}");
-                line!("        if ($guaita_profile_blocked) {{ return 403; }}");
                 if challenge {
                     line!("        if ($guaita_challenged) {{ return 418; }}");
+                    line!("        if ($guaita_challenged_vid) {{ return 418; }}");
                 }
                 // Outside the country policies: a wall, or the same challenge a visitor gets — a
                 // challenge needs a proxy to hand the request to, so `return` and gRPC get 403.
@@ -1731,17 +1737,20 @@ impl NginxConfig {
     pub fn apply_bans(
         &self,
         ips: &[String],
-        profiles: &[String],
         challenges: &[String],
+        challenged_vids: &[String],
     ) -> Result<Option<State>, String> {
         self.ensure_bans_map();
         let files = [
             (self.bans_map_path(), bans_map_text(ips)),
-            (self.profiles_map_path(), profiles_map_text(profiles)),
             (self.challenge_map_path(), challenge_map_text(challenges)),
+            (
+                self.challenges_vid_map_path(),
+                challenged_vid_map_text(challenged_vids),
+            ),
         ];
         // What changed and what did not: the lists are rewritten together or not at all, so one
-        // `nginx -t` covers the three and the reload is a single one.
+        // `nginx -t` covers them all and the reload is a single one.
         let mut changed: Vec<(std::path::PathBuf, String)> = Vec::new();
         for (path, content) in files {
             if std::fs::read_to_string(&path).unwrap_or_default() != content {
@@ -1960,9 +1969,10 @@ fn challenge_map_text(ips: &[String]) -> String {
     out
 }
 
-/// `map` contents for the banned visitor ids. Only the id is written: the map is not a place to
-/// store the signature, and nginx extracts the id from the cookie with a `map` regex.
-fn profiles_map_text(ids: &[String]) -> String {
+/// `map` contents for the visitor ids serving a challenge. Only the id is written: the map is
+/// not a place to store signatures or bindings, and nginx extracts the id from the cookie with a
+/// `map` regex while the core checks the rest.
+fn challenged_vid_map_text(ids: &[String]) -> String {
     let mut list: Vec<&str> = ids
         .iter()
         .map(|id| id.trim())
@@ -1970,7 +1980,7 @@ fn profiles_map_text(ids: &[String]) -> String {
         .collect();
     list.sort_unstable();
     list.dedup();
-    let mut out = String::from("# generated by guaita — blocked visitor ids (batched reload)\n");
+    let mut out = String::from("# generated by guaita — visitor ids on a challenge\n");
     for id in list {
         out.push_str(id);
         out.push_str(" 1;\n");
@@ -2611,33 +2621,40 @@ mod tests {
             "the if must land on the vhosts, not on the panel"
         );
 
-        // Profile bans: the id is read from the signed cookie, the map is absolute, and the cut
-        // happens in the same `server{}` as the address one.
+        // The visitor id is read from the signed cookie for limits and the challenge map; the
+        // signature and the client binding are checked by the core. No ban-by-cookie map remains.
         assert!(
             text.contains("map $cookie_guaita_vid $guaita_profile_id {"),
             "{text}"
         );
         assert!(
-            text.contains("\"~^v1\\.(?<guaita_vid>[0-9a-f]{32})\\.[0-9a-f]+$\" $guaita_vid;"),
+            text.contains(
+                "\"~^v2\\.(?<guaita_vid>[0-9a-f]{32})\\.[0-9a-f]{16}\\.[0-9a-f]{16}$\" $guaita_vid;"
+            ),
             "{text}"
         );
-        assert!(
-            text.contains("map $guaita_profile_id $guaita_profile_blocked {"),
-            "{text}"
-        );
-        assert!(text.contains("/tmp/guaita-test/profiles.map"), "{text}");
-        assert!(
-            text.contains("if ($guaita_profile_blocked) { return 403; }"),
-            "{text}"
-        );
+        assert!(!text.contains("guaita_profile_blocked"), "{text}");
+        assert!(!text.contains("profiles.map"), "{text}");
         // A capture named `pid` collides with nginx's own variable and breaks the whole config.
         assert!(!text.contains("(?<pid>"), "{text}");
 
-        // The challenge: 418 at the edge, the core behind a named location, the map in http{}.
+        // The challenge: 418 at the edge, the core behind a named location, the maps in http{}.
         assert!(text.contains("geo $guaita_challenged {"), "{text}");
         assert!(text.contains("/tmp/guaita-test/challenge.map"), "{text}");
         assert!(
             text.contains("if ($guaita_challenged) { return 418; }"),
+            "{text}"
+        );
+        assert!(
+            text.contains("map $guaita_profile_id $guaita_challenged_vid {"),
+            "{text}"
+        );
+        assert!(
+            text.contains("/tmp/guaita-test/challenges_vid.map"),
+            "{text}"
+        );
+        assert!(
+            text.contains("if ($guaita_challenged_vid) { return 418; }"),
             "{text}"
         );
         assert!(
@@ -2669,14 +2686,15 @@ mod tests {
             text.contains("if ($guaita_panel_blocked) { return 403; }"),
             "{text}"
         );
+        assert!(!text.contains("$guaita_panel_profile_blocked"), "{text}");
         assert!(
             text.contains(
-                "map \"$guaita_profile_blocked:$guaita_local\" $guaita_panel_profile_blocked {"
+                "map \"$guaita_challenged_vid:$guaita_local\" $guaita_panel_challenged_vid {"
             ),
             "{text}"
         );
         assert!(
-            text.contains("if ($guaita_panel_profile_blocked) { return 403; }"),
+            text.contains("if ($guaita_panel_challenged_vid) { return 418; }"),
             "{text}"
         );
         // The ordinary host keeps the plain ban check.

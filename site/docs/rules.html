@@ -148,8 +148,7 @@
     "status": 403,
     "ttl_s": 3600,
     "escalate": [3600, 21600, 86400, 604800],
-    "max_per_day": 3,
-    "ban_scope": "visitor"
+    "max_per_day": 3
   }
 }</code></pre>
       <div class="table-wrap">
@@ -195,15 +194,17 @@
           <tbody>
             <tr><td><code>status</code></td><td>Answer with a status and an optional body. The classic 403 or 404 without reaching the app.</td><td><code>status</code>, <code>body</code></td></tr>
             <tr><td>Redirect</td><td>Send the client elsewhere with the chosen code, without contacting the upstream.</td><td><code>status</code>, <code>to</code></td></tr>
-            <tr><td>Ban</td><td>Refuse the source — address or visitor — for a time, with escalation on repeat offences.</td><td><code>ttl_s</code>, <code>escalate</code>, <code>max_per_day</code>, <code>ban_scope</code></td></tr>
+            <tr><td>Ban</td><td>Punish the offender for a time, with escalation on repeat offences. The host's Ban tab decides what each strike gets: a challenge (for that visitor when they carry the cookie, for the address otherwise) or an IP ban.</td><td><code>ttl_s</code>, <code>escalate</code>, <code>max_per_day</code></td></tr>
             <tr><td>Log</td><td>Record the match and continue. Useful as a first step before enforcing anything.</td><td><code>status</code> is ignored</td></tr>
             <tr><td>DOM rewrite</td><td>Change the body on the way out.</td><td><code>find</code>, <code>replace</code>, <code>max_bytes</code></td></tr>
           </tbody>
         </table>
       </div>
-      <p><code>ban_scope</code> is <code>ip</code> or <code>visitor</code>. The visitor scope needs
-      inspection on, because the key is the signed cookie the core issues; without a cookie there is
-      no visitor and the action falls back to nothing rather than banning a whole address by accident.</p>
+      <p>What a strike does is a per-host ladder (<code>ban_steps</code> on the host: three steps,
+      each <code>challenge</code> or <code>ip</code>). A challenge step names the visitor when the
+      request carries a valid cookie and the address otherwise; the window counter and the strike
+      count follow the same key, so a neighbour behind a shared NAT does not climb the ladder for
+      someone else. Leave all three steps on <code>challenge</code> to never ban an address at all.</p>
       <p><code>escalate</code> is the ladder of durations in seconds: the first ban lasts the first
       entry, a repeat offence inside the window moves to the next, and <code>max_per_day</code> caps
       how many times a day that ladder can be climbed for the same source.</p>
@@ -250,12 +251,14 @@
       <pre><code>"when":       { "path": "^/login$", "method": "POST" },
 "threshold":  5,
 "window_s":   300,
-"action":     { "kind": "ban", "ttl_s": 900, "ban_scope": "visitor" }</code></pre>
+"action":     { "kind": "ban", "ttl_s": 900 }</code></pre>
+      <p>Pair it with a host whose Ban ladder is challenge → challenge → challenge if you would rather
+      never ban an address, or end it in <code>ip</code> for a hard stop.</p>
       <h3>404 storm from one address</h3>
       <pre><code>"when":       { "status": [404] },
 "threshold":  80,
 "window_s":   60,
-"action":     { "kind": "ban", "ttl_s": 3600, "ban_scope": "ip" }</code></pre>
+"action":     { "kind": "ban", "ttl_s": 3600 }</code></pre>
       <p>Both are guesses until you simulate them against your own traffic. One of them will be wrong
       for your site; that is what dry run is for.</p>
 

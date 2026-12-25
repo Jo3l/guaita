@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /** Human formatting of durations and summary of a rule's conditions. */
-import type { ActionKind, Binding, Rule, RuleAction } from "~/types/rules";
+import type { ActionKind, Binding, Rule } from "~/types/rules";
 
 export function formatDuration(seconds: number): string {
   const value = Math.max(0, Math.round(seconds));
@@ -38,17 +38,8 @@ export function kindNeedsInspection(kind: ActionKind): boolean {
   return kind !== "ban" && kind !== "log";
 }
 
-/**
- * A ban that names a visitor is one more case: the cookie is issued and read by the core, so a
- * host without inspection cannot run it. Mirror of `Action::needs_inspection`.
- */
-export function actionNeedsInspection(action: RuleAction): boolean {
-  // A ban by visitor runs from the traffic log too: the cookie travels in the line.
-  return kindNeedsInspection(action.kind);
-}
-
 export function needsInspection(rule: Rule): boolean {
-  return actionNeedsInspection(rule.action);
+  return kindNeedsInspection(rule.action.kind);
 }
 
 export function isResponseRule(rule: Rule): boolean {

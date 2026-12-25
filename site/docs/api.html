@@ -219,10 +219,8 @@ curl -s -b jar.txt http://127.0.0.1:8090/api/hosts</code></pre>
             <tr><td><code>/api/flows</code></td><td>GET</td><td>The current flow list, capped in memory.</td></tr>
             <tr><td><code>/api/flows/{id}</code></td><td>GET</td><td>One flow with its headers and bounded body.</td></tr>
             <tr><td><code>/api/events</code></td><td>GET</td><td>A server-sent event stream of new flows, for a live view.</td></tr>
-            <tr><td><code>/api/challenges</code></td><td>GET</td><td>Visitors currently being challenged.</td></tr>
-            <tr><td><code>/api/challenges/{id}</code></td><td>DELETE</td><td>Release a visitor from the challenge.</td></tr>
-            <tr><td><code>/api/profiles</code></td><td>GET</td><td>Known visitors and what they are associated with.</td></tr>
-            <tr><td><code>/api/profiles/{id}</code></td><td>DELETE</td><td>Forget a visitor, revoking what was stored for them.</td></tr>
+            <tr><td><code>/api/challenges</code></td><td>GET</td><td>Visitors and addresses currently being challenged.</td></tr>
+            <tr><td><code>/api/challenges/{id}</code></td><td>DELETE</td><td>Release an address or a visitor from the challenge.</td></tr>
           </tbody>
         </table>
       </div>

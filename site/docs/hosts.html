@@ -223,7 +223,7 @@ forwarded_host:  internal</code></pre>
             <tr><td><code>burst</code></td><td>Requests</td><td>How much above the rate is tolerated before the limit applies.</td></tr>
             <tr><td><code>connections</code></td><td>Simultaneous connections</td><td>Separate from the rate: a slow download can hold one connection for a long time at one request.</td></tr>
             <tr><td><code>dry_run</code></td><td>On or off</td><td>Counts and logs without answering 429.</td></tr>
-            <tr><td><code>profile_*</code></td><td>Same three, per visitor</td><td>Needs inspection on, because the key is the signed cookie the core issues.</td></tr>
+            <tr><td><code>profile_*</code></td><td>Same three, per visitor</td><td>Keyed by the signed visitor cookie: handed out on the first visit of an inspected host and when the challenge is solved on a fast one. Until a visitor has one it is not counted.</td></tr>
           </tbody>
         </table>
       </div>

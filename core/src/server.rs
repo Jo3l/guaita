@@ -138,7 +138,7 @@ pub struct App {
     /// Which logs nginx writes to disk, and the free-space threshold.
     logging: Arc<crate::logging::LogStore>,
     rules: Arc<crate::rules::RuleStore>,
-    /// Signs the visitor cookie a profile ban names (`profile.rs`).
+    /// Signs the visitor cookie, the challenge tokens and the pass (`profile.rs`, `challenge.rs`).
     signer: Arc<crate::profile::Signer>,
     access: Arc<crate::access::AccessStore>,
     streams: Arc<crate::streams::StreamStore>,
@@ -674,6 +674,21 @@ fn passkey_refused(err: String) -> Resp {
         StatusCode::BAD_REQUEST,
         json!({ "error": err, "passkeys": false }),
     )
+}
+
+/// Checks a presented visitor cookie against the client that presented it. Returns the id when
+/// the cookie is valid for this client, and the id of a copied cookie (issued to another address
+/// or browser) so the caller can log it and record the flow.
+fn verified_visitor(
+    app: &App,
+    value: Option<&str>,
+    binding: &str,
+) -> (Option<String>, Option<String>) {
+    match value.map(|value| app.signer.check(value, binding)) {
+        Some(crate::profile::Check::Valid(id)) => (Some(id), None),
+        Some(crate::profile::Check::Copied(id)) => (None, Some(id)),
+        _ => (None, None),
+    }
 }
 
 fn cookie_value<'a>(headers: &'a hyper::HeaderMap, name: &str) -> Option<&'a str> {
@@ -3542,33 +3557,13 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             )
         }
         (&Method::DELETE, p) if p.starts_with("/api/challenges/") => {
-            let ip = decode_component(p.trim_start_matches("/api/challenges/"));
-            if app.rules.lift_challenge(&ip) {
+            let id = decode_component(p.trim_start_matches("/api/challenges/"));
+            if app.rules.lift_challenge(&id) {
                 json_response(StatusCode::OK, json!({ "ok": true }))
             } else {
                 json_response(
                     StatusCode::NOT_FOUND,
-                    json!({ "error": "that address is not on a challenge" }),
-                )
-            }
-        }
-        (&Method::GET, "/api/profiles") => {
-            let profiles = app.rules.profile_bans();
-            json_response(
-                StatusCode::OK,
-                json!({ "profiles": profiles, "count": profiles.len() }),
-            )
-        }
-        (&Method::DELETE, p) if p.starts_with("/api/profiles/") => {
-            let id = decode_component(p.trim_start_matches("/api/profiles/"));
-            if app.rules.lift_profile(&id) {
-                // No sink to update: a profile ban never left this process, so nginx is the only
-                // place that has to forget it and the next batch does that by itself.
-                json_response(StatusCode::OK, json!({ "ok": true }))
-            } else {
-                json_response(
-                    StatusCode::NOT_FOUND,
-                    json!({ "error": "that visitor is not banned" }),
+                    json!({ "error": "that address or visitor is not on a challenge" }),
                 )
             }
         }
@@ -3952,9 +3947,9 @@ async fn data_plane(
     let ip = client_ip_from(req.headers());
 
     // The address is on a challenge: nginx answered 418 and handed this one request over. The
-    // core either lets it through (a pass cookie this installation signed for this address) or
-    // answers the proof-of-work page; it is the proxy anyway, so a solved request continues down
-    // the normal path with no second hop.
+    // core either lets it through (a pass cookie this installation signed for this visitor and
+    // address) or answers the proof-of-work page; it is the proxy anyway, so a solved request
+    // continues down the normal path with no second hop.
     if req.headers().contains_key("x-guaita-challenge") {
         match challenge_gate(&app, &ip, req).await {
             Ok(passed) => req = passed,
@@ -3976,12 +3971,24 @@ async fn data_plane(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_string();
-    // Visitor identity. The cookie is read here and issued when it is missing or was not signed
-    // by this installation: from now on a ban can name the visitor instead of the address, which
-    // is what keeps one abusive browser from cutting a whole NAT. gRPC has no cookies, so it is
-    // left alone.
-    let presented = cookie_value(req.headers(), crate::profile::COOKIE)
-        .and_then(|value| app.signer.verify(value));
+    // Visitor identity. The cookie is checked against the client presenting it: a value issued to
+    // another address or browser was copied, names nobody, and is replaced. Missing or invalid,
+    // a fresh id is handed out, so the rules can tell one visitor from the neighbours sharing the
+    // address. gRPC has no cookies, so it is left alone.
+    let binding = crate::profile::binding(&ip, &user_agent);
+    let (presented, copied) = verified_visitor(
+        &app,
+        cookie_value(req.headers(), crate::profile::COOKIE),
+        &binding,
+    );
+    if let Some(id) = &copied {
+        warn!(
+            visitor = %id,
+            ip = %ip,
+            host = %host.id,
+            "visitor cookie presented from another client: ignored"
+        );
+    }
     let mut profile_cookie: Option<String> = None;
     if presented.is_none() && !host.grpc {
         let id = crate::profile::new_id();
@@ -3991,12 +3998,12 @@ async fn data_plane(
                 .get("x-forwarded-proto")
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| value.eq_ignore_ascii_case("https"));
-            profile_cookie = Some(app.signer.set_cookie(&id, secure));
+            profile_cookie = Some(app.signer.set_cookie(&id, &binding, secure));
         }
     }
     // A cookie minted on this very request does not name anybody yet: the rules see an empty
-    // profile, so a profile-scope ban challenges the address instead of banning an id the client
-    // will drop. From the next request on, the cookie is presented and the ban is real.
+    // profile, so the first strike counts against the address. From the next request on, the
+    // cookie is presented and the visitor has its own count.
     let profile_id = presented.unwrap_or_default();
     let info = crate::rules::RequestInfo {
         host_id: &host.id,
@@ -4007,6 +4014,9 @@ async fn data_plane(
         user_agent: &user_agent,
         profile: &profile_id,
     };
+    if copied.is_some() {
+        record_rule_flow(&app, &host, &method, &path_query, &ip, "vid:copied", 200);
+    }
 
     // A ban cuts in before rules are evaluated: that IP has nothing to do here anymore. The one
     // exception is the host that serves the panel itself — the operator's way back in — and only
@@ -4021,22 +4031,6 @@ async fn data_plane(
     {
         let body = format!("IP blocked until {} ({})", ban.until_ms, ban.rule_name);
         record_rule_flow(&app, &host, &method, &path_query, &ip, "ban", 403);
-        return Ok(attach_profile(
-            plain_response(StatusCode::FORBIDDEN, &body),
-            &profile_cookie,
-        ));
-    }
-
-    // A profile ban names the visitor, not the address: the neighbours behind the same NAT keep
-    // working. It is checked after the address ban so the cheaper test (a `geo` map in nginx,
-    // this map here) does not hide which one cut the request.
-    if let Some(ban) = app
-        .rules
-        .is_profile_banned(&profile_id)
-        .filter(|_| !panel_host || !local_source)
-    {
-        let body = format!("Visitor blocked until {} ({})", ban.until_ms, ban.rule_name);
-        record_rule_flow(&app, &host, &method, &path_query, &ip, "ban:profile", 403);
         return Ok(attach_profile(
             plain_response(StatusCode::FORBIDDEN, &body),
             &profile_cookie,
@@ -4100,25 +4094,16 @@ async fn data_plane(
     // Behaviour-rule counters. With the traffic log on, the log is their source (it also sees the
     // `401` of nginx's basic auth, which never gets here); with it off, this is all that is left.
     if !app.logging.get().traffic
-        && let Some(placed) = app
+        && let Some(ban) = app
             .rules
             .observe_response(&info, response.status().as_u16())
     {
-        match &placed {
-            crate::rules::Placed::Ip(ban) => warn!(
-                ip = %ban.ip,
-                rule = %ban.rule_name,
-                until_ms = ban.until_ms,
-                "IP banned by the rules"
-            ),
-            crate::rules::Placed::Profile(ban) => warn!(
-                profile = %ban.id,
-                ip = %ip,
-                rule = %ban.rule_name,
-                until_ms = ban.until_ms,
-                "visitor banned by the rules"
-            ),
-        }
+        warn!(
+            ip = %ban.ip,
+            rule = %ban.rule_name,
+            until_ms = ban.until_ms,
+            "IP banned by the rules"
+        );
     }
     Ok(attach_profile(response, &profile_cookie))
 }
@@ -4130,16 +4115,50 @@ async fn challenge_gate(
     ip: &str,
     req: Request<Incoming>,
 ) -> Result<Request<Incoming>, Box<Response<proxy::ProxyBody>>> {
-    let solved = cookie_value(req.headers(), crate::challenge::PASS_COOKIE)
-        .is_some_and(|value| crate::challenge::pass_ok(&app.signer, ip, value));
-    if solved {
-        return Ok(req);
+    // The visitor identity is checked (or handed out) here too: the challenge is served on hosts
+    // without inspection, and the pass has to name the visitor that solved it.
+    let user_agent = req
+        .headers()
+        .get("user-agent")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let binding = crate::profile::binding(ip, &user_agent);
+    let (presented, copied) = verified_visitor(
+        app,
+        cookie_value(req.headers(), crate::profile::COOKIE),
+        &binding,
+    );
+    if let Some(id) = &copied {
+        warn!(
+            visitor = %id,
+            ip = %ip,
+            "visitor cookie presented from another client: ignored"
+        );
     }
     let secure = req
         .headers()
         .get("x-forwarded-proto")
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.eq_ignore_ascii_case("https"));
+    // A visitor with no cookie gets one now: the pass is bound to it and the rules can name it.
+    let (visitor, profile_cookie) = match presented {
+        Some(id) => (id, None),
+        None => {
+            let id = crate::profile::new_id();
+            if id.is_empty() {
+                (String::new(), None)
+            } else {
+                let cookie = app.signer.set_cookie(&id, &binding, secure);
+                (id, Some(cookie))
+            }
+        }
+    };
+    let solved = cookie_value(req.headers(), crate::challenge::PASS_COOKIE)
+        .is_some_and(|value| crate::challenge::pass_ok(&app.signer, &visitor, ip, value));
+    if solved {
+        return Ok(req);
+    }
 
     if req.method() == Method::POST {
         // The form is two short fields: anything larger is not a solution.
@@ -4161,17 +4180,19 @@ async fn challenge_gate(
                 .path_and_query()
                 .map(|value| value.as_str().to_string())
                 .unwrap_or_else(|| "/".to_string());
-            let cookie = crate::challenge::pass_cookie(&app.signer, ip, secure);
             let mut response = Response::builder()
                 .status(StatusCode::SEE_OTHER)
                 .header("location", target)
                 .header("cache-control", "no-store")
                 .body(empty_body())
                 .unwrap_or_else(|_| plain_response(StatusCode::FOUND, ""));
-            if let Ok(value) = HeaderValue::from_str(&cookie) {
-                response
-                    .headers_mut()
-                    .append(hyper::header::SET_COOKIE, value);
+            let pass = crate::challenge::pass_cookie(&app.signer, &visitor, ip, secure);
+            for cookie in [Some(pass), profile_cookie].into_iter().flatten() {
+                if let Ok(value) = HeaderValue::from_str(&cookie) {
+                    response
+                        .headers_mut()
+                        .append(hyper::header::SET_COOKIE, value);
+                }
             }
             return Err(Box::new(response));
         }
@@ -4180,7 +4201,7 @@ async fn challenge_gate(
 
     let ttl = app
         .rules
-        .is_challenged(ip)
+        .challenge_for(ip, &visitor)
         .map(|entry| {
             entry
                 .until_ms
@@ -4190,9 +4211,9 @@ async fn challenge_gate(
         })
         .unwrap_or(crate::challenge::DEFAULT_TTL_S);
     let token = crate::challenge::token(&app.signer, ip, ttl);
-    Err(Box::new(html_response(
-        StatusCode::OK,
-        &crate::challenge::page(&token),
+    Err(Box::new(attach_profile(
+        html_response(StatusCode::OK, &crate::challenge::page(&token)),
+        &profile_cookie,
     )))
 }
 
@@ -4251,12 +4272,20 @@ fn rules_from_log(app: &Arc<App>, sample: &crate::stats::Sample<'_>) {
     let Some((host_id, inspect)) = app.hosts.route_for(sample.host) else {
         return;
     };
-    // The cookie in the log is a claim until the signature is checked: an id this installation
-    // did not sign names nobody, so a forged header cannot get a stranger banned.
-    let profile = sample
-        .vid
-        .and_then(|value| app.signer.verify(value))
-        .unwrap_or_default();
+    // The cookie in the log is a claim until the signature is checked against the client: an id
+    // this installation did not sign (or one issued to another address or browser) names
+    // nobody, so a forged header cannot get a stranger counted, challenged or banned.
+    let binding = crate::profile::binding(ip, sample.agent.unwrap_or(""));
+    let (valid, copied) = verified_visitor(app, sample.vid, &binding);
+    if let Some(id) = &copied {
+        warn!(
+            visitor = %id,
+            ip = %ip,
+            host = %host_id,
+            "visitor cookie presented from another client (in the log): ignored"
+        );
+    }
+    let profile = valid.unwrap_or_default();
     let info = crate::rules::RequestInfo {
         host_id: &host_id,
         method,
@@ -4274,35 +4303,19 @@ fn rules_from_log(app: &Arc<App>, sample: &crate::stats::Sample<'_>) {
             .hosts
             .get(&host_id)
             .is_some_and(|host| app.access.resolve(&host).needs_auth());
-    if let Some(placed) = app
+    if let Some(ban) = app
         .rules
         .observe_log(&info, sample.status, inspect, access_auth)
     {
-        match &placed {
-            // The kernel, Cloudflare and the feed speak addresses: a profile ban cannot leave
-            // this host, and pretending otherwise would block an innocent NAT at the edge.
-            crate::rules::Placed::Ip(ban) => {
-                warn!(
-                    ip = %ban.ip,
-                    rule = %ban.rule_name,
-                    until_ms = ban.until_ms,
-                    "IP banned by the rules (from the log)"
-                );
-                app.notify.dispatch(crate::notify::Event::ban(ban));
-                app.kernel_ban(ban);
-                app.cloudflare.mark_dirty();
-            }
-            crate::rules::Placed::Profile(ban) => {
-                warn!(
-                    profile = %ban.id,
-                    host = %ban.host_id,
-                    rule = %ban.rule_name,
-                    until_ms = ban.until_ms,
-                    "visitor banned by the rules (from the log)"
-                );
-                app.notify.dispatch(crate::notify::Event::profile_ban(ban));
-            }
-        }
+        warn!(
+            ip = %ban.ip,
+            rule = %ban.rule_name,
+            until_ms = ban.until_ms,
+            "IP banned by the rules (from the log)"
+        );
+        app.notify.dispatch(crate::notify::Event::ban(&ban));
+        app.kernel_ban(&ban);
+        app.cloudflare.mark_dirty();
     }
 }
 
@@ -4323,7 +4336,10 @@ fn log_samples(
             method: entry.method,
             path: entry.path,
             query: entry.query,
-            profile: app.signer.verify(&entry.vid).unwrap_or_default(),
+            profile: {
+                let binding = crate::profile::binding(&entry.ip, &entry.agent);
+                app.signer.verify(&entry.vid, &binding).unwrap_or_default()
+            },
             client_ip: entry.ip,
             agent: entry.agent,
             status: Some(entry.status),
@@ -4760,12 +4776,14 @@ async fn bans_loop(app: Arc<App>) {
             continue;
         }
         let ips: Vec<String> = app.rules.bans().into_iter().map(|ban| ban.ip).collect();
-        let profiles = app.rules.profile_ids();
         let challenges = app.rules.challenged_ips();
+        let challenged_vids = app.rules.challenged_vids();
         let count = ips.len();
         let nginx = app.nginx.clone();
-        match tokio::task::spawn_blocking(move || nginx.apply_bans(&ips, &profiles, &challenges))
-            .await
+        match tokio::task::spawn_blocking(move || {
+            nginx.apply_bans(&ips, &challenges, &challenged_vids)
+        })
+        .await
         {
             Ok(Ok(Some(state))) => {
                 reloads.push(Instant::now());

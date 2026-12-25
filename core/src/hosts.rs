@@ -295,8 +295,8 @@ impl ClientTls {
 /// Who may reach the host, by the country of the client address.
 ///
 /// `Allow` fails closed — an address the table does not cover is outside the list — and `Block`
-/// fails open. The action decides what the visitor gets: a plain `403`, or the same challenge the
-/// per-visitor bans use, which is cheaper to explain to a person than a wall.
+/// fails open. The action decides what the visitor gets: a plain `403`, or the same proof-of-work
+/// challenge the ban ladder uses, which is cheaper to explain to a person than a wall.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CountryPolicy {
     #[serde(default)]
@@ -415,22 +415,33 @@ pub fn normalize_countries(policy: &mut CountryPolicy) {
 
 /// What a ban does on this host, step by strike. The ladder lives on the host, not on each rule:
 /// a rule only says *when* a ban is earned, and the host decides *what* the punishment is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BanStep {
-    /// Ask the address for the proof-of-work challenge instead of banning it.
+    /// Ask the visitor for the proof-of-work challenge instead of banning it.
     Challenge,
-    /// Ban the visitor's signed cookie (`guaita_vid`).
-    Profile,
-    /// Ban the address.
+    /// Ban the address. Optional: a ladder of challenges never cuts the address at all.
     Ip,
+}
+
+impl<'de> Deserialize<'de> for BanStep {
+    /// A stored `profile` step (the retired ban-by-cookie) and anything unknown become the
+    /// challenge: an installation that upgrades never starts cutting addresses by surprise.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Ok(if value.eq_ignore_ascii_case("ip") {
+            BanStep::Ip
+        } else {
+            BanStep::Challenge
+        })
+    }
 }
 
 /// How many steps a host ladder carries (1st, 2nd and 3rd+ offence).
 pub const BAN_STEPS: usize = 3;
 
 pub fn default_ban_steps() -> Vec<BanStep> {
-    vec![BanStep::Challenge, BanStep::Profile, BanStep::Ip]
+    vec![BanStep::Challenge, BanStep::Challenge, BanStep::Ip]
 }
 
 /// Keeps exactly three steps: truncates, and pads a short list with its last step so
@@ -518,7 +529,7 @@ pub struct Host {
     /// live in the same host: they are rendered in order and the first cut wins.
     #[serde(default, deserialize_with = "one_or_many_countries")]
     pub countries: Vec<CountryPolicy>,
-    /// What a ban does on this host, step by strike: challenge, visitor ban or address ban.
+    /// What a ban does on this host, step by strike: challenge or address ban.
     #[serde(default = "default_ban_steps")]
     pub ban_steps: Vec<BanStep>,
     /// Published through Cloudflare Tunnel: nginx serves it over plain HTTP and Cloudflare adds
@@ -1798,7 +1809,7 @@ mod tests {
         normalize_ban_steps(&mut steps);
         assert_eq!(
             steps,
-            vec![BanStep::Challenge, BanStep::Profile, BanStep::Ip]
+            vec![BanStep::Challenge, BanStep::Challenge, BanStep::Ip]
         );
 
         let mut steps = vec![BanStep::Challenge];
@@ -1808,21 +1819,26 @@ mod tests {
             vec![BanStep::Challenge, BanStep::Challenge, BanStep::Challenge]
         );
 
-        let mut steps = vec![
-            BanStep::Challenge,
-            BanStep::Profile,
-            BanStep::Profile,
-            BanStep::Ip,
-        ];
+        let mut steps = vec![BanStep::Challenge, BanStep::Ip, BanStep::Ip, BanStep::Ip];
         normalize_ban_steps(&mut steps);
         assert_eq!(steps.len(), 3);
-        assert_eq!(steps[2], BanStep::Profile);
+        assert_eq!(steps[2], BanStep::Ip);
 
         let json = r#"{"hostname":"a.local","upstream":"http://127.0.0.1:3000"}"#;
         let host: Host = serde_json::from_str(json).expect("host");
         assert_eq!(
             host.ban_steps,
-            vec![BanStep::Challenge, BanStep::Profile, BanStep::Ip]
+            vec![BanStep::Challenge, BanStep::Challenge, BanStep::Ip]
+        );
+
+        // A ladder saved before the visitor step was retired: the old step is a challenge now,
+        // never an address ban by surprise.
+        let json = r#"{"hostname":"a.local","upstream":"http://127.0.0.1:3000",
+            "ban_steps":["challenge","profile","ip"]}"#;
+        let host: Host = serde_json::from_str(json).expect("host");
+        assert_eq!(
+            host.ban_steps,
+            vec![BanStep::Challenge, BanStep::Challenge, BanStep::Ip]
         );
     }
 
