@@ -362,7 +362,7 @@ pub fn render(bans: &[Ban], format: Format, set: &str, now_ms: u64) -> String {
             out.push_str("# guaita ban feed — pipe into `nft -f -`\n");
             out.push_str("add table inet guaita_bans\n");
             out.push_str(&format!(
-                "add set inet guaita_bans {set} {{ type ipv4_addr; flags timeout; }}\n"
+                "add set inet guaita_bans {set} {{ type ipv4_addr; flags interval, timeout; }}\n"
             ));
             out.push_str(&format!("flush set inet guaita_bans {set}\n"));
             if !v4.is_empty() {
@@ -373,7 +373,7 @@ pub fn render(bans: &[Ban], format: Format, set: &str, now_ms: u64) -> String {
             }
             if !v6rows.is_empty() {
                 out.push_str(&format!(
-                    "add set inet guaita_bans {} {{ type ipv6_addr; flags timeout; }}\n",
+                    "add set inet guaita_bans {} {{ type ipv6_addr; flags interval, timeout; }}\n",
                     v6(set)
                 ));
                 out.push_str(&format!("flush set inet guaita_bans {}\n", v6(set)));
@@ -545,7 +545,9 @@ mod tests {
         assert_eq!(ipset, "add guaita_banned 203.0.113.5 timeout 3000\n");
 
         let nft = render(&bans, Format::Nft, "bans", 600_000);
-        assert!(nft.contains("add set inet guaita_bans bans { type ipv4_addr; flags timeout; }"));
+        assert!(nft.contains(
+            "add set inet guaita_bans bans { type ipv4_addr; flags interval, timeout; }"
+        ));
         assert!(nft.contains("flush set inet guaita_bans bans"));
         assert!(nft.contains("add element inet guaita_bans bans { 203.0.113.5 timeout 3000s }"));
 

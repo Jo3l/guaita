@@ -70,6 +70,18 @@ pub struct StreamProxy {
     /// Sends `PROXY protocol` to the backend (HAProxy and some SMTP servers expect it…).
     #[serde(default)]
     pub proxy_protocol: bool,
+    /// Networks allowed to open the port. Empty = everyone (subject to `deny`).
+    #[serde(default)]
+    pub allow: Vec<String>,
+    /// Networks refused on the port.
+    #[serde(default)]
+    pub deny: Vec<String>,
+    /// Maximum simultaneous connections per address (IPv6 per /64); 0 = unlimited.
+    #[serde(default)]
+    pub limit_conn: u32,
+    /// Country policies in layer 4: matching connections are closed without an HTTP answer.
+    #[serde(default)]
+    pub countries: Vec<crate::hosts::CountryPolicy>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -142,6 +154,23 @@ impl StreamStore {
             return Err(format!("the name cannot exceed {MAX_NAME} characters"));
         }
         item.targets = clean_targets(&item.targets)?;
+        item.allow = clean_networks("allow", &item.allow)?;
+        item.deny = clean_networks("deny", &item.deny)?;
+        if item.limit_conn > 100_000 {
+            return Err("the connection limit cannot exceed 100000".into());
+        }
+        if item.countries.len() > crate::hosts::MAX_COUNTRY_POLICIES {
+            return Err(format!(
+                "at most {} country policies",
+                crate::hosts::MAX_COUNTRY_POLICIES
+            ));
+        }
+        for policy in &mut item.countries {
+            crate::hosts::normalize_countries(policy);
+            if policy.active() && policy.list.len() > 64 {
+                return Err("a country policy cannot list more than 64 codes".into());
+            }
+        }
         if item.targets.is_empty() {
             return Err("at least one target is required".into());
         }
@@ -217,6 +246,39 @@ fn validate_port(port: u16, reserved: &[u16]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Networks (address or CIDR) for the layer 4 access rules. `/0` would switch the rule off.
+fn clean_networks(field: &str, raw: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in raw {
+        let text = entry.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let parsed: Result<String, String> = if let Some((addr, bits)) = text.split_once('/') {
+            match addr.parse::<std::net::IpAddr>() {
+                Ok(ip) => {
+                    let max = if ip.is_ipv4() { 32 } else { 128 };
+                    bits.parse::<u8>()
+                        .ok()
+                        .filter(|bits| *bits > 0 && *bits <= max)
+                        .map(|bits| format!("{addr}/{bits}"))
+                        .ok_or_else(|| format!("{field}: \"{text}\" is not a valid network"))
+                }
+                Err(_) => Err(format!("{field}: \"{text}\" is not a valid network")),
+            }
+        } else if text.parse::<std::net::IpAddr>().is_ok() {
+            Ok(text.to_string())
+        } else {
+            Err(format!("{field}: \"{text}\" is not an IP address"))
+        };
+        let value = parsed?;
+        if !out.contains(&value) {
+            out.push(value);
+        }
+    }
+    Ok(out)
 }
 
 /// `host:port`, IPv6 in brackets and no spaces.
@@ -310,6 +372,10 @@ mod tests {
             targets: targets.iter().map(|t| t.to_string()).collect(),
             balance: StreamBalance::RoundRobin,
             proxy_protocol: false,
+            allow: vec![],
+            deny: vec![],
+            limit_conn: 0,
+            countries: vec![],
             enabled: true,
             created_at_ms: 0,
         }
@@ -359,6 +425,33 @@ mod tests {
         assert!(!valid_target("10.0.0.5:0"));
         assert!(!valid_target("10.0.0.5:5432; return 200"));
         assert!(!valid_target("[zzzz]:1"));
+    }
+
+    #[test]
+    fn layer4_rules_are_validated_and_normalised() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StreamStore::load(&dir.path().join("streams.json"));
+        let mut item = proxy(2222, &["10.0.0.5:22"]);
+        item.allow = vec!["10.0.0.0/8".into(), "192.168.1.0/24".into()];
+        item.deny = vec!["10.0.0.9".into()];
+        item.limit_conn = 4;
+        item.countries = vec![crate::hosts::CountryPolicy {
+            mode: crate::hosts::CountryMode::Block,
+            list: vec![" ru ".into()],
+            action: crate::hosts::CountryAction::Block,
+        }];
+        let saved = store.upsert(item, &[]).expect("saved");
+        assert_eq!(saved.allow, vec!["10.0.0.0/8", "192.168.1.0/24"]);
+        assert_eq!(saved.countries[0].list, vec!["RU"]);
+
+        let mut bad = proxy(2223, &["10.0.0.5:22"]);
+        bad.deny = vec!["0.0.0.0/0".into()];
+        assert!(store.upsert(bad.clone(), &[]).is_err());
+        bad.deny = vec!["not-a-network".into()];
+        assert!(store.upsert(bad.clone(), &[]).is_err());
+        bad.deny = vec![];
+        bad.limit_conn = 200_000;
+        assert!(store.upsert(bad, &[]).is_err());
     }
 
     #[test]

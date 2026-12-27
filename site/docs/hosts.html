@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Hosts: targets, balancing and settings — Guaita docs</title>
-  <meta name="description" content="Per-host settings explained: upstreams, weights and backup, response modes, origin and forwarded-host policy, rate limits, access and custom locations.">
+  <meta name="description" content="Per-host settings explained: upstreams, weights and backup, app presets and connection test, response modes, security headers, origin and forwarded-host policy, rate limits, access and custom locations.">
   <link rel="canonical" href="https://jo3l.github.io/guaita/docs/hosts.html">
   <meta name="theme-color" content="#0b1220">
   <script>
@@ -27,7 +27,7 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Guaita">
   <meta property="og:title" content="Hosts: targets, balancing and settings — Guaita docs">
-  <meta property="og:description" content="Per-host settings explained: upstreams, weights and backup, response modes, origin and forwarded-host policy, rate limits, access and custom locations.">
+  <meta property="og:description" content="Per-host settings explained: upstreams, weights and backup, app presets and connection test, response modes, security headers, origin and forwarded-host policy, rate limits, access and custom locations.">
   <meta property="og:url" content="https://jo3l.github.io/guaita/docs/hosts.html">
   <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
   <meta property="og:image:width" content="1200">
@@ -35,7 +35,7 @@
   <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Hosts: targets, balancing and settings — Guaita docs">
-  <meta name="twitter:description" content="Per-host settings explained: upstreams, weights and backup, response modes, origin and forwarded-host policy, rate limits, access and custom locations.">
+  <meta name="twitter:description" content="Per-host settings explained: upstreams, weights and backup, app presets and connection test, response modes, security headers, origin and forwarded-host policy, rate limits, access and custom locations.">
   <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
   <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" sizes="any">
@@ -292,6 +292,18 @@ add_header X-Served-By guaita always;</code></pre>
       </div>
     </article>
   </div>
+<section>
+      <h2 id="hardening">Hardening and extras</h2>
+      <ul>
+        <li><strong>App presets and Test connection</strong>: pick an app to fill scheme and port; the button checks TCP reachability of the first target.</li>
+        <li><strong>Security headers</strong>: per-host bundle (<code>X-Content-Type-Options</code>, <code>Referrer-Policy</code>, <code>X-Frame-Options</code>, <code>Permissions-Policy</code>, <code>Cross-Origin-Opener-Policy</code>), hiding <code>Server</code> and <code>X-Powered-By</code>; a custom header of the same name wins.</li>
+        <li><strong>HSTS</strong> can add <code>includeSubDomains</code>.</li>
+        <li><strong>Private paths</strong>: custom locations can be <em>proxy</em>, <em>LAN only</em> (allow loopback/private ranges, deny all) or <em>denied</em> (404/403 without reaching the app).</li>
+        <li><strong>Blocked AS numbers</strong>: refuse visitors by network (needs the DB-IP ASN database); inspected hosts cut immediately, Fast hosts ban the address from the traffic log. Rules can also match <code>asn</code> and <code>asn_class</code>.</li>
+        <li><strong>Country policies</strong> accept a <code>drop</code> action (444) besides block/challenge.</li>
+        <li><strong>Upstream checks</strong>: two failures out of three 30 s TCP probes mark the target down and raise a <code>service_down</code> notification through the watchdog; the host list tags it.</li>
+      </ul>
+    </section>
 </main>
 <footer class="site-footer">
   <div class="wrap">

@@ -136,6 +136,8 @@
   "host_id": "app-example-com",
   "when": {
     "method": "",
+  "asn": "",
+  "asn_class": "",
     "path": "(?i)^/api/v[0-9]+/(admin|debug)",
     "query": "",
     "agent": "",
@@ -155,7 +157,7 @@
         <table>
           <thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
           <tbody>
-            <tr><td><code>when</code></td><td>Empty means "does not constrain this". <code>path</code>, <code>query</code> and <code>agent</code> are regular expressions; <code>method</code> is an exact match; <code>status</code> is a list of response codes, for rules that only make sense after the upstream answered.</td></tr>
+            <tr><td><code>when</code></td><td>Empty means "does not constrain this". <code>path</code>, <code>query</code> and <code>agent</code> are regular expressions; <code>method</code> is an exact match; <code>asn</code> is an AS number or <code>|</code>-separated list and <code>asn_class</code> is <code>hosting</code> or <code>other</code> (from the ASN database); <code>status</code> is a list of response codes, for rules that only make sense after the upstream answered.</td></tr>
             <tr><td><code>threshold</code> and <code>window_s</code></td><td>When <code>threshold</code> is above zero the rule counts matches inside the window before acting. With both at zero it acts on the first match: an attribute rule.</td></tr>
             <tr><td><code>host_id</code></td><td>Empty binds the rule to every inspected host; otherwise it applies to one.</td></tr>
             <tr><td><code>dry_run</code></td><td>Evaluate and record the match, take no action. There is a global switch too, which covers every rule at once.</td></tr>

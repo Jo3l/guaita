@@ -377,7 +377,7 @@ fn describe_error(status: u16, value: &serde_json::Value) -> String {
 /// Private, loopback and unparsable addresses never go to Cloudflare: every visitor behind that
 /// range would be blocked at the edge.
 fn is_public(ip: &str) -> bool {
-    ip.trim().parse::<std::net::IpAddr>().is_ok() && !crate::rules::is_allowlisted(ip.trim())
+    crate::rules::normalize_community_target(ip).is_ok()
 }
 
 fn now_ms() -> u64 {

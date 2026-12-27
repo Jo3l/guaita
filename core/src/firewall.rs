@@ -289,8 +289,8 @@ impl FirewallStore {
         }
         let script = format!(
             "table inet {TABLE} {{\n\
-             \tset {SET4} {{ type ipv4_addr; flags timeout; }}\n\
-             \tset {SET6} {{ type ipv6_addr; flags timeout; }}\n\
+             \tset {SET4} {{ type ipv4_addr; flags interval, timeout; }}\n\
+             \tset {SET6} {{ type ipv6_addr; flags interval, timeout; }}\n\
              \tchain {CHAIN} {{ type filter hook input priority -10; policy accept; }}\n\
              }}\n"
         );
@@ -356,17 +356,13 @@ impl FirewallStore {
 /// `(set, ip)` for a public address; `None` when it is private, loopback or unparsable, because a
 /// kernel ban there would cut the LAN or the operator.
 fn public_entry(ip: &str) -> Option<(&'static str, String)> {
-    let trimmed = ip.trim();
-    if trimmed.parse::<std::net::IpAddr>().is_err() {
-        return None;
-    }
-    if crate::rules::is_allowlisted(trimmed) {
-        return None;
-    }
-    if trimmed.contains(':') {
-        Some((SET6, trimmed.to_string()))
+    // Accepts an address, an IPv6 /64 and a community CIDR prefix; rejects anything private,
+    // loopback, reserved or so wide that a kernel ban would cut the LAN or the internet itself.
+    let target = crate::rules::normalize_community_target(ip).ok()?;
+    if target.contains(':') {
+        Some((SET6, target))
     } else {
-        Some((SET4, trimmed.to_string()))
+        Some((SET4, target))
     }
 }
 
@@ -511,7 +507,7 @@ mod tests {
         );
         assert!(text.contains("flush set inet guaita banned4"), "{text}");
         assert!(text.contains("203.0.113.5 timeout"), "{text}");
-        assert!(text.contains("2001:db8::1 timeout"), "{text}");
+        assert!(text.contains("2001:db8::/64 timeout"), "{text}");
         assert!(!text.contains("192.168.1.10"), "{text}");
         // The administration port is never in the rules.
         assert!(!text.contains("8090"), "{text}");

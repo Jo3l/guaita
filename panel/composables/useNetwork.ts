@@ -25,6 +25,10 @@ export function useNetwork() {
       tailscale: patch.tailscale ?? current?.tailscale ?? [],
       hosts_port: patch.hosts_port ?? current?.hosts_port ?? 0,
       https_port: patch.https_port ?? current?.https_port ?? 0,
+      never_block: patch.never_block ?? current?.never_block ?? [],
+      trusted_proxies: patch.trusted_proxies ?? current?.trusted_proxies ?? [],
+      hidden_addresses: patch.hidden_addresses ?? current?.hidden_addresses ?? [],
+      gateway_as_lan: patch.gateway_as_lan ?? current?.gateway_as_lan ?? false,
     };
     const res = await apiFetch("/admin/api/system/network", {
       method: "PUT",

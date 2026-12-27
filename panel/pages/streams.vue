@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Layer 4 proxies: TCP/UDP without looking at HTTP (databases, SSH, DNS, mail…).
 import type { StreamBalance, StreamOverview, StreamProtocol, StreamProxy } from "~/types/streams";
+import type { CountryAction, CountryMode } from "~/types/hosts";
+import type { CountryDraft } from "~/components/HostCountryRow.vue";
 
 const { t } = useI18n();
 
@@ -20,9 +22,26 @@ const draft = ref({
   targets: [] as string[],
   balance: "round_robin" as StreamBalance,
   proxy_protocol: false,
+  allow: [] as string[],
+  deny: [] as string[],
+  limit_conn: 0,
+  countries: [] as CountryDraft[],
   enabled: true,
 });
 const saving = ref(false);
+
+function parseCountryCodes(value: string): string[] {
+  return [...new Set(value.split(/[\s,;]+/).map((code) => code.trim().toUpperCase()).filter((code) => code.length === 2))];
+}
+
+function addCountry() {
+  if (draft.value.countries.length >= 8) return;
+  draft.value.countries.push({ mode: "block", action: "block", text: "" });
+}
+
+function removeCountry(index: number) {
+  draft.value.countries.splice(index, 1);
+}
 
 const toRemove = ref<StreamProxy | null>(null);
 const removing = ref(false);
@@ -76,6 +95,14 @@ function open(item: StreamProxy | null) {
     targets: [...(item?.targets ?? [])],
     balance: item?.balance ?? "round_robin",
     proxy_protocol: item?.proxy_protocol ?? false,
+    allow: [...(item?.allow ?? [])],
+    deny: [...(item?.deny ?? [])],
+    limit_conn: item?.limit_conn ?? 0,
+    countries: (item?.countries ?? []).map((policy) => ({
+      mode: policy.mode as CountryMode,
+      action: policy.action as CountryAction,
+      text: policy.list.join(", "),
+    })),
     enabled: item?.enabled ?? true,
   };
   error.value = null;
@@ -100,6 +127,14 @@ async function save() {
       targets: draft.value.targets,
       balance: draft.value.balance,
       proxy_protocol: draft.value.proxy_protocol,
+      allow: [...draft.value.allow],
+      deny: [...draft.value.deny],
+      limit_conn: Number(draft.value.limit_conn) || 0,
+      countries: draft.value.countries.map((policy) => ({
+        mode: policy.mode,
+        list: parseCountryCodes(policy.text),
+        action: policy.action,
+      })),
       enabled: draft.value.enabled,
     });
     if (editing.value) {
@@ -177,6 +212,12 @@ onMounted(() => void load());
         <template #cell-name="{ row }">
           <span class="mdi mdi-transit-connection-variant lead" />
           <strong>{{ row.name }}</strong>
+          <STag
+            v-if="row.probe && !row.probe.ok"
+            variant="danger"
+            class="ml"
+            :title="row.probe.last_error ?? ''"
+          >{{ $t("streams.probeDown") }}</STag>
         </template>
         <template #cell-listen="{ row }">
           <span class="mono">{{ row.listen_port }}</span>
@@ -253,6 +294,41 @@ onMounted(() => void load());
         </div>
         <p class="muted small">{{ $t("streams.fProxyProtocolHelp") }}</p>
 
+        <SFormItem :label="$t('streams.fAllow')">
+          <STagsInput v-model="draft.allow" placeholder="10.0.0.0/8" />
+        </SFormItem>
+        <p class="muted small">{{ $t("streams.fAllowHelp") }}</p>
+
+        <SFormItem :label="$t('streams.fDeny')">
+          <STagsInput v-model="draft.deny" placeholder="203.0.113.7" />
+        </SFormItem>
+        <p class="muted small">{{ $t("streams.fDenyHelp") }}</p>
+
+        <SFormItem :label="$t('streams.fLimitConn')">
+          <SInputNumber v-model="draft.limit_conn" :min="0" :max="100000" />
+        </SFormItem>
+        <p class="muted small">{{ $t("streams.fLimitConnHelp") }}</p>
+
+        <div class="form-item">
+          <span class="form-label">{{ $t("streams.fCountries") }}</span>
+          <div v-for="(policy, index) in draft.countries" :key="index" class="country-line">
+            <HostCountryRow
+              :model-value="policy"
+              :removable="draft.countries.length > 1"
+              @update:model-value="draft.countries[index] = $event"
+              @remove="removeCountry(index)"
+            />
+          </div>
+          <SButton
+            size="sm"
+            icon="mdi-plus"
+            :label="$t('streams.fAddCountry')"
+            :disabled="draft.countries.length >= 8"
+            @click="addCountry"
+          />
+        </div>
+        <p class="muted small">{{ $t("streams.fCountriesHelp") }}</p>
+
         <div class="footer">
           <SButton :label="$t('common.cancel')" @click="editorOpen = false" />
           <SButton
@@ -287,4 +363,5 @@ onMounted(() => void load());
 .form { display: grid; gap: 10px; }
 .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
 .footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.country-line { margin-bottom: 6px; }
 </style>

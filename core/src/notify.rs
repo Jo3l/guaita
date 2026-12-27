@@ -30,7 +30,15 @@ type HttpsClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, Full<Byte
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 /// Everything a channel can subscribe to; `test` is the panel's button.
-pub const EVENTS: [&str; 6] = ["ban", "cert", "tunnel", "nginx", "disk", "test"];
+pub const EVENTS: [&str; 7] = [
+    "ban",
+    "cert",
+    "tunnel",
+    "nginx",
+    "disk",
+    "service_down",
+    "test",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

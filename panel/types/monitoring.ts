@@ -21,14 +21,12 @@ export type GeoData = {
 };
 
 export type GeoIpStatus = {
-  configured: boolean;
-  key_hint: string;
   enabled: boolean;
-  city_present: boolean;
+  country_present: boolean;
   asn_present: boolean;
-  city_build_ms: number | null;
+  country_build_ms: number | null;
   asn_build_ms: number | null;
-  city_bytes: number;
+  country_bytes: number;
   asn_bytes: number;
   downloading: boolean;
   last_error: string | null;

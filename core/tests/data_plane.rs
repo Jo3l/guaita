@@ -83,6 +83,7 @@ async fn start_core_as(
         panel_port: 13000,
         panel_dir: None,
         data_dir: dir.path().to_path_buf(),
+        dbip_base: Some("http://127.0.0.1:1/test".to_string()),
         hosts_path,
         conf_path: dir.path().join("nginx.conf"),
         auth_path: dir.path().join("auth.json"),
@@ -3221,8 +3222,9 @@ async fn la_api_gestiona_las_acciones_por_host() {
         query: "",
         client_ip: "203.0.113.70",
         user_agent: "curl/8",
-
         profile: "",
+        asn: None,
+        asn_class: "",
     };
     assert_eq!(app.rules().check_request(&info), Decision::Pass);
 
@@ -4017,23 +4019,16 @@ async fn muted_ips_and_the_structured_logs_endpoints_answer() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // GeoLite2 is optional and off until a license key is saved; nothing touches the network.
+    // DB-IP Lite needs no account: status reports the databases and a download can be asked for.
     let (status, payload) = api_json(api, Method::GET, "/api/system/geoip", &cookie, None).await;
     assert_eq!(status, StatusCode::OK, "{payload}");
-    assert_eq!(payload["geoip"]["configured"], false);
     assert_eq!(payload["geoip"]["enabled"], false);
+    assert_eq!(payload["geoip"]["country_present"], false);
+    assert_eq!(payload["geoip"]["asn_present"], false);
+    assert!(payload["geoip"].get("configured").is_none());
     let (status, payload) =
         api_json(api, Method::POST, "/api/system/geoip/update", &cookie, None).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
-    let (status, payload) = api_json(
-        api,
-        Method::PUT,
-        "/api/system/geoip",
-        &cookie,
-        Some(serde_json::json!({ "license_key": "bad key!" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+    assert_eq!(status, StatusCode::OK, "{payload}");
     let (status, payload) = api_json(
         api,
         Method::GET,

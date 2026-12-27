@@ -114,12 +114,25 @@ const portsSaved = ref(false);
 const portsError = ref<string | null>(null);
 const portForm = ref({ http: 80, https: 443 });
 
+const guardsSaving = ref(false);
+const guardsError = ref<string | null>(null);
+const guardForm = reactive({
+  never_block: [] as string[],
+  trusted_proxies: [] as string[],
+  hidden_addresses: [] as string[],
+  gateway_as_lan: false,
+});
+
 watch(
   () => state.value,
   (snapshot) => {
     if (!snapshot) return;
     portForm.value.http = snapshot.hosts_port;
     portForm.value.https = snapshot.https_port;
+    guardForm.never_block = [...(snapshot.prefs.never_block ?? [])];
+    guardForm.trusted_proxies = [...(snapshot.prefs.trusted_proxies ?? [])];
+    guardForm.hidden_addresses = [...(snapshot.prefs.hidden_addresses ?? [])];
+    guardForm.gateway_as_lan = snapshot.prefs.gateway_as_lan ?? false;
   },
   { immediate: true },
 );
@@ -337,6 +350,25 @@ async function savePorts() {
     });
   } finally {
     portsSaving.value = false;
+  }
+}
+
+async function saveGuards() {
+  guardsError.value = null;
+  guardsSaving.value = true;
+  try {
+    await save({
+      never_block: [...guardForm.never_block],
+      trusted_proxies: [...guardForm.trusted_proxies],
+      hidden_addresses: [...guardForm.hidden_addresses],
+      gateway_as_lan: guardForm.gateway_as_lan,
+    });
+  } catch (err) {
+    guardsError.value = t("networking.saveError", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    guardsSaving.value = false;
   }
 }
 
@@ -591,6 +623,45 @@ onMounted(() => {
 
       <p class="muted small">{{ $t("networking.tunnelRouteHelp", { port: state?.hosts_port ?? 80 }) }}</p>
       <p class="muted small">{{ $t("networking.tunnelCertNote") }}</p>
+    </AppPanel>
+
+    <AppPanel :title="$t('networking.guardsTitle')" :subtitle="$t('networking.guardsSub')">
+      <SAlert v-if="guardsError" variant="error" closable class="block-alert">{{ guardsError }}</SAlert>
+      <SAlert v-if="state?.hidden_traffic" variant="warning" class="block-alert">
+        {{ $t("networking.hiddenTraffic", { ip: state.hidden_traffic.ip, requests: state.hidden_traffic.requests }) }}
+      </SAlert>
+      <p v-if="state?.gateways?.length" class="muted small">
+        {{ $t("networking.gatewaysDetected", { list: state.gateways.join(", ") }) }}
+      </p>
+
+      <SFormItem :label="$t('networking.neverBlock')">
+        <STagsInput v-model="guardForm.never_block" placeholder="203.0.113.7" />
+      </SFormItem>
+      <p class="muted small">{{ $t("networking.neverBlockHelp") }}</p>
+
+      <SFormItem :label="$t('networking.trustedProxies')">
+        <STagsInput v-model="guardForm.trusted_proxies" placeholder="172.18.0.2" />
+      </SFormItem>
+      <p class="muted small">{{ $t("networking.trustedProxiesHelp") }}</p>
+
+      <SFormItem :label="$t('networking.hiddenAddresses')">
+        <STagsInput v-model="guardForm.hidden_addresses" placeholder="192.168.1.1" />
+      </SFormItem>
+      <p class="muted small">{{ $t("networking.hiddenAddressesHelp") }}</p>
+
+      <SFormItem :label="$t('networking.gatewayAsLan')">
+        <SSwitch v-model="guardForm.gateway_as_lan" />
+      </SFormItem>
+      <p class="muted small">{{ $t("networking.gatewayAsLanHelp") }}</p>
+
+      <SButton
+        size="sm"
+        variant="primary"
+        icon="mdi-content-save"
+        :label="$t('common.save')"
+        :loading="guardsSaving"
+        @click="saveGuards"
+      />
     </AppPanel>
 
     <AppPanel :title="$t('networking.tailscaleTitle')" :subtitle="$t('networking.tailscaleSub')">

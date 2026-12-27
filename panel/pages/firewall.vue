@@ -657,7 +657,7 @@ onBeforeUnmount(() => {
             @update:model-value="setListMode(source, String($event))"
           />
           <SInput
-            v-if="source.kind !== 'text'"
+            v-if="source.kind !== 'text' && source.kind !== 'spamhaus'"
             :model-value="String(source.threshold)"
             class="threshold"
             @update:model-value="setListThreshold(source, Number($event) || 0)"

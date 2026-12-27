@@ -614,8 +614,8 @@ pub struct MapIpEntry {
     pub first_ts: Option<u64>,
     pub last_ts: Option<u64>,
     pub last: Option<MapLastRequest>,
-    /// Filled when the core has the GeoLite2 databases; the panel still resolves through
-    /// `/api/system/geoip/lookup` or ipwho.is when it is empty.
+    /// Filled when the core has the location data; the panel resolves through
+    /// `/api/system/geoip/lookup`.
     pub geo: Option<crate::geoip::GeoData>,
 }
 
@@ -632,7 +632,7 @@ pub struct MapResponse {
 }
 
 /// One request combination for the Traffic flow diagram. The panel resolves the address to a
-/// country and ASN (GeoLite2 or ipwho.is) and ranks the top five per dimension.
+/// country and ASN through the core's location data and ranks the top five per dimension.
 #[derive(Debug, Clone, Serialize)]
 pub struct TrafficFlowCell {
     pub ip: String,
@@ -1509,8 +1509,26 @@ fn status_class(status: u16) -> &'static str {
 }
 
 impl TrafficStats {
+    /// How many requests in the recent ring came from a hidden gateway (Docker's bridge or the
+    /// router). Returns the busiest one, or `None` when traffic arrives with real addresses.
+    pub fn hidden_traffic(&self) -> Option<(String, u64)> {
+        let recent = self.recent.lock().ok()?;
+        let mut counts: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
+        for entry in &recent.entries {
+            if let Ok(addr) = entry.ip.parse::<std::net::IpAddr>()
+                && crate::net::is_hidden_gateway(addr)
+            {
+                *counts.entry(entry.ip.as_str()).or_default() += 1;
+            }
+        }
+        counts
+            .into_iter()
+            .max_by_key(|(_, count)| *count)
+            .map(|(ip, count)| (ip.to_string(), count))
+    }
+
     /// Everything the map needs from the recent request ring, grouped by address. The panel
-    /// locates each address (GeoLite2 or ipwho.is) and folds them into locations; muted
+    /// locates each address through the core's location data and folds them into locations; muted
     /// addresses are hidden like in the busiest-IP ranking.
     pub fn traffic_map(&self, hours: i64, host: Option<&str>, muted: &MutedStore) -> MapResponse {
         let hours = hours.clamp(1, 24);
@@ -3126,21 +3144,18 @@ mod tests {
         let geo_dir = dir.path().join("geoip");
         std::fs::create_dir_all(&geo_dir).expect("geo dir");
         if let Some(bytes) = city {
-            std::fs::write(geo_dir.join("GeoLite2-City.mmdb"), bytes).expect("city");
+            std::fs::write(geo_dir.join("dbip-country-lite.mmdb"), bytes).expect("country");
         }
         if let Some(bytes) = asn {
-            std::fs::write(geo_dir.join("GeoLite2-ASN.mmdb"), bytes).expect("asn");
+            std::fs::write(geo_dir.join("dbip-asn-lite.mmdb"), bytes).expect("asn");
         }
-        let store = crate::geoip::GeoIpStore::load(
-            &geo_dir,
-            &dir.path().join("geoip.json"),
-            Some("http://127.0.0.1:1/test".into()),
-        );
+        let store =
+            crate::geoip::GeoIpStore::load(&geo_dir, Some("http://127.0.0.1:1/test".into()));
         (dir, Arc::new(store))
     }
 
     #[test]
-    fn geolite2_enriches_requests_and_the_geolocation_ranking() {
+    fn location_data_enriches_requests_and_the_geolocation_ranking() {
         let city = include_bytes!("../tests/fixtures/GeoIP2-City-Test.mmdb");
         let asn = include_bytes!("../tests/fixtures/GeoLite2-ASN-Test.mmdb");
         let (_guard, geo) = geo_store(Some(city), Some(asn));
@@ -3164,7 +3179,10 @@ mod tests {
         assert!(monitor.geo_enabled);
         assert_eq!(monitor.top_countries[0].name, "US");
         assert_eq!(monitor.top_countries[0].count, 1);
-        assert!(monitor.top_cities[0].name.starts_with("US|"));
+        assert!(
+            monitor.top_cities.is_empty(),
+            "country-level data carries no city"
+        );
         assert!(
             !monitor.top_asns.is_empty(),
             "the ASN fixture resolves that address too"
@@ -3180,17 +3198,8 @@ mod tests {
         assert_eq!(page.total, 1);
         assert_eq!(page.entries[0].country_code, "US");
         assert_eq!(page.entries[0].country, "United States");
-        assert!(!page.entries[0].city.is_empty());
         assert_eq!(page.countries, vec!["US".to_string()]);
 
-        let by_city = stats.requests(
-            &RequestQuery {
-                city: Some("milton".into()),
-                ..RequestQuery::default()
-            },
-            &muted,
-        );
-        assert_eq!(by_city.total, 1);
         let wrong = stats.requests(
             &RequestQuery {
                 country: Some("DE".into()),
@@ -3202,7 +3211,7 @@ mod tests {
     }
 
     #[test]
-    fn geolite2_asn_only_enriches_the_asn_ranking_and_filter() {
+    fn location_data_asn_only_enriches_the_asn_ranking_and_filter() {
         let asn = include_bytes!("../tests/fixtures/GeoLite2-ASN-Test.mmdb");
         let (_guard, geo) = geo_store(None, Some(asn));
         let stats = TrafficStats::load(&temp("geo-asn"), true);
@@ -3234,7 +3243,7 @@ mod tests {
         let monitor = stats.monitor(1, None);
         assert!(
             !monitor.geo_enabled,
-            "no City database: the panel keeps ipwho.is"
+            "no country database loaded: geo_enabled is false"
         );
         assert_eq!(monitor.top_asns.len(), 2);
         assert_eq!(monitor.top_asns[0].name, "AS1221|Telstra Pty Ltd");

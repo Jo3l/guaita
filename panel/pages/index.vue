@@ -244,6 +244,11 @@ onBeforeUnmount(() => {
       {{ $t("environment.noConnection", { error }) }}
     </SAlert>
 
+    <SAlert v-if="network?.hidden_traffic" variant="warning" class="block-alert">
+      {{ $t("dashboard.hiddenTraffic", { ip: network.hidden_traffic.ip, requests: network.hidden_traffic.requests }) }}
+      <NuxtLink to="/networking" class="link">{{ $t("dashboard.hiddenTrafficLink") }}</NuxtLink>
+    </SAlert>
+
     <section class="stats">
       <AppStat
         :label="$t('dashboard.statRequests')"
@@ -312,6 +317,7 @@ onBeforeUnmount(() => {
       :has-tailscale="network?.has_tailscale ?? false"
       :tailscale="network?.tailscale ?? []"
       :public-ip="network?.public_ip?.address ?? null"
+      :hidden-traffic="network?.hidden_traffic ?? null"
       :tunnel="
         tunnel && tunnel.enabled && tunnel.configured
           ? {

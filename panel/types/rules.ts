@@ -11,6 +11,10 @@ export interface RuleConditions {
   status: number[];
   /** Also count nginx's 401 from the Access list's basic auth on any path. */
   access_auth: boolean;
+  /** AS numbers to match (`AS15169` or `15169`, separated by |). */
+  asn?: string;
+  /** Network class of the client ASN: `hosting` or `other`. */
+  asn_class?: string;
 }
 
 export interface RuleAction {

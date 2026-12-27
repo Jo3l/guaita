@@ -25,6 +25,14 @@ export type NetworkPrefs = {
   hosts_port: number;
   /** 0 = use the environment initial value. */
   https_port: number;
+  /** Addresses and networks never banned, filtered or rate limited. */
+  never_block: string[];
+  /** Proxies in front of nginx whose X-Forwarded-For chain is trusted. */
+  trusted_proxies: string[];
+  /** Extra addresses that hide the real visitor (router NAT, another bridge). */
+  hidden_addresses: string[];
+  /** Treat the hidden gateways as the home network. */
+  gateway_as_lan: boolean;
 };
 
 /** Public (egress) address of the installation, as seen from the internet. */
@@ -48,4 +56,8 @@ export type NetworkSnapshot = {
   has_tailscale: boolean;
   /** `null` until the first probe answers or when there is no egress. */
   public_ip: PublicIp | null;
+  /** Default-route gateways seen by the container (Docker's bridge or the LAN router). */
+  gateways: string[];
+  /** Busiest hidden gateway in the recent request ring, when traffic arrives through one. */
+  hidden_traffic?: { ip: string; requests: number } | null;
 };

@@ -21,7 +21,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,6 +132,12 @@ pub struct Conditions {
     /// path. With path, query and agent empty it matches **only** those failures.
     #[serde(default)]
     pub access_auth: bool,
+    /// AS numbers to match (`AS15169` or `15169`, several separated by `|`, `,` or spaces).
+    #[serde(default)]
+    pub asn: String,
+    /// Network class of the client ASN: `hosting` (datacenter) or `other`.
+    #[serde(default)]
+    pub asn_class: String,
 }
 
 impl Conditions {
@@ -146,6 +152,8 @@ impl Conditions {
             && self.agent.trim().is_empty()
             && self.status.is_empty()
             && !self.access_auth
+            && self.asn.trim().is_empty()
+            && self.asn_class.trim().is_empty()
     }
 }
 
@@ -547,6 +555,10 @@ pub struct RequestInfo<'a> {
     /// count and the window counters follow it when present, so neighbours behind one address do
     /// not share a threshold.
     pub profile: &'a str,
+    /// Autonomous system of the client address, when the ASN database resolved it.
+    pub asn: Option<u32>,
+    /// `hosting` or `other` for that ASN, empty when unknown.
+    pub asn_class: &'a str,
 }
 
 /// An active ban.
@@ -678,6 +690,11 @@ struct Inner {
     ban_policies: HashMap<String, HostBanPolicy>,
     /// Compiled regexes of the DOM rules; invalidated when rules or bindings are edited.
     dom_cache: HashMap<(String, String), DomCompiled>,
+    /// CIDR ban index: community prefixes and IPv6 /64 bans cover many addresses.
+    cidr4: HashMap<(u8, u32), String>,
+    cidr6: HashMap<(u8, u128), String>,
+    cidr4_bits: Vec<u8>,
+    cidr6_bits: Vec<u8>,
 }
 
 /// What a ban means on a host: step by strike (challenge or address), plus whether the host can
@@ -794,6 +811,7 @@ impl RuleStore {
         // The retired ban-by-cookie store: a clean removal, and an upgrade leaves no stale file
         // claiming visitors are still blocked.
         let _ = std::fs::remove_file(bans_path.with_file_name("profiles.json"));
+        rebuild_ban_index(&mut inner);
         let history_path = bans_path.with_file_name("ban-history.json");
         if let Ok(raw) = std::fs::read_to_string(&history_path)
             && let Ok(file) = serde_json::from_str::<BanHistoryFile>(&raw)
@@ -1070,6 +1088,8 @@ impl RuleStore {
             client_ip: event.ip,
             user_agent: "",
             profile: "",
+            asn: None,
+            asn_class: "",
         };
         record_hit(&mut inner, &rule, &req, Some(event.status), event.simulated);
     }
@@ -1299,16 +1319,19 @@ impl RuleStore {
         Ok(report)
     }
 
-    /// Active ban for an IP, if there is one.
+    /// Active ban for an IP, if there is one. An IPv6 address matches its /64 ban and a CIDR ban
+    /// (a community prefix) matches any address inside it.
     pub fn is_banned(&self, ip: &str) -> Option<Ban> {
         if ip.trim().is_empty() {
             return None;
         }
         let mut inner = self.inner.lock().unwrap();
-        match inner.bans.get(ip) {
-            Some(ban) if ban.until_ms > now_ms() => Some(ban.clone()),
-            Some(_) => {
-                inner.bans.remove(ip);
+        let found = ban_for(&inner, ip).cloned();
+        match found {
+            Some(ban) if ban.until_ms > now_ms() => Some(ban),
+            Some(ban) => {
+                inner.bans.remove(&ban.ip);
+                rebuild_ban_index(&mut inner);
                 None
             }
             None => None,
@@ -1353,7 +1376,7 @@ impl RuleStore {
             let binding =
                 binding_for(&inner.bindings, &inner.rules[index].rule.id, req.host_id).cloned();
             let rule = effective(&inner.rules[index].rule, binding.as_ref());
-            if !crosses_threshold(&mut inner, &rule, key, now) {
+            if !crosses_threshold(&mut inner, &rule, &key, now) {
                 continue;
             }
             record_hit(&mut inner, &rule, req, None, rule.dry_run);
@@ -1482,7 +1505,7 @@ impl RuleStore {
             let binding =
                 binding_for(&inner.bindings, &inner.rules[index].rule.id, req.host_id).cloned();
             let rule = effective(&inner.rules[index].rule, binding.as_ref());
-            if !crosses_threshold(&mut inner, &rule, key, now) {
+            if !crosses_threshold(&mut inner, &rule, &key, now) {
                 continue;
             }
             record_hit(&mut inner, &rule, req, Some(status), rule.dry_run);
@@ -1500,6 +1523,7 @@ impl RuleStore {
         let mut inner = self.inner.lock().unwrap();
         let now = now_ms();
         inner.bans.retain(|_, ban| ban.until_ms > now);
+        rebuild_ban_index(&mut inner);
         let mut list: Vec<Ban> = inner.bans.values().cloned().collect();
         list.sort_by_key(|ban| std::cmp::Reverse(ban.created_at_ms));
         list
@@ -1553,24 +1577,18 @@ impl RuleStore {
         source_name: &str,
         reason: &str,
     ) -> Result<Ban, String> {
-        let ip = ip.trim();
-        if ip.parse::<IpAddr>().is_err() {
-            return Err("invalid IP".to_string());
-        }
-        if is_allowlisted(ip) {
-            return Err("that address is in the allowlist".to_string());
-        }
+        let ip = normalize_community_target(ip)?;
         let mut inner = self.inner.lock().unwrap();
         // A manual ban is the operator's decision: never overwrite it with an imported one.
-        if let Some(existing) = inner.bans.get(ip)
+        if let Some(existing) = ban_for(&inner, &ip).cloned()
             && (existing.manual || !existing.rule_id.starts_with("community:"))
         {
             return Err("already banned".to_string());
         }
-        let strikes = inner.strikes.entry(ip.to_string()).or_default();
+        let strikes = inner.strikes.entry(ip.clone()).or_default();
         strikes.count = strikes.count.saturating_add(1);
         let ban = Ban {
-            ip: ip.to_string(),
+            ip: ip.clone(),
             host_id: String::new(),
             rule_id: format!("community:{source_id}"),
             rule_name: source_name.to_string(),
@@ -1581,7 +1599,8 @@ impl RuleStore {
             strikes: strikes.count,
             evidence: Vec::new(),
         };
-        inner.bans.insert(ip.to_string(), ban.clone());
+        index_ban_key(&mut inner, &ip);
+        inner.bans.insert(ip, ban.clone());
         self.persist_bans_locked(&inner);
         Ok(ban)
     }
@@ -1602,26 +1621,26 @@ impl RuleStore {
         let now = now_ms();
         let until = now + ttl_s.clamp(60, 31_536_000) * 1000;
         for ip in ips {
-            let ip = ip.trim();
-            if ip.parse::<IpAddr>().is_err() || is_allowlisted(ip) {
+            let Ok(ip) = normalize_community_target(ip) else {
                 skipped += 1;
                 continue;
-            }
-            if let Some(existing) = inner.bans.get(ip)
+            };
+            if let Some(existing) = ban_for(&inner, &ip).cloned()
                 && (existing.manual || !existing.rule_id.starts_with("community:"))
             {
                 skipped += 1;
                 continue;
             }
             let strikes = {
-                let entry = inner.strikes.entry(ip.to_string()).or_default();
+                let entry = inner.strikes.entry(ip.clone()).or_default();
                 entry.count = entry.count.saturating_add(1);
                 entry.count
             };
+            index_ban_key(&mut inner, &ip);
             inner.bans.insert(
-                ip.to_string(),
+                ip.clone(),
                 Ban {
-                    ip: ip.to_string(),
+                    ip: ip.clone(),
                     host_id: String::new(),
                     rule_id: format!("community:{source_id}"),
                     rule_name: source_name.to_string(),
@@ -1648,6 +1667,7 @@ impl RuleStore {
         inner
             .bans
             .retain(|_, ban| !ban.rule_id.starts_with("community:"));
+        rebuild_ban_index(&mut inner);
         let removed = before - inner.bans.len();
         if removed > 0 {
             self.persist_bans_locked(&inner);
@@ -1657,24 +1677,67 @@ impl RuleStore {
 
     pub fn unban(&self, ip: &str) -> bool {
         let mut inner = self.inner.lock().unwrap();
-        let removed = inner.bans.remove(ip).is_some();
+        let key = inner.bans.get(ip).map(|_| ip.to_string()).or_else(|| {
+            let normalized = ban_key_for(ip);
+            inner.bans.contains_key(&normalized).then_some(normalized)
+        });
+        let removed = key
+            .as_deref()
+            .and_then(|key| inner.bans.remove(key))
+            .is_some();
         if removed {
+            rebuild_ban_index(&mut inner);
             self.persist_bans_locked(&inner);
         }
         removed
     }
 
-    /// Manual ban: cancels the automatic one for that IP until it expires.
-    pub fn ban_manual(&self, ip: &str, ttl_s: u64, reason: &str) -> Result<Ban, String> {
-        let ip = ip.trim();
-        if ip.parse::<IpAddr>().is_err() {
-            return Err("invalid IP".to_string());
-        }
+    /// A ban placed by a policy outside the rules engine (for example a blocked ASN seen on a
+    /// host without inspection). It is not manual: a manual ban cancels it and a community list
+    /// never replaces it.
+    pub fn ban_system(
+        &self,
+        ip: &str,
+        ttl_s: u64,
+        rule_id: &str,
+        rule_name: &str,
+        reason: &str,
+    ) -> Result<Ban, String> {
+        let ip = canonical_ban_target(ip)?;
         let mut inner = self.inner.lock().unwrap();
-        let strikes = inner.strikes.entry(ip.to_string()).or_default();
+        let now = now_ms();
+        if ban_for(&inner, &ip).is_some_and(|existing| existing.until_ms > now) {
+            return Err("already banned".to_string());
+        }
+        let strikes = inner.strikes.entry(ip.clone()).or_default();
         strikes.count = strikes.count.saturating_add(1);
         let ban = Ban {
-            ip: ip.to_string(),
+            ip: ip.clone(),
+            host_id: String::new(),
+            rule_id: rule_id.to_string(),
+            rule_name: rule_name.to_string(),
+            reason: reason.trim().to_string(),
+            manual: false,
+            created_at_ms: now,
+            until_ms: now + ttl_s.clamp(60, 31_536_000) * 1000,
+            strikes: strikes.count,
+            evidence: Vec::new(),
+        };
+        index_ban_key(&mut inner, &ip);
+        inner.bans.insert(ip, ban.clone());
+        self.persist_bans_locked(&inner);
+        self.remember_ban(&mut inner, &ban);
+        Ok(ban)
+    }
+
+    /// Manual ban: cancels the automatic one for that IP until it expires.
+    pub fn ban_manual(&self, ip: &str, ttl_s: u64, reason: &str) -> Result<Ban, String> {
+        let ip = canonical_ban_target(ip)?;
+        let mut inner = self.inner.lock().unwrap();
+        let strikes = inner.strikes.entry(ip.clone()).or_default();
+        strikes.count = strikes.count.saturating_add(1);
+        let ban = Ban {
+            ip: ip.clone(),
             host_id: String::new(),
             rule_id: String::new(),
             rule_name: "manual".to_string(),
@@ -1685,7 +1748,8 @@ impl RuleStore {
             strikes: strikes.count,
             evidence: Vec::new(),
         };
-        inner.bans.insert(ip.to_string(), ban.clone());
+        index_ban_key(&mut inner, &ip);
+        inner.bans.insert(ip, ban.clone());
         self.persist_bans_locked(&inner);
         self.remember_ban(&mut inner, &ban);
         Ok(ban)
@@ -1699,6 +1763,7 @@ impl RuleStore {
             .recent
             .retain(|hit| now.saturating_sub(hit.ts_ms) < 86_400_000);
         inner.bans.retain(|_, ban| ban.until_ms > now);
+        rebuild_ban_index(&mut inner);
 
         let rules: Vec<Rule> = inner
             .rules
@@ -1775,6 +1840,8 @@ impl RuleStore {
                 client_ip: &sample.client_ip,
                 user_agent: &sample.agent,
                 profile: &sample.profile,
+                asn: None,
+                asn_class: "",
             };
             if !matches_request(&compiled, &req, false) {
                 continue;
@@ -1795,7 +1862,7 @@ impl RuleStore {
             if is_allowlisted(&sample.client_ip) {
                 continue;
             }
-            let key = counter_key(&req).to_string();
+            let key = counter_key(&req);
             let named = !sample.profile.trim().is_empty();
             let entry = per_key
                 .entry(key)
@@ -1951,6 +2018,17 @@ fn matches_request(compiled: &Compiled, req: &RequestInfo<'_>, access_auth: bool
     if !conditions.method.trim().is_empty() && !method_matches(&conditions.method, req.method) {
         return false;
     }
+    if !conditions.asn.trim().is_empty() && !asn_matches(&conditions.asn, req.asn) {
+        return false;
+    }
+    if !conditions.asn_class.trim().is_empty()
+        && !conditions
+            .asn_class
+            .trim()
+            .eq_ignore_ascii_case(req.asn_class)
+    {
+        return false;
+    }
     let failed_access = conditions.access_auth && access_auth;
     let has_route = compiled.path.is_some() || compiled.query.is_some() || compiled.agent.is_some();
     // `access_auth` alone (no path, query or agent) matches only the Access list's failed
@@ -1983,6 +2061,34 @@ fn matches_request(compiled: &Compiled, req: &RequestInfo<'_>, access_auth: bool
 /// Methods are fixed tokens, so a list is compared token by token and never as a regex: a pattern
 /// there is one typo away from matching more than intended, and this field is not where anybody
 /// expects one.
+/// AS numbers in a condition: `AS15169`, `15169`, several separated by `|`, `,` or spaces.
+fn parse_asn_list(condition: &str) -> Option<Vec<u32>> {
+    let mut out = Vec::new();
+    for token in condition.split(['|', ',', ' ', ';']) {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let digits = token
+            .strip_prefix("AS")
+            .or_else(|| token.strip_prefix("as"))
+            .unwrap_or(token);
+        let number: u32 = digits.parse().ok()?;
+        if number == 0 {
+            return None;
+        }
+        if !out.contains(&number) {
+            out.push(number);
+        }
+    }
+    Some(out).filter(|list| !list.is_empty())
+}
+
+fn asn_matches(condition: &str, asn: Option<u32>) -> bool {
+    let Some(asn) = asn else { return false };
+    parse_asn_list(condition).is_some_and(|list| list.contains(&asn))
+}
+
 fn method_matches(condition: &str, method: &str) -> bool {
     condition
         .split('|')
@@ -2045,13 +2151,14 @@ fn hex_value(byte: u8) -> Option<u8> {
 }
 
 /// What the sliding window counts: the visitor when the request presents a valid id, the address
-/// otherwise. Counting the address for a browser that has an id would make the whole NAT share
-/// the threshold, and the first neighbour to trip it would answer for the others.
-fn counter_key<'a>(req: &RequestInfo<'a>) -> &'a str {
+/// otherwise, normalised so IPv6 counts by /64 like the nginx limit key. Counting the address
+/// for a browser that has an id would make the whole NAT share the threshold, and the first
+/// neighbour to trip it would answer for the others.
+fn counter_key(req: &RequestInfo<'_>) -> String {
     if !req.profile.trim().is_empty() {
-        req.profile.trim()
+        req.profile.trim().to_string()
     } else {
-        req.client_ip
+        normalize_limit_key(req.client_ip)
     }
 }
 
@@ -2160,17 +2267,13 @@ fn place_ban(
         .get(req.host_id)
         .cloned()
         .unwrap_or_default();
-    let ip = req.client_ip.to_string();
+    let raw_ip = req.client_ip.to_string();
+    let ip = ban_key_for(req.client_ip);
     let visitor = req.profile.trim();
     let key = counter_key(req);
-
     // Already blocked: the current ban rules until it expires, without adding a strike.
     let now = now_ms();
-    if inner
-        .bans
-        .get(&ip)
-        .is_some_and(|existing| existing.until_ms > now)
-    {
+    if ban_for(inner, &raw_ip).is_some_and(|existing| existing.until_ms > now) {
         return None;
     }
 
@@ -2205,9 +2308,7 @@ fn place_ban(
     }
 
     // The counter is cleared: the offender is now being punished, there is nothing to accumulate.
-    inner
-        .counters
-        .retain(|(_, key_ip), _| key_ip.as_str() != key);
+    inner.counters.retain(|(_, key_ip), _| key_ip != &key);
 
     match step {
         BanStep::Challenge => {
@@ -2233,8 +2334,9 @@ fn place_ban(
                 created_at_ms: now,
                 until_ms: now + ttl * 1000,
                 strikes: count,
-                evidence: evidence_for(inner, &ip),
+                evidence: evidence_for(inner, &raw_ip),
             };
+            index_ban_key(inner, &ban.ip);
             inner.bans.insert(ban.ip.clone(), ban.clone());
             store.remember_ban(inner, &ban);
             // An automatic ban used to live only in memory and a restart forgot it, while
@@ -2246,12 +2348,236 @@ fn place_ban(
     }
 }
 
-/// Private ranges and loopback: the allowlist always wins (AGENTS.md).
-pub fn is_allowlisted(ip: &str) -> bool {
-    let Ok(addr) = ip.trim().parse::<IpAddr>() else {
-        // Without a reliable IP (request with no X-Forwarded-For) nothing is banned blindly.
-        return true;
+/// Same /64 mask for IPv6 and exact address for IPv4: an IPv6 visitor can rotate inside its
+/// prefix, so bans and rate counters name the prefix, not one of its addresses.
+pub fn ban_key_for(raw: &str) -> String {
+    let text = raw.trim();
+    let Ok(addr) = text.parse::<IpAddr>() else {
+        return text.to_string();
     };
+    match addr.to_canonical() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            format!("{}/64", Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+        }
+    }
+}
+
+/// Key for the per-IP windows and nginx limit zones: IPv4 exact, IPv6 /64.
+pub fn normalize_limit_key(raw: &str) -> String {
+    ban_key_for(raw)
+}
+
+/// Canonical ban target: a single address (IPv6 becomes its /64) or a validated CIDR prefix.
+/// `/0` is refused because it would ban the whole internet.
+pub fn canonical_ban_target(raw: &str) -> Result<String, String> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err("invalid IP".to_string());
+    }
+    if let Some((addr_text, bits_text)) = text.split_once('/') {
+        let addr: IpAddr = addr_text
+            .trim()
+            .parse()
+            .map_err(|_| "invalid IP".to_string())?;
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let bits: u8 = bits_text
+            .trim()
+            .parse()
+            .map_err(|_| "invalid prefix length".to_string())?;
+        if bits == 0 || bits > max {
+            return Err(format!("prefix length must be between 1 and {max}"));
+        }
+        return Ok(match addr.to_canonical() {
+            IpAddr::V4(v4) => {
+                let net = ipv4_masked(u32::from(v4), bits);
+                format!("{}/{}", Ipv4Addr::from(net), bits)
+            }
+            IpAddr::V6(v6) => {
+                let net = ipv6_masked(u128::from(v6), bits);
+                format!("{}/{}", Ipv6Addr::from(net), bits)
+            }
+        });
+    }
+    text.parse::<IpAddr>()
+        .map_err(|_| "invalid IP".to_string())?;
+    Ok(ban_key_for(text))
+}
+
+/// Entry from a community list: validated, never absurdly wide and never covering local,
+/// loopback, link-local, multicast or carrier-grade NAT ranges.
+pub fn normalize_community_target(raw: &str) -> Result<String, String> {
+    let target = canonical_ban_target(raw)?;
+    let (addr_text, bits) = match target.split_once('/') {
+        Some((addr, bits)) => (
+            addr,
+            bits.parse::<u8>()
+                .map_err(|_| "invalid prefix".to_string())?,
+        ),
+        None => (target.as_str(), if target.contains(':') { 128 } else { 32 }),
+    };
+    let addr: IpAddr = addr_text.parse().map_err(|_| "invalid IP".to_string())?;
+    let too_wide = if addr.is_ipv4() { bits < 8 } else { bits < 16 };
+    if too_wide {
+        return Err("prefix too broad to import".to_string());
+    }
+    if is_local_network(addr) || prefix_overlaps_reserved(addr, bits) {
+        return Err("private or reserved range".to_string());
+    }
+    Ok(target)
+}
+
+fn ipv4_masked(raw: u32, bits: u8) -> u32 {
+    if bits == 0 {
+        0
+    } else if bits >= 32 {
+        raw
+    } else {
+        raw & (u32::MAX << (32 - bits))
+    }
+}
+
+fn ipv6_masked(raw: u128, bits: u8) -> u128 {
+    if bits == 0 {
+        0
+    } else if bits >= 128 {
+        raw
+    } else {
+        raw & (u128::MAX << (128 - bits))
+    }
+}
+
+fn prefix_overlaps_reserved(addr: IpAddr, bits: u8) -> bool {
+    match addr {
+        IpAddr::V4(v4) => {
+            const V4_RESERVED: [(u32, u8); 10] = [
+                (0x0000_0000, 8),  // this network
+                (0x0a00_0000, 8),  // private
+                (0x6440_0000, 10), // carrier-grade NAT
+                (0x7f00_0000, 8),  // loopback
+                (0xa9fe_0000, 16), // link-local
+                (0xac10_0000, 12), // private
+                (0xc0a8_0000, 16), // private
+                (0xc000_0000, 24), // protocol assignments
+                (0xe000_0000, 4),  // multicast
+                (0xf000_0000, 4),  // reserved
+            ];
+            let raw = u32::from(v4);
+            V4_RESERVED.iter().any(|&(base, reserved_bits)| {
+                let max = bits.max(reserved_bits);
+                ipv4_masked(raw, max) == ipv4_masked(base, max)
+            })
+        }
+        IpAddr::V6(v6) => {
+            const V6_RESERVED: [(u128, u8); 6] = [
+                (0, 128),
+                (1, 128),
+                (0xfc00_0000_0000_0000_0000_0000_0000_0000, 7),
+                (0xfe80_0000_0000_0000_0000_0000_0000_0000, 10),
+                (0xff00_0000_0000_0000_0000_0000_0000_0000, 8),
+                (0x0000_0000_0000_0000_0000_ffff_0000_0000, 96),
+            ];
+            let raw = u128::from(v6);
+            V6_RESERVED.iter().any(|&(base, reserved_bits)| {
+                let max = bits.max(reserved_bits);
+                ipv6_masked(raw, max) == ipv6_masked(base, max)
+            })
+        }
+    }
+}
+
+/// Parses a CIDR ban key into its family and masked network.
+fn parse_prefix_key(key: &str) -> Option<(bool, u8, u32, u128)> {
+    let (addr_text, bits_text) = key.trim().split_once('/')?;
+    let addr: IpAddr = addr_text.parse().ok()?;
+    let bits: u8 = bits_text.parse().ok()?;
+    match addr.to_canonical() {
+        IpAddr::V4(v4) => {
+            if bits == 0 || bits > 32 {
+                return None;
+            }
+            Some((false, bits, ipv4_masked(u32::from(v4), bits), 0))
+        }
+        IpAddr::V6(v6) => {
+            if bits == 0 || bits > 128 {
+                return None;
+            }
+            Some((true, bits, 0, ipv6_masked(u128::from(v6), bits)))
+        }
+    }
+}
+
+fn index_ban_key(inner: &mut Inner, key: &str) {
+    if let Some((v6, bits, v4, v6net)) = parse_prefix_key(key) {
+        if v6 {
+            inner.cidr6.insert((bits, v6net), key.to_string());
+            if !inner.cidr6_bits.contains(&bits) {
+                inner.cidr6_bits.push(bits);
+            }
+        } else {
+            inner.cidr4.insert((bits, v4), key.to_string());
+            if !inner.cidr4_bits.contains(&bits) {
+                inner.cidr4_bits.push(bits);
+            }
+        }
+    }
+}
+
+fn rebuild_ban_index(inner: &mut Inner) {
+    inner.cidr4.clear();
+    inner.cidr6.clear();
+    inner.cidr4_bits.clear();
+    inner.cidr6_bits.clear();
+    let keys: Vec<String> = inner.bans.keys().cloned().collect();
+    for key in keys {
+        index_ban_key(inner, &key);
+    }
+}
+
+fn ban_for<'a>(inner: &'a Inner, raw: &str) -> Option<&'a Ban> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(ban) = inner.bans.get(trimmed) {
+        return Some(ban);
+    }
+    let normalized = ban_key_for(trimmed);
+    if let Some(ban) = inner.bans.get(&normalized) {
+        return Some(ban);
+    }
+    let Ok(addr) = trimmed.parse::<IpAddr>() else {
+        return None;
+    };
+    match addr.to_canonical() {
+        IpAddr::V4(v4) => {
+            let raw = u32::from(v4);
+            for bits in &inner.cidr4_bits {
+                if let Some(key) = inner.cidr4.get(&(*bits, ipv4_masked(raw, *bits)))
+                    && let Some(ban) = inner.bans.get(key)
+                {
+                    return Some(ban);
+                }
+            }
+        }
+        IpAddr::V6(v6) => {
+            let raw = u128::from(v6);
+            for bits in &inner.cidr6_bits {
+                if let Some(key) = inner.cidr6.get(&(*bits, ipv6_masked(raw, *bits)))
+                    && let Some(ban) = inner.bans.get(key)
+                {
+                    return Some(ban);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Private ranges and loopback: the allowlist always wins (AGENTS.md).
+/// Loopback, private and link-local ranges: the home network. Never a public address.
+pub fn is_local_network(addr: IpAddr) -> bool {
     match addr {
         IpAddr::V4(v4) => {
             v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
@@ -2263,6 +2589,19 @@ pub fn is_allowlisted(ip: &str) -> bool {
                 || (v6.segments()[0] & 0xffc0) == 0xfe80 // fe80::/10
         }
     }
+}
+
+pub fn is_allowlisted(ip: &str) -> bool {
+    let Ok(addr) = ip.trim().parse::<IpAddr>() else {
+        // Without a reliable IP (request with no X-Forwarded-For) nothing is banned blindly.
+        return true;
+    };
+    if crate::net::is_never_block(addr) {
+        return true;
+    }
+    // A gateway that hides visitors (Docker's bridge, the LAN router) is a stranger even when
+    // its address is private: treating it as home would switch the filters off for everyone.
+    is_local_network(addr) && !crate::net::is_hidden_gateway(addr)
 }
 
 fn dom_cap(action: &Action) -> usize {
@@ -2314,6 +2653,20 @@ pub fn validate(rule: &Rule) -> Result<(), String> {
     }
     if rule.when.is_empty() {
         return Err("the rule has no conditions".to_string());
+    }
+    if !rule.when.asn.trim().is_empty() && parse_asn_list(&rule.when.asn).is_none() {
+        return Err(
+            "asn must be an AS number or a list separated by | (for example 15169|13335)"
+                .to_string(),
+        );
+    }
+    if !rule.when.asn_class.trim().is_empty()
+        && !matches!(
+            rule.when.asn_class.trim().to_ascii_lowercase().as_str(),
+            "hosting" | "other"
+        )
+    {
+        return Err("asn_class must be hosting or other".to_string());
     }
     if rule.threshold > 0 && rule.window_s < MIN_WINDOW_S {
         return Err(format!(
@@ -3059,6 +3412,8 @@ mod tests {
             client_ip: ip,
             user_agent: "curl/8",
             profile: "",
+            asn: None,
+            asn_class: "",
         }
     }
 
@@ -3348,6 +3703,8 @@ mod tests {
             client_ip: "203.0.113.9",
             user_agent: "Mozilla/5.0",
             profile: "",
+            asn: None,
+            asn_class: "",
         };
         assert!(store.observe_response(&req, 401).is_none());
         assert!(store.observe_response(&req, 401).is_none());
@@ -3403,6 +3760,8 @@ mod tests {
             client_ip: "203.0.113.62",
             user_agent: "Mozilla/5.0",
             profile: "",
+            asn: None,
+            asn_class: "",
         };
         // The response crossed the core and nginx logged it: the log is still the one source,
         // and the only place where nginx's own 401 (basic auth) would appear.
@@ -3433,6 +3792,8 @@ mod tests {
             client_ip: "203.0.113.66",
             user_agent: "Mozilla/5.0",
             profile: id,
+            asn: None,
+            asn_class: "",
         };
         // The cookie is in the log line now, so the honest host does not need the core in the
         // path: the challenge follows the visitor and never the shared address.
@@ -3475,6 +3836,8 @@ mod tests {
             client_ip: "203.0.113.63",
             user_agent: "nikto/2.5",
             profile: "",
+            asn: None,
+            asn_class: "",
         };
         // On an inspected host the request already went through `check_request`: counting it
         // here as well would double every hit.
@@ -3646,6 +4009,8 @@ mod tests {
             client_ip: "203.0.113.10",
             user_agent: "Mozilla/5.0",
             profile: "",
+            asn: None,
+            asn_class: "",
         };
         for expected_ttl in [3_600_000u64, 21_600_000, 86_400_000, 604_800_000] {
             for _ in 0..3 {
@@ -3943,6 +4308,8 @@ mod tests {
             client_ip: "203.0.113.11",
             user_agent: "nikto/2.5",
             profile: "",
+            asn: None,
+            asn_class: "",
         };
         assert_eq!(store.check_request(&scanner), Decision::Pass);
         assert!(store.is_banned("203.0.113.11").is_none());
@@ -4082,6 +4449,8 @@ mod tests {
             client_ip: "203.0.113.30",
             user_agent: "Mozilla/5.0",
             profile: "",
+            asn: None,
+            asn_class: "",
         };
         let mut bans = 0;
         for _ in 0..10 {
@@ -4108,6 +4477,8 @@ mod tests {
             client_ip: "203.0.113.40",
             user_agent: "curl/8",
             profile: "",
+            asn: None,
+            asn_class: "",
         };
         // A host without bindings does not inherit the library.
         assert_eq!(store.check_request(&otro), Decision::Pass);
@@ -4147,6 +4518,8 @@ mod tests {
             client_ip: "203.0.113.42",
             user_agent: "curl/8",
             profile: "",
+            asn: None,
+            asn_class: "",
         };
         assert_eq!(store.check_request(&otro).status(), Some(404));
     }
@@ -4244,6 +4617,8 @@ mod tests {
             client_ip: "198.51.100.7",
             user_agent: agent,
             profile: "",
+            asn: None,
+            asn_class: "",
         }
     }
 
@@ -4660,5 +5035,51 @@ mod tests {
             .expect("ban");
         assert!(dir.path().join("ban-history.json").exists());
         assert_eq!(store.ban_history().len(), 2);
+    }
+
+    #[test]
+    fn ipv6_bans_and_prefix_bans_cover_their_network() {
+        let (store, _dir) = temp_store();
+        let ban = store
+            .ban_manual("2001:db8:1:2::5", 600, "rotating inside the prefix")
+            .expect("ban");
+        assert_eq!(ban.ip, "2001:db8:1:2::/64");
+        assert!(store.is_banned("2001:db8:1:2::5").is_some());
+        assert!(store.is_banned("2001:db8:1:2:ffff::1").is_some());
+        assert!(store.is_banned("2001:db8:1:3::1").is_none());
+        assert!(store.unban("2001:db8:1:2::999"));
+        assert!(store.is_banned("2001:db8:1:2::5").is_none());
+
+        let prefix = store
+            .ban_community("198.51.100.0/24", 600, "drop", "DROP", "listed")
+            .expect("prefix ban");
+        assert_eq!(prefix.ip, "198.51.100.0/24");
+        assert!(store.is_banned("198.51.100.7").is_some());
+        assert!(store.is_banned("198.51.101.7").is_none());
+    }
+
+    #[test]
+    fn manual_ban_targets_reject_zero_prefixes_and_normalise() {
+        assert!(canonical_ban_target("0.0.0.0/0").is_err());
+        assert!(canonical_ban_target("::/0").is_err());
+        assert_eq!(
+            canonical_ban_target("198.51.100.7/24").unwrap(),
+            "198.51.100.0/24"
+        );
+        assert!(canonical_ban_target("not-an-ip").is_err());
+    }
+
+    #[test]
+    fn asn_conditions_parse_and_match() {
+        assert_eq!(
+            parse_asn_list("AS15169|13335, 2906").unwrap(),
+            vec![15169, 13335, 2906]
+        );
+        assert_eq!(parse_asn_list("as13335").unwrap(), vec![13335]);
+        assert!(parse_asn_list("AS0").is_none());
+        assert!(parse_asn_list("nope").is_none());
+        assert!(asn_matches("15169|13335", Some(13335)));
+        assert!(!asn_matches("15169", Some(13335)));
+        assert!(!asn_matches("15169", None));
     }
 }

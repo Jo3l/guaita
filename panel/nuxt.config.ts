@@ -64,8 +64,24 @@ export default defineNuxtConfig({
   },
 
   // Development only: nginx also serves /admin/api; this allows entering directly through :3000.
+  // Polling and the ignore lists keep the watcher cheap on machines where other projects (or many
+  // code-server windows) have filled the kernel's inotify budget: Nuxt, Nitro and Vite then poll
+  // the sources instead of spending one inotify watch per file in node_modules. Builds do not
+  // watch files, so these options are harmless outside dev.
+  watchers: {
+    chokidar: {
+      usePolling: true,
+      interval: 400,
+      ignored: ["**/node_modules/**", "**/.nuxt/**", "**/.output/**", "**/.git/**"],
+    },
+  },
   vite: {
     server: {
+      watch: {
+        usePolling: true,
+        interval: 400,
+        ignored: ["**/node_modules/**", "**/.nuxt/**", "**/.output/**", "**/.git/**"],
+      },
       proxy: {
         "/admin/api": {
           target: "http://127.0.0.1:3080",

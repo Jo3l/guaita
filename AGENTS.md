@@ -403,6 +403,63 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   TLS, upstream outcome and min/max request time; sorts by `ts`/`rt`/`bytes`/`status`; pages; and
   with `after=<id>` returns the live tail oldest first. `/api/stats/ip/{ip}` builds the IP
   inspector profile from the same ring.
+- **Network guards** (`net.rs`, **Networking** page): `network.json` carries `never_block`
+  (addresses/CIDR never banned, filtered or limited; access lists still apply), `trusted_proxies`
+  (`set_real_ip_from` + recursive `X-Forwarded-For` when no tunnel is active; `/0` refused),
+  `hidden_addresses` (extra gateways treated as strangers) and `gateway_as_lan` (old behaviour).
+  The core reads default-route gateways from `/proc/net/route` and `/proc/net/ipv6_route`; a
+  gateway that hides visitors is treated as a stranger in `is_allowlisted`, `geo $guaita_local`
+  and the rules engine, and the dashboard warns (and the topology diagram badges the entrance)
+  when recent traffic comes from one. `never_block` composes into `guaita_blocked_eff`,
+  `guaita_profile_blocked_eff`, `guaita_challenged_eff` and country cuts in nginx and exempts
+  `is_allowlisted` in the core. Guard changes re-apply nginx and roll back on failure.
+- **Layer 4 security** (`streams.rs`/`nginx.rs`): each stream accepts `allow`/`deny` CIDR lists,
+  `limit_conn` (IPv6 by /64, via a stream-local client-key map) and country policies. The
+  `stream{}` block defines `geo $guaita_stream_blocked` including `bans.map`, `geo
+  $guaita_stream_country` including `countries.map` and per-stream `map` targets: because nginx
+  stream has no `if`, a matching connection is routed to a local dead-end unix server that sends
+  no data and closes. Static access rules use nginx `allow`/`deny`; limits use
+  `limit_conn_zone`/`limit_conn`. Streams still do not pass through the core.
+- **ACME DNS-01 and accounts**: hosts have `acme_challenge` (`http` default or `dns`),
+  `acme_staging` (Let's Encrypt staging directory with its own account file) and `dns_account`
+  (empty = manual). Wildcards (`*.name` in hostname or aliases) require `dns`; validation rejects
+  them with `http`. Manual DNS-01 creates the order, shows `_acme-challenge.<domain>` TXT values
+  (POST `/api/hosts/{id}/acme`), checks propagation over DNS-over-HTTPS (`cloudflare-dns.com`,
+  fallback `dns.google`) and finalizes on POST `/api/hosts/{id}/acme/dns/check`. Background
+  issuance and renewal skip manual DNS hosts (the certificate tab drives them). DNS provider
+  accounts live in `/data/dns.json` (0600; GET/PUT `/api/dns`, admin write, tokens never
+  returned) for Cloudflare, deSEC, DuckDNS and Porkbun; `issue` creates the TXT records, waits for
+  propagation and removes them. The ACME account cache is per directory
+  (`account.json` + hash-named staging file). Settings → DNS accounts manages them; the host TLS
+  tab selects challenge, staging and account.
+- **ASN rules and blocked ASNs**: rules gain `when.asn` (AS number or `|`-separated list) and
+  `when.asn_class` (`hosting`/`other`), resolved from the geo database in the request path and
+  the traffic-log tailer. Hosts carry `blocked_asns` (numbers, max 128): inspected hosts cut
+  with 403; hosts without inspection get a 24 h system ban (`rule_id` `asn-block`) placed from
+  the log since nginx cannot filter by ASN. The Ban tab edits both.
+- **Blocked ASNs and IP database**: see Geolocation above.
+- **Active upstream probes** (`probes.rs`): a TCP/unix check every 30 s to each enabled host's
+  first target and each enabled stream's first target; two failures out of the last three mark
+  it down and a good window recovers it. State is exposed as `probe` on GET `/api/hosts` and
+  GET `/api/streams` (and `/api/health/probes`); the panel tags rows "not answering"; down
+  targets raise `service_down` notifications through the watchdog (announce once, forget when
+  gone). Probes never touch nginx or block a request.
+- **Daily configuration backup** (`backup.rs`): copies every top-level `/data/*.json` except
+  `stats.json` and `ban-history.json` into `/data/backups/<UTC timestamp>/` (0700 dirs, 0600
+  files), first run 30 s after boot and then every 24 h, keeping the newest 7. Settings →
+  Storage shows count and newest; `/api/system/storage` returns `backups`.
+- **Blocklist presets and CIDR bans**: `lists.rs` presets include Spamhaus DROP v4/v6 (plain or
+  JSON lines `{"cidr": …}`), FireHOL level 1, blocklist.de, Emerging Threats compromised, Tor,
+  IPsum, CINS and AbuseIPDB; all still added disabled + dry-run. Ban targets are canonical:
+  IPv6 addresses become `/64` and CIDR prefixes are accepted. Community lists reject prefixes
+  wider than `/8` (v4) or `/16` (v6), local/loopback/link-local/CGNAT/multicast/reserved ranges,
+  and report an error when nothing usable remains. Bans are indexed by prefix in `RuleStore`
+  (`ban_for`), written to `bans.map` (nginx `geo` accepts CIDR), nft sets (`flags interval,
+  timeout`) and the feed (nft interval sets, ipset `hash:net`, RouterOS address-list, JSON).
+  `never_block` and hidden gateways also apply to IPv6 limits by `/64`
+  (`map $remote_addr $guaita_client_key` in `http{}` and `stream{}`).
+- **Running `cargo` tests**: use `docker exec -e PATH=… -e CARGO_HOME=… -e RUSTUP_HOME=… -w /src
+  guaita-dev-guaita-1 cargo test`; the dev container mounts `/src` and the data volume.
 - **Muted IPs** (`muted.rs`, `/data/muted.json`, up to 20 entries): canonical CIDRs (`/32` or
   `/128` for a single address; IPv4-mapped IPv6 collapses to IPv4; host bits set are rejected with
   the canonical suggestion). `GET/POST /api/muted`, `DELETE /api/muted/{id}` (writes are
@@ -420,27 +477,30 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   and `/api/error-logs/problems` groups them by `(level, signature)` with count, first/last seen,
   hosts, clients, sample and URL. The panel page has Problems and Lines tabs, shared filters and a
   line detail dialog.
-- **Geolocation** (`geoip.rs`): optional MaxMind GeoLite2 City + ASN databases, **not baked into
-  the image**. The operator saves a free license key in **Settings → Geolocation** (admin only;
-  `/data/geoip.json` 0600, the API only returns `key_hint`); the core downloads
-  `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb` into `/data/geoip` (`.tmp` + rename, memory-mapped)
-  and the updater refreshes them weekly while a key is stored (`GUAITA_MAXMIND_DOWNLOAD` overrides
-  the base for tests/mirrors; errors never echo the URL or key). With the City database loaded the
-  core resolves inside `Stats` (`lookup`, no network per request): requests carry `country_code`,
-  `country`, `city`, `asn`, `asn_org`; Access logs filters accept `country`, `city`, `asn`
-  (with or without `AS`) and `asn_org`; `HostMinute` keeps capped `countries`/`cities`/`asns` maps
-  and `/api/stats/monitor` returns `top_countries`, `top_cities`, `top_asns` plus `geo_enabled`.
-  `useGeo` asks `/api/system/geoip/lookup` when `enabled`, so no visitor IP leaves the install;
-  without a key it keeps using ipwho.is in the browser and the server geo fields stay empty.
-  ASN alone (no City) enriches the ring/monitor but does not switch the panel off ipwho.is.
+- **Geolocation** (`geoip.rs`): DB-IP Lite **country and ASN** databases, downloaded by the core
+  into `/data/geoip` (`.tmp` + rename, memory-mapped) with no account or key; the updater checks
+  every 12 h and refreshes when the files are older than 7 days, trying the current month and
+  falling back to the previous one (`GUAITA_DBIP_DOWNLOAD` is not needed; base URL is the free
+  DB-IP endpoint). Attribution is mandatory: **IP Geolocation by DB-IP** (CC BY 4.0) is shown in
+  Settings → Geolocation and the docs. The country database carries country and continent;
+  coordinates come from embedded country centres (`assets/geo/country_centers.csv`, Natural Earth).
+  There is no city-level database in the image (the City lite file is ~60 MB compressed). With
+  the databases loaded the core resolves inside `Stats` (`lookup`, no network per request):
+  requests carry `country_code`, `country`, `continent`, `lat`, `lon`, `asn`, `asn_org`; Access
+  logs filters accept `country`, `asn` (with or without `AS`) and `asn_org`; `HostMinute` keeps
+  capped `countries`/`asns` maps and `/api/stats/monitor` returns `top_countries`, `top_asns`
+  plus `geo_enabled`. `useGeo` asks `/api/system/geoip/lookup`, so no visitor IP ever leaves the
+  installation and there is no browser fallback. **Settings → Geolocation** (GET/PUT
+  `/api/system/geoip`, POST `/api/system/geoip/update`) shows status and forces a refresh; no key
+  is stored (`/data/geoip.json` no longer exists).
   **ASN classification** (`asn.rs`, embedded `assets/asn/hosting_asns.csv`, MIT bad-asn-list,
   ~24 KiB, no file in `/data`): each ASN is `hosting` or `other` (unclassified, not residential);
   `GeoData.asn_class` and request entries carry it, Access logs filters by `asn_class`, HostMinute
   keeps `asn_classes`, `/api/stats/monitor` returns `traffic_origin` (requests with ASN, hosting,
   other) and `top_asns` entries carry `class`; Settings → Geolocation shows the list size.
   Spamhaus ASN-DROP is not ported: Guaita has no ASN-DROP snapshot, so there is no `drop` category.
-  Private/loopback addresses are never geolocated. Tests use tiny MaxMind test fixtures in
-  `core/tests/fixtures/` (MIT/Apache-2.0, not in the image).
+  Private/loopback addresses are never geolocated. Tests use tiny test fixtures in
+  `core/tests/fixtures/` (not in the image).
 - **Panel pages**: `/access-logs` (filters, sort, paging, 2 s live tail using `after`, request
   dialog) and `/error-logs` (Problems/Lines tabs); both link the shared `IpInspectorContent`
   body (profile, geo card via `useGeo`, mute/unmute and ban/unban through `/api/muted` and
@@ -473,17 +533,16 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   `(ip, host, status class)` cells with hits (capped at 6000), both from the 5000-request ring
   and resolving `hours` clamped to 1..24. `GET /api/stats/ip/{ip}` validates the address and
   accepts `hours` (clamped 1..24) through `TrafficStats::ip_profile_with_hours`, which filters the
-  profile by timestamp; the panel's `useGeo` resolves every address (server GeoLite2 or
-  ipwho.is in batches of five), so the Map and Traffic flow work with or without GeoLite2. The
-  old `OriginsMap.vue`/`types/origins.ts` were removed with the Analytics map card.
-- **Geo cache and `IpDetails`**: the browser lookup uses ipwho.is — the same service as the flags
-  in the Inspector — cached in `guaita-geo-v2`, so each IP is asked once. The entry keeps the
-  whole answer (country, region, city, continent, connection org/ISP/domain, timezone id and UTC
-  offset) and a `detail` mark: a cached entry written before those fields existed — or one whose
-  lookup failed — is asked again, a settled one never is, and a failure is not retried before 6 h
-  (`at`), so a flaky network neither hammers the endpoint nor leaves the IP blank forever. Private
-  addresses never leave the panel and are counted as LAN; a failed lookup drops the marker, never
-  the page. Every IP that is **client traffic** goes through `IpDetails`: the flag before the
+  profile by timestamp; the panel's `useGeo` resolves every address through the core
+  (`/api/system/geoip/lookup`) and caches it locally, so the Map and Traffic flow work from the
+  server databases alone. The old `OriginsMap.vue`/`types/origins.ts` were removed with the
+  Analytics map card.
+- **Geo cache and `IpDetails`**: lookups go to the core with the local databases, cached in
+  `localStorage` as `guaita-geo-v5`, so each IP is asked once. The entry keeps the whole answer
+  (country, continent, coordinates, ASN, organisation and network class) plus an `at` timestamp;
+  private addresses are marked LAN without asking anyone. A settled entry is never asked again;
+  a failure is retried after 10 minutes, so a flaky network leaves the IP blank without hammering
+  the core. Every IP that is **client traffic** goes through `IpDetails`: the flag before the
   address and a card on hover with the located data, a copy button and the **Inspect IP** link to
   `/ip-inspector?ip=…`, teleported to the body and positioned fixed because the panel clips its
   own overflow, drawn to the left of the address when the right edge would leave the viewport. It
@@ -495,9 +554,6 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   nothing until one is looked at; pages that already resolve for the map or the flags show the
   flag at once. Fixed-width IP columns carry room for the flag (150 px) because `table-layout:
   fixed` would clip the last digits.
-
-## Background
-
 - The panel background is not a flat colour: `AmbientBackground.vue` (mounted in `app.vue`) paints
   **two** large blurred blobs (`filter: blur(26vmin) opacity(0.4)`) —one warm at the bottom left
   with the accent, one cool at the top right with the info— and **a grain layer** (fractal SVG noise

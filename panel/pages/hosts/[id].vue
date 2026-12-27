@@ -117,6 +117,81 @@ function defaultOptions(): UpstreamOptions {
   };
 }
 
+const dnsAccounts = ref<{ id: string; name: string; provider: string; zone: string }[]>([]);
+const acmeChallengeOptions = computed(() => [
+  { label: t("hosts.acmeChallengeHttp"), value: "http" },
+  { label: t("hosts.acmeChallengeDns"), value: "dns" },
+]);
+const dnsAccountOptions = computed(() => [
+  { label: t("hosts.dnsAccountManual"), value: "" },
+  ...dnsAccounts.value.map((account) => ({
+    label: `${account.name} (${account.provider} · ${account.zone})`,
+    value: account.id,
+  })),
+]);
+async function loadDnsAccounts() {
+  try {
+    const data = await apiJson<{ accounts: { id: string; name: string; provider: string; zone: string }[] }>(
+      "/admin/api/dns",
+    );
+    dnsAccounts.value = data.accounts ?? [];
+  } catch {
+    dnsAccounts.value = [];
+  }
+}
+const presetId = ref("");
+const presetOptions = computed(() => [
+  { label: t("hosts.presetPlaceholder"), value: "" },
+  ...HOST_PRESETS.map((preset) => ({
+    label: `${preset.name} · ${preset.scheme} : ${preset.port}`,
+    value: preset.id,
+  })),
+]);
+const presetHint = computed(() => {
+  const preset = HOST_PRESETS.find((item) => item.id === presetId.value);
+  if (!preset) return "";
+  return t("hosts.presetHint", {
+    name: preset.name,
+    scheme: preset.scheme,
+    port: preset.port,
+    path: preset.loginPath,
+  });
+});
+const testingUpstream = ref(false);
+const testResult = ref<{ ok: boolean; text: string } | null>(null);
+
+function applyPreset(id: string) {
+  presetId.value = id;
+  const preset = HOST_PRESETS.find((item) => item.id === id);
+  const first = form.value.targets[0];
+  if (!preset || !first) return;
+  let host = "127.0.0.1";
+  const match = first.url.match(/^(?:https?:\/\/)?(\[[^\]]+\]|[^/:]+)/);
+  if (match?.[1]) host = match[1];
+  first.url = `${preset.scheme}://${host}:${preset.port}`;
+  testResult.value = null;
+}
+
+async function testUpstream() {
+  const url = form.value.targets[0]?.url?.trim();
+  if (!url) return;
+  testingUpstream.value = true;
+  testResult.value = null;
+  try {
+    const result = await apiJson<{ ok: boolean; ms?: number; error?: string }>(
+      "/admin/api/hosts/test-upstream",
+      { method: "POST", body: JSON.stringify({ url }) },
+    );
+    testResult.value = result.ok
+      ? { ok: true, text: t("hosts.testUpstreamOk", { ms: result.ms ?? 0 }) }
+      : { ok: false, text: t("hosts.testUpstreamFail", { error: result.error ?? "" }) };
+  } catch (err) {
+    testResult.value = { ok: false, text: message(err) };
+  } finally {
+    testingUpstream.value = false;
+  }
+}
+
 const form = ref({
   hostname: "",
   aliases: [] as string[],
@@ -127,8 +202,13 @@ const form = ref({
   grpc: false,
   tls: false,
   acme: false,
+  acmeChallenge: "http" as "http" | "dns",
+  acmeStaging: false,
+  dnsAccount: "",
   forceHttps: false,
   hsts: false,
+  hstsSubdomains: false,
+  securityHeaders: false,
   ocsp: false,
   http2: true,
   gzip: true,
@@ -146,8 +226,8 @@ const form = ref({
   // One row per country policy. The codes travel as text: rewriting the field while somebody
   // types "e", "es" is worse than parsing once, on save.
   countries: [{ mode: "off" as CountryMode, action: "block" as CountryAction, text: "" }],
-  banSteps: ["challenge", "challenge", "ip"] as BanStep[],
-  tunnel: false,
+  blockedAsns: [] as string[],
+  banSteps: ["challenge", "challenge", "ip"] as BanStep[],  tunnel: false,
   locations: [] as HostLocation[],
   upstreamOptions: defaultOptions(),
   headers: [] as HostHeader[],
@@ -249,6 +329,7 @@ function setTls(value: boolean) {
     form.value.acme = false;
     form.value.forceHttps = false;
     form.value.hsts = false;
+    form.value.hstsSubdomains = false;
     form.value.ocsp = false;
     // mTLS lives in the TLS handshake: without TLS there is nothing to verify.
     form.value.clientTls.mode = "off";
@@ -270,8 +351,13 @@ function fill(source: HostConfig | null) {
   form.value.grpc = source?.grpc ?? false;
   form.value.tls = source?.tls ?? false;
   form.value.acme = source?.acme ?? false;
+  form.value.acmeChallenge = (source?.acme_challenge as "http" | "dns") ?? "http";
+  form.value.acmeStaging = source?.acme_staging ?? false;
+  form.value.dnsAccount = source?.dns_account ?? "";
   form.value.forceHttps = source?.force_https ?? false;
   form.value.hsts = source?.hsts ?? false;
+  form.value.hstsSubdomains = source?.hsts_subdomains ?? false;
+  form.value.securityHeaders = source?.security_headers ?? false;
   form.value.ocsp = source?.ocsp ?? false;
   form.value.http2 = source?.http2 ?? true;
   form.value.gzip = source?.gzip ?? true;
@@ -311,6 +397,7 @@ function fill(source: HostConfig | null) {
     action: (policy.action ?? "block") as CountryAction,
     text: (policy.list ?? []).join(", "),
   }));
+  form.value.blockedAsns = (source?.blocked_asns ?? []).map((asn) => String(asn));
   form.value.banSteps = normalizeSteps(source?.ban_steps);
   form.value.tunnel = source?.tunnel ?? false;
   form.value.locations = (source?.locations ?? []).map((entry) => ({
@@ -428,8 +515,13 @@ async function save() {
     grpc: response === "proxy" && !isDefault.value ? form.value.grpc : false,
     tls: form.value.tls || form.value.forceHttps || form.value.hsts || form.value.acme,
     acme: form.value.acme,
+    acme_challenge: form.value.acmeChallenge,
+    acme_staging: form.value.acmeStaging,
+    dns_account: form.value.dnsAccount,
     force_https: isDefault.value || form.value.tunnel ? false : form.value.forceHttps,
     hsts: isDefault.value ? false : form.value.hsts,
+    hsts_subdomains: isDefault.value ? false : form.value.hsts && form.value.hstsSubdomains,
+    security_headers: isDefault.value ? false : form.value.securityHeaders,
     ocsp: isDefault.value ? false : form.value.ocsp,
     http2: form.value.http2,
     gzip: form.value.gzip,
@@ -457,6 +549,11 @@ async function save() {
           list: parseCountryCodes(policy.text),
           action: policy.action,
         })),
+    blocked_asns: isDefault.value
+      ? []
+      : form.value.blockedAsns
+          .map((value) => Number(String(value).replace(/^AS/i, "")))
+          .filter((asn) => Number.isInteger(asn) && asn > 0),
     ban_steps: normalizeSteps(form.value.banSteps),
     tunnel: isDefault.value ? false : form.value.tunnel,
     locations: isDefault.value ? [] : form.value.locations,
@@ -525,8 +622,8 @@ async function destroy() {
 
 onMounted(() => {
   void load();
-  void loadTunnel();
-});
+void loadTunnel();
+void loadDnsAccounts();});
 </script>
 
 <template>
@@ -594,6 +691,25 @@ onMounted(() => {
                   <span class="form-label">{{ $t("hosts.servers") }}</span>
                   <HostUpstreams v-model="form.targets" v-model:balance="form.balance" />
                 </div>
+                <div class="preset-row">
+                  <SSelect
+                    :model-value="presetId"
+                    :options="presetOptions"
+                    @update:model-value="applyPreset(String($event))"
+                  />
+                  <SButton
+                    size="sm"
+                    icon="mdi-lan-connect"
+                    :label="$t('hosts.testUpstream')"
+                    :loading="testingUpstream"
+                    :disabled="!form.targets[0]?.url?.trim()"
+                    @click="testUpstream"
+                  />
+                </div>
+                <p v-if="presetHint" class="muted small">{{ presetHint }}</p>
+                <p v-if="testResult" :class="testResult.ok ? 'test-ok' : 'test-fail'">
+                  {{ testResult.text }}
+                </p>
               </template>
 
               <template v-else-if="form.response === 'redirect'">
@@ -682,6 +798,12 @@ onMounted(() => {
                     :label="$t('hosts.gzip')"
                     :description="$t('hosts.gzipHelp')"
                     @update:model-value="form.gzip = $event"
+                  />
+                  <HostOptionRow
+                    :model-value="form.securityHeaders"
+                    :label="$t('hosts.securityHeaders')"
+                    :description="$t('hosts.securityHeadersHelp')"
+                    @update:model-value="form.securityHeaders = $event"
                   />
                 </section>
 
@@ -928,6 +1050,17 @@ onMounted(() => {
               {{ $t("hosts.countryAllowBlockWarn") }}
             </SAlert>
           </AppPanel>
+
+          <AppPanel
+            v-if="!isDefault"
+            :title="$t('hosts.blockedAsnsTitle')"
+            :subtitle="$t('hosts.blockedAsnsHint')"
+          >
+            <SFormItem :label="$t('hosts.blockedAsns')">
+              <STagsInput v-model="form.blockedAsns" placeholder="AS13335" />
+            </SFormItem>
+            <p class="muted small">{{ $t("hosts.blockedAsnsHelp") }}</p>
+          </AppPanel>
         </div>
       </STabPane>
 
@@ -965,6 +1098,28 @@ onMounted(() => {
                   :disabled="!form.tls"
                   @update:model-value="form.acme = $event"
                 />
+                <template v-if="form.acme && !isDefault">
+                  <SFormItem :label="$t('hosts.acmeChallenge')">
+                    <SSelect
+                      :model-value="form.acmeChallenge"
+                      :options="acmeChallengeOptions"
+                      @update:model-value="form.acmeChallenge = $event as 'http' | 'dns'"
+                    />
+                  </SFormItem>
+                  <SFormItem v-if="form.acmeChallenge === 'dns'" :label="$t('hosts.dnsAccount')">
+                    <SSelect
+                      :model-value="form.dnsAccount"
+                      :options="dnsAccountOptions"
+                      @update:model-value="form.dnsAccount = String($event)"
+                    />
+                  </SFormItem>
+                  <HostOptionRow
+                    :model-value="form.acmeStaging"
+                    :label="$t('hosts.acmeStaging')"
+                    :description="$t('hosts.acmeStagingHelp')"
+                    @update:model-value="form.acmeStaging = $event"
+                  />
+                </template>
                 <HostOptionRow
                   :model-value="form.forceHttps"
                   :label="$t('hosts.forceHttps')"
@@ -979,6 +1134,13 @@ onMounted(() => {
                   :description="$t('hosts.hstsHelp')"
                   :disabled="!form.tls"
                   @update:model-value="form.hsts = $event"
+                />
+                <HostOptionRow
+                  :model-value="form.hstsSubdomains"
+                  :label="$t('hosts.hstsSubdomains')"
+                  :description="$t('hosts.hstsSubdomainsHelp')"
+                  :disabled="!form.tls || !form.hsts"
+                  @update:model-value="form.hstsSubdomains = $event"
                 />
                 <HostOptionRow
                   :model-value="form.ocsp"
@@ -1140,4 +1302,8 @@ onMounted(() => {
 @media (max-width: 900px) {
   .grid { grid-template-columns: 1fr; }
 }
+.preset-row { display: flex; align-items: center; gap: 8px; }
+.preset-row > :first-child { flex: 1; }
+.test-ok { color: var(--s-success); font-size: 12px; }
+.test-fail { color: var(--s-danger); font-size: 12px; }
 </style>

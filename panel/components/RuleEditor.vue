@@ -158,6 +158,12 @@ function choose(kind: ActionKind) {
   step.value = 2;
 }
 
+const asnClassOptions = computed(() => [
+  { label: t("actions.anyAsnClass"), value: "" },
+  { label: t("actions.asnHosting"), value: "hosting" },
+  { label: t("actions.asnOther"), value: "other" },
+]);
+
 const methodOptions = computed(() => {
   const options = [
     { label: t("actions.anyMethod"), value: "" },

@@ -48,6 +48,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(PathBuf::from)
             .unwrap_or_else(|_| under("guaita.sock")),
         data_dir: data.clone(),
+        dbip_base: std::env::var("GUAITA_DBIP_DOWNLOAD")
+            .ok()
+            .filter(|value| !value.trim().is_empty()),
         admin_port: env_or("GUAITA_ADMIN_PORT", "8090").parse().unwrap_or(8090),
         hosts_port: env_or("GUAITA_HOSTS_PORT", "8091").parse().unwrap_or(8091),
         panel_port: env_or("GUAITA_PANEL_PORT", "3000").parse().unwrap_or(3000),

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
 // Host-specific locations: paths with their own target, before `location /`.
-import type { HostLocation, UpstreamOptions } from "~/types/hosts";
+import type { HostLocation, LocationAccess, UpstreamOptions } from "~/types/hosts";
 
 const { t } = useI18n();
 const props = defineProps<{ modelValue: HostLocation[] }>();
@@ -9,7 +9,7 @@ const emit = defineEmits<{ "update:modelValue": [HostLocation[]] }>();
 
 const dialogOpen = ref(false);
 const editing = ref<number | null>(null);
-const draft = ref<HostLocation>({ path: "", upstream: "", strip_prefix: false, options: emptyOptions() });
+const draft = ref<HostLocation>({ path: "", upstream: "", access: "proxy", strip_prefix: false, options: emptyOptions() });
 const error = ref<string | null>(null);
 
 function emptyOptions(): UpstreamOptions {
@@ -28,9 +28,15 @@ const locations = computed(() => props.modelValue ?? []);
 
 const columns = computed(() => [
   { key: "path", label: "Path", width: "30%" },
-  { key: "upstream", label: "Upstream", width: "46%" },
+  { key: "upstream", label: t("hosts.locationAccess"), width: "46%" },
   { key: "strip", label: "Prefix", width: 80 },
   { key: "row-actions", label: "", width: 54, align: "right" as const },
+]);
+
+const accessOptions = computed(() => [
+  { value: "proxy", label: t("hosts.locationAccessProxy") },
+  { value: "lan_only", label: t("hosts.locationAccessLan") },
+  { value: "deny", label: t("hosts.locationAccessDeny") },
 ]);
 
 function open(index: number | null) {
@@ -38,9 +44,10 @@ function open(index: number | null) {
   const current = index === null ? undefined : (locations.value[index] as HostLocation | undefined);
   draft.value =
     index === null
-      ? { path: "", upstream: "http://127.0.0.1:8080", strip_prefix: false, options: emptyOptions() }
+      ? { path: "", upstream: "http://127.0.0.1:8080", access: "proxy", strip_prefix: false, options: emptyOptions() }
       : {
           ...current!,
+          access: current?.access ?? "proxy",
           strip_prefix: Boolean(current?.strip_prefix),
           options: { ...emptyOptions(), ...(current?.options ?? {}) },
         };
@@ -50,12 +57,13 @@ function open(index: number | null) {
 
 function apply() {
   const path = draft.value.path.trim();
-  const upstream = draft.value.upstream.trim();
+  const access = draft.value.access;
+  const upstream = access === "proxy" ? draft.value.upstream.trim() : "";
   if (!path.startsWith("/") && !path.startsWith("= /")) {
     error.value = t("hosts.locationErrPath");
     return;
   }
-  if (!/^(https?:\/\/|unix:)/.test(upstream)) {
+  if (access === "proxy" && !/^(https?:\/\/|unix:)/.test(upstream)) {
     error.value = t("hosts.locationErrUpstream");
     return;
   }
@@ -63,8 +71,9 @@ function apply() {
   const entry: HostLocation = {
     path,
     upstream,
-    strip_prefix: draft.value.strip_prefix,
-    options: draft.value.options,
+    access,
+    strip_prefix: access === "proxy" && draft.value.strip_prefix,
+    options: access === "proxy" ? draft.value.options : emptyOptions(),
   };
   if (editing.value === null) next.push(entry);
   else next[editing.value] = entry;
@@ -93,7 +102,12 @@ function remove(index: number) {
 
     <STable :data="locations" :columns="columns">
       <template #cell-path="{ row }"><span class="mono">{{ row.path }}</span></template>
-      <template #cell-upstream="{ row }"><span class="mono">{{ row.upstream }}</span></template>
+      <template #cell-upstream="{ row }">
+        <span v-if="row.access === 'proxy'" class="mono">{{ row.upstream }}</span>
+        <STag v-else size="sm" variant="warning">
+          {{ row.access === "lan_only" ? $t("hosts.locationAccessLan") : $t("hosts.locationAccessDeny") }}
+        </STag>
+      </template>
       <template #cell-strip="{ row }">
         <STag v-if="row.strip_prefix" size="sm" variant="warning">{{ $t("hosts.locationStripShort") }}</STag>
         <span v-else class="muted">—</span>
@@ -119,18 +133,24 @@ function remove(index: number) {
           <SInput v-model="draft.path" placeholder="/api" />
         </SFormItem>
         <p class="muted small">{{ $t("hosts.locationPathHelp") }}</p>
-        <SFormItem label="Upstream">
-          <SInput v-model="draft.upstream" placeholder="http://10.0.0.5:8080" />
+        <SFormItem :label="$t('hosts.locationAccess')">
+          <SSelect v-model="draft.access" :options="accessOptions" />
         </SFormItem>
-        <p class="muted small">{{ $t("hosts.locationUpstreamHelp") }}</p>
-        <SFormItem :label="$t('hosts.locationStrip')">
-          <SSwitch v-model="draft.strip_prefix" />
-        </SFormItem>
-        <p class="muted small">{{ $t("hosts.locationStripHelp") }}</p>
-        <div class="advanced">
-          <span class="advanced-title">{{ $t("hosts.locationAdvanced") }}</span>
-          <UpstreamOptionsForm v-model="draft.options" compact inherit-body />
-        </div>
+        <p class="muted small">{{ $t("hosts.locationAccessHelp") }}</p>
+        <template v-if="draft.access === 'proxy'">
+          <SFormItem label="Upstream">
+            <SInput v-model="draft.upstream" placeholder="http://10.0.0.5:8080" />
+          </SFormItem>
+          <p class="muted small">{{ $t("hosts.locationUpstreamHelp") }}</p>
+          <SFormItem :label="$t('hosts.locationStrip')">
+            <SSwitch v-model="draft.strip_prefix" />
+          </SFormItem>
+          <p class="muted small">{{ $t("hosts.locationStripHelp") }}</p>
+          <div class="advanced">
+            <span class="advanced-title">{{ $t("hosts.locationAdvanced") }}</span>
+            <UpstreamOptionsForm v-model="draft.options" compact inherit-body />
+          </div>
+        </template>
         <SAlert v-if="error" variant="error">{{ error }}</SAlert>
         <div class="footer">
           <SButton :label="$t('common.cancel')" @click="dialogOpen = false" />

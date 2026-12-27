@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Optional MaxMind GeoLite2 geolocation for nginx traffic.
+//! DB-IP Lite geolocation (country and ASN) for nginx traffic.
 //!
-//! The databases are not baked into the image: the operator saves a free MaxMind license key in
-//! Settings -> Geolocation and the core downloads `GeoLite2-City` and `GeoLite2-ASN` into
-//! `/data/geoip` (`.tmp` + rename) and refreshes them when they get old. The key lives in
-//! `/data/geoip.json` (0600) and is never returned by the API, only its last four characters.
+//! The databases are not baked into the image: the core downloads the free DB-IP Lite country and
+//! ASN databases into `/data/geoip` (`.tmp` + rename) and refreshes them weekly. No account or
+//! licence key is needed. IP geolocation data by DB-IP (https://db-ip.com), used under CC BY 4.0.
 //!
-//! Without a database the server-side aggregates carry no country/ASN and the panel keeps
-//! geolocating in the browser with ipwho.is; with one, the panel asks the core instead and no
-//! visitor IP leaves the installation.
+//! The country database resolves the country and continent of an address; coordinates come from
+//! the embedded country centres (Natural Earth, public domain) so the map can place visitors at
+//! country level. The ASN database resolves the network and its hosting classification.
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
@@ -31,19 +31,19 @@ use serde::{Deserialize, Serialize};
 type HttpsClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, Full<Bytes>>;
 type Db = Reader<Mmap>;
 
-pub const DEFAULT_DOWNLOAD_BASE: &str = "https://download.maxmind.com/app/geoip_download";
-const CITY_EDITION: &str = "GeoLite2-City";
-const ASN_EDITION: &str = "GeoLite2-ASN";
-const CITY_FILE: &str = "GeoLite2-City.mmdb";
-const ASN_FILE: &str = "GeoLite2-ASN.mmdb";
-const MAX_DOWNLOAD: usize = 256 * 1024 * 1024;
-const MAX_MMDB: usize = 200 * 1024 * 1024;
+pub const DEFAULT_BASE_URL: &str = "https://download.db-ip.com/free";
+const COUNTRY_KIND: &str = "country";
+const ASN_KIND: &str = "asn";
+const COUNTRY_FILE: &str = "dbip-country-lite.mmdb";
+const ASN_FILE: &str = "dbip-asn-lite.mmdb";
+const MAX_DOWNLOAD: usize = 64 * 1024 * 1024;
+const MAX_MMDB: usize = 128 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const REFRESH_AGE_SECS: u64 = 7 * 24 * 60 * 60;
 const UPDATE_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// Normalised geolocation for one address, as returned by the GeoLite2 databases.
+/// Normalised geolocation for one address, resolved from the loaded databases.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GeoData {
     #[serde(default)]
@@ -79,18 +79,16 @@ impl GeoData {
     }
 }
 
-/// What the panel may see about the GeoLite2 setup.
+/// What the panel may see about the location data.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct GeoIpStatus {
-    pub configured: bool,
-    pub key_hint: String,
-    /// City database loaded: server-side lookups replace ipwho.is in the panel.
+    /// Country database loaded: lookups resolve the country of every visitor.
     pub enabled: bool,
-    pub city_present: bool,
+    pub country_present: bool,
     pub asn_present: bool,
-    pub city_build_ms: Option<u64>,
+    pub country_build_ms: Option<u64>,
     pub asn_build_ms: Option<u64>,
-    pub city_bytes: u64,
+    pub country_bytes: u64,
     pub asn_bytes: u64,
     pub downloading: bool,
     pub last_error: Option<String>,
@@ -99,27 +97,19 @@ pub struct GeoIpStatus {
     pub hosting_asns: usize,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct GeoPrefs {
-    #[serde(default)]
-    license_key: String,
-}
-
 #[derive(Default)]
 struct Inner {
-    city: Option<Db>,
+    country: Option<Db>,
     asn: Option<Db>,
-    city_build_ms: Option<u64>,
+    country_build_ms: Option<u64>,
     asn_build_ms: Option<u64>,
-    city_bytes: u64,
+    country_bytes: u64,
     asn_bytes: u64,
 }
 
 pub struct GeoIpStore {
     dir: PathBuf,
-    settings_path: PathBuf,
     base_url: String,
-    prefs: RwLock<GeoPrefs>,
     inner: RwLock<Inner>,
     downloading: AtomicBool,
     last_error: Mutex<Option<String>>,
@@ -128,11 +118,7 @@ pub struct GeoIpStore {
 }
 
 impl GeoIpStore {
-    pub fn load(dir: &Path, settings_path: &Path, base_url: Option<String>) -> Self {
-        let prefs: GeoPrefs = fs::read(settings_path)
-            .ok()
-            .and_then(|raw| serde_json::from_slice(&raw).ok())
-            .unwrap_or_default();
+    pub fn load(dir: &Path, base_url: Option<String>) -> Self {
         let connector = hyper_rustls::HttpsConnectorBuilder::new()
             .with_native_roots()
             .expect("system TLS roots")
@@ -141,15 +127,15 @@ impl GeoIpStore {
             .build();
         let mut inner = Inner::default();
         let mut errors = Vec::new();
-        for (name, is_city) in [(CITY_FILE, true), (ASN_FILE, false)] {
+        for (name, is_country) in [(COUNTRY_FILE, true), (ASN_FILE, false)] {
             let path = dir.join(name);
             if path.exists() {
                 match open_db(&path) {
                     Ok((reader, bytes, build_ms)) => {
-                        if is_city {
-                            inner.city = Some(reader);
-                            inner.city_bytes = bytes;
-                            inner.city_build_ms = Some(build_ms);
+                        if is_country {
+                            inner.country = Some(reader);
+                            inner.country_bytes = bytes;
+                            inner.country_build_ms = Some(build_ms);
                         } else {
                             inner.asn = Some(reader);
                             inner.asn_bytes = bytes;
@@ -167,11 +153,9 @@ impl GeoIpStore {
         };
         Self {
             dir: dir.to_path_buf(),
-            settings_path: settings_path.to_path_buf(),
             base_url: base_url
                 .filter(|base| !base.trim().is_empty())
-                .unwrap_or_else(|| DEFAULT_DOWNLOAD_BASE.to_string()),
-            prefs: RwLock::new(prefs),
+                .unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
             inner: RwLock::new(inner),
             downloading: AtomicBool::new(false),
             last_error: Mutex::new(last_error),
@@ -182,23 +166,15 @@ impl GeoIpStore {
         }
     }
 
-    /// City database loaded: the panel can rely on the server instead of ipwho.is.
+    /// Country database loaded: lookups resolve the country of every visitor.
     pub fn enabled(&self) -> bool {
         self.inner
             .read()
-            .map(|inner| inner.city.is_some())
+            .map(|inner| inner.country.is_some())
             .unwrap_or(false)
     }
 
-    pub fn key(&self) -> String {
-        self.prefs
-            .read()
-            .map(|prefs| prefs.license_key.clone())
-            .unwrap_or_default()
-    }
-
     pub fn view(&self) -> GeoIpStatus {
-        let key = self.key();
         let inner = self.inner.read().unwrap_or_else(|err| err.into_inner());
         let last_error = self
             .last_error
@@ -206,74 +182,18 @@ impl GeoIpStore {
             .unwrap_or_else(|err| err.into_inner())
             .clone();
         GeoIpStatus {
-            configured: !key.is_empty(),
-            key_hint: if key.len() > 4 {
-                key[key.len() - 4..].to_string()
-            } else {
-                String::new()
-            },
-            enabled: inner.city.is_some(),
-            city_present: inner.city.is_some(),
+            enabled: inner.country.is_some(),
+            country_present: inner.country.is_some(),
             asn_present: inner.asn.is_some(),
-            city_build_ms: inner.city_build_ms,
+            country_build_ms: inner.country_build_ms,
             asn_build_ms: inner.asn_build_ms,
-            city_bytes: inner.city_bytes,
+            country_bytes: inner.country_bytes,
             asn_bytes: inner.asn_bytes,
             downloading: self.downloading.load(Ordering::Acquire),
             last_error,
             last_check_ms: self.last_check_ms.load(Ordering::Relaxed),
             hosting_asns: crate::asn::hosting_count(),
         }
-    }
-
-    /// Saves the license key (0600). An empty string forgets it; the downloaded databases stay
-    /// until the operator removes them, so lookups keep working offline.
-    pub fn save_key(&self, raw: &str) -> Result<GeoIpStatus, String> {
-        let key = raw.trim();
-        if !key.is_empty()
-            && (key.len() > 128
-                || !key
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'))
-        {
-            return Err("the license key has unexpected characters".into());
-        }
-        let changed = self.key() != key;
-        let prefs = GeoPrefs {
-            license_key: key.to_string(),
-        };
-        if let Some(parent) = self.settings_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("could not create the data dir: {err}"))?;
-        }
-        let raw_json = serde_json::to_vec(&prefs)
-            .map_err(|err| format!("could not encode settings: {err}"))?;
-        let tmp = self.settings_path.with_extension("json.tmp");
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|err| format!("could not save the license key: {err}"))?;
-        file.write_all(&raw_json)
-            .map_err(|err| format!("could not save the license key: {err}"))?;
-        let _ = file.sync_all();
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-        fs::rename(&tmp, &self.settings_path)
-            .map_err(|err| format!("could not save the license key: {err}"))?;
-        let mut prefs = self.prefs.write().unwrap_or_else(|err| err.into_inner());
-        prefs.license_key = key.to_string();
-        drop(prefs);
-        if changed {
-            *self
-                .last_error
-                .lock()
-                .unwrap_or_else(|err| err.into_inner()) = None;
-        }
-        Ok(self.view())
     }
 
     /// Starts a database update in the background. Returns false when one is already running.
@@ -294,11 +214,11 @@ impl GeoIpStore {
         true
     }
 
-    /// Weekly-ish refresh loop, started once at boot.
+    /// Weekly refresh loop, started once at boot. The first pass is immediate.
     pub fn spawn_updater(self: Arc<Self>) {
         tokio::spawn(async move {
             loop {
-                if !self.key().is_empty() && self.needs_update() {
+                if self.needs_update() {
                     self.spawn_update();
                 }
                 tokio::time::sleep(UPDATE_INTERVAL).await;
@@ -307,7 +227,7 @@ impl GeoIpStore {
     }
 
     fn needs_update(&self) -> bool {
-        for name in [CITY_FILE, ASN_FILE] {
+        for name in [COUNTRY_FILE, ASN_FILE] {
             let path = self.dir.join(name);
             match fs::metadata(&path) {
                 Ok(meta) => {
@@ -328,40 +248,30 @@ impl GeoIpStore {
     }
 
     async fn update_all(&self) -> Result<(), String> {
-        let key = self.key();
-        if key.is_empty() {
-            return Err("save a MaxMind license key first".into());
-        }
         *self
             .last_error
             .lock()
             .unwrap_or_else(|err| err.into_inner()) = None;
         self.last_check_ms.store(now_ms(), Ordering::Relaxed);
         let mut errors = Vec::new();
-        let mut city_new = None;
+        let mut country_new = None;
         let mut asn_new = None;
-        let mut key_rejected = false;
 
-        match self.fetch_and_install(CITY_EDITION, CITY_FILE, &key).await {
-            Ok(installed) => city_new = Some(installed),
-            Err(err) => {
-                key_rejected = err.contains("license key");
-                errors.push(format!("{CITY_EDITION}: {err}"));
-            }
+        match self.fetch_and_install(COUNTRY_KIND, COUNTRY_FILE).await {
+            Ok(installed) => country_new = Some(installed),
+            Err(err) => errors.push(format!("country: {err}")),
         }
-        if !key_rejected {
-            match self.fetch_and_install(ASN_EDITION, ASN_FILE, &key).await {
-                Ok(installed) => asn_new = Some(installed),
-                Err(err) => errors.push(format!("{ASN_EDITION}: {err}")),
-            }
+        match self.fetch_and_install(ASN_KIND, ASN_FILE).await {
+            Ok(installed) => asn_new = Some(installed),
+            Err(err) => errors.push(format!("asn: {err}")),
         }
 
-        if city_new.is_some() || asn_new.is_some() {
+        if country_new.is_some() || asn_new.is_some() {
             let mut inner = self.inner.write().unwrap_or_else(|err| err.into_inner());
-            if let Some((reader, bytes, build_ms)) = city_new {
-                inner.city = Some(reader);
-                inner.city_bytes = bytes;
-                inner.city_build_ms = Some(build_ms);
+            if let Some((reader, bytes, build_ms)) = country_new {
+                inner.country = Some(reader);
+                inner.country_bytes = bytes;
+                inner.country_build_ms = Some(build_ms);
             }
             if let Some((reader, bytes, build_ms)) = asn_new {
                 inner.asn = Some(reader);
@@ -378,21 +288,57 @@ impl GeoIpStore {
 
     async fn fetch_and_install(
         &self,
-        edition: &str,
+        kind: &str,
         file_name: &str,
-        key: &str,
     ) -> Result<(Db, u64, u64), String> {
-        let url = build_download_url(&self.base_url, edition, key)?;
-        let archive = self.fetch(&url, key).await?;
+        let now = SystemTime::now();
+        let mut last_error = None;
+        for months_back in [0, 1] {
+            let month = month_tag(now, months_back);
+            let url = format!(
+                "{}/dbip-{kind}-lite-{month}.mmdb.gz",
+                self.base_url.trim_end_matches('/')
+            );
+            match self.fetch(&url).await {
+                Ok(gz) => return self.install(kind, file_name, &gz).await,
+                Err(err) => last_error = Some(err),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| "no download was attempted".into()))
+    }
+
+    async fn install(
+        &self,
+        kind: &str,
+        file_name: &str,
+        gz: &[u8],
+    ) -> Result<(Db, u64, u64), String> {
         let dir = self.dir.clone();
         let tmp = dir.join(format!("{file_name}.tmp"));
         let dest = dir.join(file_name);
-        let edition_owned = edition.to_string();
+        let kind_owned = kind.to_string();
+        let gz = gz.to_vec();
         tokio::task::spawn_blocking(move || -> Result<(Db, u64, u64), String> {
             fs::create_dir_all(&dir)
                 .map_err(|err| format!("could not create the geoip dir: {err}"))?;
-            let mmdb = extract_mmdb(&archive)?;
-            let mmdb_len = mmdb.len() as u64;
+            let mut out = Vec::new();
+            let mut decoder = GzDecoder::new(&gz[..]);
+            let mut buffer = [0u8; 64 * 1024];
+            loop {
+                let read = decoder.read(&mut buffer).map_err(|err| {
+                    format!("the downloaded {kind_owned} data is not usable: {err}")
+                })?;
+                if read == 0 {
+                    break;
+                }
+                if out.len() + read > MAX_MMDB {
+                    return Err(format!("the downloaded {kind_owned} database is too large"));
+                }
+                out.extend_from_slice(&buffer[..read]);
+            }
+            if out.is_empty() {
+                return Err(format!("the downloaded {kind_owned} database is empty"));
+            }
             {
                 let mut file = OpenOptions::new()
                     .create(true)
@@ -400,12 +346,9 @@ impl GeoIpStore {
                     .write(true)
                     .mode(0o644)
                     .open(&tmp)
-                    .map_err(|err| {
-                        format!("could not write the {edition_owned} database: {err}")
-                    })?;
-                file.write_all(&mmdb).map_err(|err| {
-                    format!("could not write the {edition_owned} database: {err}")
-                })?;
+                    .map_err(|err| format!("could not write the {kind_owned} database: {err}"))?;
+                file.write_all(&out)
+                    .map_err(|err| format!("could not write the {kind_owned} database: {err}"))?;
                 let _ = file.sync_all();
             }
             let reader = match unsafe { Reader::open_mmap(&tmp) } {
@@ -413,12 +356,17 @@ impl GeoIpStore {
                 Err(err) => {
                     let _ = fs::remove_file(&tmp);
                     return Err(format!(
-                        "the downloaded {edition_owned} database is not valid: {err}"
+                        "the downloaded {kind_owned} database is not valid: {err}"
                     ));
                 }
             };
+            if let Err(err) = check(&reader, &kind_owned) {
+                let _ = fs::remove_file(&tmp);
+                return Err(err);
+            }
+            let mmdb_len = out.len() as u64;
             fs::rename(&tmp, &dest)
-                .map_err(|err| format!("could not install the {edition_owned} database: {err}"))?;
+                .map_err(|err| format!("could not install the {kind_owned} database: {err}"))?;
             let build_ms = reader.metadata().build_epoch.saturating_mul(1000);
             Ok((reader, mmdb_len, build_ms))
         })
@@ -426,24 +374,21 @@ impl GeoIpStore {
         .map_err(|err| format!("the database extraction failed: {err}"))?
     }
 
-    async fn fetch(&self, url: &str, key: &str) -> Result<Vec<u8>, String> {
+    async fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
         let mut current: Uri = url
             .parse()
-            .map_err(|_| "the MaxMind download address is invalid".to_string())?;
+            .map_err(|_| "the location data download address is invalid".to_string())?;
         for _ in 0..=MAX_REDIRECTS {
             let request = Request::builder()
                 .method(Method::GET)
                 .uri(&current)
                 .header("user-agent", "guaita-geoip")
                 .body(Full::new(Bytes::new()))
-                .map_err(|_| "could not build the MaxMind request".to_string())?;
+                .map_err(|_| "could not build the request for the location data".to_string())?;
             let response = tokio::time::timeout(FETCH_TIMEOUT, self.client.request(request))
                 .await
-                .map_err(|_| "MaxMind took too long to answer".to_string())?
-                .map_err(|err| {
-                    let detail = err.to_string().replace(key, "***");
-                    format!("could not reach MaxMind: {detail}")
-                })?;
+                .map_err(|_| "the location data server took too long to answer".to_string())?
+                .map_err(|err| format!("could not reach the location data server: {err}"))?;
             let status = response.status();
             if status.is_redirection() {
                 let location = response
@@ -451,18 +396,17 @@ impl GeoIpStore {
                     .get("location")
                     .and_then(|value| value.to_str().ok())
                     .and_then(|location| resolve_location(&current, location))
-                    .ok_or_else(|| "MaxMind answered with an invalid redirect".to_string())?;
+                    .ok_or_else(|| {
+                        "the location data server answered with an invalid redirect".to_string()
+                    })?;
                 current = location;
                 continue;
             }
             if !status.is_success() {
                 let code = status.as_u16();
                 return Err(match code {
-                    401 | 403 => format!("MaxMind rejected the license key (HTTP {code})"),
-                    404 => {
-                        "MaxMind could not find that database for this account (HTTP 404)".into()
-                    }
-                    _ => format!("MaxMind answered HTTP {code}"),
+                    404 => "the database file is not published yet (HTTP 404)".into(),
+                    _ => format!("the location data server answered HTTP {code}"),
                 });
             }
             if let Some(length) = response
@@ -479,12 +423,12 @@ impl GeoIpStore {
             loop {
                 let frame = tokio::time::timeout(FETCH_TIMEOUT, body.frame())
                     .await
-                    .map_err(|_| "MaxMind stopped sending the database".to_string())?;
+                    .map_err(|_| {
+                        "the location data server stopped sending the download".to_string()
+                    })?;
                 let Some(frame) = frame else { break };
-                let frame = frame.map_err(|err| {
-                    let detail = err.to_string().replace(key, "***");
-                    format!("the database download was interrupted: {detail}")
-                })?;
+                let frame =
+                    frame.map_err(|err| format!("the database download was interrupted: {err}"))?;
                 if let Ok(data) = frame.into_data() {
                     if out.len() + data.len() > MAX_DOWNLOAD {
                         return Err("the database download is too large".into());
@@ -493,57 +437,52 @@ impl GeoIpStore {
                 }
             }
             if out.is_empty() {
-                return Err("MaxMind sent an empty download".into());
+                return Err("the location data server sent an empty download".into());
             }
             return Ok(out);
         }
-        Err("too many redirects from MaxMind".into())
+        Err("too many redirects from the location data server".into())
     }
 
     /// Resolves an address against the loaded databases. Private and loopback addresses return
     /// None: they are LAN traffic, not visitors.
     pub fn lookup(&self, raw_ip: &str) -> Option<GeoData> {
         let ip = crate::muted::normalize_ip(raw_ip)?;
-        if crate::rules::is_allowlisted(&ip.to_string()) {
+        if crate::rules::is_local_network(ip) {
             return None;
         }
         let inner = self.inner.read().ok()?;
-        if inner.city.is_none() && inner.asn.is_none() {
+        if inner.country.is_none() && inner.asn.is_none() {
             return None;
         }
         let mut geo = GeoData::default();
         let mut found = false;
-        if let Some(reader) = inner.city.as_ref()
+        if let Some(reader) = inner.country.as_ref()
             && let Ok(record) = reader.lookup(ip)
-            && let Ok(Some(city)) = record.decode::<geoip2::City>()
+            && let Ok(Some(country)) = record.decode::<geoip2::Country>()
         {
             found = true;
-            let (code, name) = if let Some(code) = city.country.iso_code {
-                (code, city.country.names.english.unwrap_or(code))
-            } else if let Some(code) = city.registered_country.iso_code {
-                (code, city.registered_country.names.english.unwrap_or(code))
-            } else {
-                ("", "")
-            };
-            let code = code.to_ascii_uppercase();
+            let code = country.country.iso_code.unwrap_or("").to_ascii_uppercase();
+            let mut name = country.country.names.english.unwrap_or("");
+            if name.is_empty() {
+                name = &code;
+            }
             geo.country_code = clip(&code, 2);
             geo.country = clip(name, 80);
             geo.flag = country_flag(&geo.country_code);
             geo.continent = clip(
-                city.continent
+                country
+                    .continent
                     .names
                     .english
-                    .or(city.continent.code)
+                    .or(country.continent.code)
                     .unwrap_or(""),
                 80,
             );
-            if let Some(first) = city.subdivisions.first() {
-                geo.region = clip(first.names.english.unwrap_or(""), 80);
+            if let Some((lat, lon)) = country_center(&geo.country_code) {
+                geo.lat = Some(lat);
+                geo.lon = Some(lon);
             }
-            geo.city = clip(city.city.names.english.unwrap_or(""), 80);
-            geo.lat = city.location.latitude;
-            geo.lon = city.location.longitude;
-            geo.timezone = clip(city.location.time_zone.unwrap_or(""), 64);
         }
         if let Some(reader) = inner.asn.as_ref()
             && let Ok(record) = reader.lookup(ip)
@@ -585,18 +524,49 @@ pub fn country_flag(code: &str) -> String {
     flag
 }
 
-fn build_download_url(base: &str, edition: &str, key: &str) -> Result<String, String> {
-    if key.is_empty()
-        || !key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-    {
-        return Err("the MaxMind license key is invalid".into());
-    }
-    let separator = if base.contains('?') { '&' } else { '?' };
-    Ok(format!(
-        "{base}{separator}edition_id={edition}&license_key={key}&suffix=tar.gz"
-    ))
+/// Country centre (latitude, longitude) from the embedded table, used to place country-level
+/// visitors on the map.
+fn country_center(code: &str) -> Option<(f64, f64)> {
+    static CENTERS: OnceLock<HashMap<String, (f64, f64)>> = OnceLock::new();
+    let table = CENTERS.get_or_init(|| {
+        include_str!("../assets/geo/country_centers.csv")
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    return None;
+                }
+                let mut parts = line.split(',');
+                let code = parts.next()?.trim().to_ascii_uppercase();
+                let lat: f64 = parts.next()?.trim().parse().ok()?;
+                let lon: f64 = parts.next()?.trim().parse().ok()?;
+                Some((code, (lat, lon)))
+            })
+            .collect()
+    });
+    table.get(code).copied()
+}
+
+/// `YYYY-MM` for the current month or `months_back` months before it (UTC).
+fn month_tag(now: SystemTime, months_back: i32) -> String {
+    let secs = now
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    let ym = year * 12 + (m - 1) - i64::from(months_back);
+    let yy = ym.div_euclid(12);
+    let mm = ym.rem_euclid(12) + 1;
+    format!("{yy:04}-{mm:02}")
 }
 
 fn resolve_location(base: &Uri, location: &str) -> Option<Uri> {
@@ -621,59 +591,25 @@ fn open_db(path: &Path) -> Result<(Db, u64, u64), String> {
     Ok((reader, bytes, build_ms))
 }
 
-fn extract_mmdb(archive: &[u8]) -> Result<Vec<u8>, String> {
-    let mut gz = GzDecoder::new(archive);
-    let mut header = [0u8; 512];
-    loop {
-        match gz.read_exact(&mut header) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
-                return Err("the archive did not contain an .mmdb file".into());
-            }
-            Err(err) => return Err(format!("could not read the archive: {err}")),
-        }
-        if header.iter().all(|byte| *byte == 0) {
-            return Err("the archive did not contain an .mmdb file".into());
-        }
-        let name = tar_text(&header[0..100]);
-        let size_field = tar_text(&header[124..136]);
-        let size_text = size_field.trim();
-        if size_text.is_empty() || !size_text.bytes().all(|byte| (b'0'..=b'7').contains(&byte)) {
-            return Err("the archive has an invalid entry size".into());
-        }
-        let size = usize::from_str_radix(size_text, 8)
-            .map_err(|_| "the archive has an invalid entry size".to_string())?;
-        if size > MAX_MMDB {
-            return Err("the database in the archive is too large".into());
-        }
-        let padded = size.div_ceil(512) * 512;
-        if name.ends_with(".mmdb") {
-            let mut data = vec![0u8; size];
-            gz.read_exact(&mut data)
-                .map_err(|err| format!("could not read the database entry: {err}"))?;
-            let skip = padded - size;
-            if skip > 0 {
-                let mut padding = vec![0u8; skip];
-                gz.read_exact(&mut padding)
-                    .map_err(|err| format!("could not read the archive padding: {err}"))?;
-            }
-            return Ok(data);
-        }
-        let mut left = padded;
-        let mut buffer = [0u8; 64 * 1024];
-        while left > 0 {
-            let chunk = left.min(buffer.len());
-            gz.read_exact(&mut buffer[..chunk])
-                .map_err(|err| format!("could not skip an archive entry: {err}"))?;
-            left -= chunk;
-        }
+/// Makes sure a just-downloaded file is a complete database of the expected kind.
+fn check(reader: &Reader<Mmap>, kind: &str) -> Result<(), String> {
+    let metadata = reader.metadata();
+    if metadata.node_count < 100 {
+        return Err(format!("the downloaded {kind} database is incomplete"));
     }
-}
-
-fn tar_text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes)
-        .trim_matches('\0')
-        .to_string()
+    let database_type = metadata.database_type.to_ascii_lowercase();
+    let expected = if kind == COUNTRY_KIND {
+        database_type.contains("country") || database_type.contains("city")
+    } else {
+        database_type.contains("asn")
+    };
+    if !expected {
+        return Err(format!(
+            "the downloaded file is not a {kind} database ({})",
+            metadata.database_type
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -682,82 +618,51 @@ mod tests {
     use flate2::Compression;
     use flate2::write::GzEncoder;
 
-    fn temp_store(city: Option<&[u8]>, asn: Option<&[u8]>) -> (tempfile::TempDir, Arc<GeoIpStore>) {
+    fn gz(data: &[u8]) -> Vec<u8> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(data).expect("gzip write");
+        encoder.finish().expect("gzip finish")
+    }
+
+    fn temp_store(
+        country: Option<&[u8]>,
+        asn: Option<&[u8]>,
+    ) -> (tempfile::TempDir, Arc<GeoIpStore>) {
         let dir = tempfile::tempdir().expect("tempdir");
         let geo_dir = dir.path().join("geoip");
         fs::create_dir_all(&geo_dir).expect("geo dir");
-        if let Some(bytes) = city {
-            fs::write(geo_dir.join(CITY_FILE), bytes).expect("city fixture");
+        if let Some(bytes) = country {
+            fs::write(geo_dir.join(COUNTRY_FILE), bytes).expect("country fixture");
         }
         if let Some(bytes) = asn {
             fs::write(geo_dir.join(ASN_FILE), bytes).expect("asn fixture");
         }
-        let settings = dir.path().join("geoip.json");
-        let store = GeoIpStore::load(&geo_dir, &settings, Some("http://127.0.0.1:1/test".into()));
+        let store = GeoIpStore::load(&geo_dir, Some("http://127.0.0.1:1/test".into()));
         (dir, Arc::new(store))
     }
 
-    fn tar_with(name: &str, data: &[u8]) -> Vec<u8> {
-        let mut header = [0u8; 512];
-        header[..name.len()].copy_from_slice(name.as_bytes());
-        let size = format!("{:07o}\0", data.len());
-        header[124..124 + size.len()].copy_from_slice(size.as_bytes());
-        header[156] = b'0';
-        header[148..156].copy_from_slice(b"        ");
-        let checksum: u32 = header.iter().map(|byte| *byte as u32).sum();
-        let checksum_field = format!("{checksum:06o}\0 ");
-        header[148..148 + checksum_field.len()].copy_from_slice(checksum_field.as_bytes());
-        let mut tar = Vec::new();
-        tar.extend_from_slice(&header);
-        tar.extend_from_slice(data);
-        let padding = (512 - data.len() % 512) % 512;
-        tar.extend(std::iter::repeat_n(0u8, padding));
-        tar.extend_from_slice(&[0u8; 1024]);
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&tar).expect("gzip write");
-        encoder.finish().expect("gzip finish")
+    #[test]
+    fn month_tags_go_back_from_the_current_month() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_797_350_400); // 2026-12-15 UTC
+        assert_eq!(month_tag(now, 0), "2026-12");
+        assert_eq!(month_tag(now, 1), "2026-11");
+        let january = UNIX_EPOCH + Duration::from_secs(1_768_000_000); // 2026-01-09 UTC
+        assert_eq!(month_tag(january, 0), "2026-01");
+        assert_eq!(month_tag(january, 1), "2025-12");
     }
 
     #[test]
-    fn extracts_the_mmdb_entry_from_a_tar_gz() {
-        let fixture = include_bytes!("../tests/fixtures/GeoIP2-City-Test.mmdb");
-        let archive = tar_with("GeoLite2-City_20260101/GeoLite2-City.mmdb", fixture);
-        let extracted = extract_mmdb(&archive).expect("extract");
-        assert_eq!(extracted, fixture);
-        let directory_only = tar_with("GeoLite2-City_20260101/README.txt", b"hello");
-        assert!(extract_mmdb(&directory_only).is_err());
-    }
-
-    #[test]
-    fn the_license_key_is_stored_0600_and_only_its_hint_is_visible() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let settings = dir.path().join("geoip.json");
-        let store = GeoIpStore::load(&dir.path().join("geoip"), &settings, None);
-        let view = store.save_key("abcd1234efgh").expect("save");
-        assert!(view.configured);
-        assert_eq!(view.key_hint, "efgh");
-        let mode = fs::metadata(&settings)
-            .expect("settings")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600);
-        assert!(store.save_key("bad key!").is_err());
-        let forgotten = store.save_key("").expect("forget");
-        assert!(!forgotten.configured);
-    }
-
-    #[test]
-    fn looks_up_city_and_asn_from_the_loaded_databases() {
-        let city = include_bytes!("../tests/fixtures/GeoIP2-City-Test.mmdb");
+    fn looks_up_country_asn_and_country_centre_from_the_loaded_databases() {
+        let country = include_bytes!("../tests/fixtures/GeoIP2-City-Test.mmdb");
         let asn = include_bytes!("../tests/fixtures/GeoLite2-ASN-Test.mmdb");
-        let (_guard, store) = temp_store(Some(city), Some(asn));
+        let (_guard, store) = temp_store(Some(country), Some(asn));
         assert!(store.enabled());
-        let geo = store.lookup("216.160.83.56").expect("city lookup");
+        let geo = store.lookup("216.160.83.56").expect("country lookup");
         assert_eq!(geo.country_code, "US");
         assert_eq!(geo.flag, "\u{1f1fa}\u{1f1f8}");
-        assert!(!geo.city.is_empty());
+        assert!(!geo.country.is_empty());
         assert!(geo.lat.is_some() && geo.lon.is_some());
+        assert_eq!(geo.continent, "North America");
         assert!(store.lookup("127.0.0.1").is_none());
         assert!(store.lookup("10.1.2.3").is_none());
 
@@ -770,12 +675,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn downloads_follows_a_redirect_and_installs_both_databases() {
+    async fn downloads_both_databases_and_installs_them() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let city_fixture = include_bytes!("../tests/fixtures/GeoIP2-City-Test.mmdb");
-        let asn_fixture = include_bytes!("../tests/fixtures/GeoLite2-ASN-Test.mmdb");
-        let city_archive = tar_with("GeoLite2-City_20260101/GeoLite2-City.mmdb", city_fixture);
-        let asn_archive = tar_with("GeoLite2-ASN_20260101/GeoLite2-ASN.mmdb", asn_fixture);
+        let country = include_bytes!("../tests/fixtures/GeoIP2-City-Test.mmdb");
+        let asn = include_bytes!("../tests/fixtures/GeoLite2-ASN-Test.mmdb");
+        let country_archive = gz(country);
+        let asn_archive = gz(asn);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -790,26 +695,25 @@ mod tests {
                 let request = String::from_utf8_lossy(&buffer[..read]).to_string();
                 let first = request.lines().next().unwrap_or("");
                 let path = first.split_whitespace().nth(1).unwrap_or("");
-                let is_city = path.contains("City") || request.contains("GeoLite2-City");
-                let response = if path.starts_with("/download") {
-                    let target = if is_city {
-                        "GeoLite2-City"
-                    } else {
-                        "GeoLite2-ASN"
-                    };
-                    format!(
-                        "HTTP/1.1 302 Found\r\nLocation: http://{addr}/file/{target}.tar.gz\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    )
-                    .into_bytes()
-                } else {
-                    let body: &[u8] = if is_city { &city_archive } else { &asn_archive };
+                let response = if path.starts_with("/dbip-country-lite-") {
                     let mut out = format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
+                        country_archive.len()
                     )
                     .into_bytes();
-                    out.extend_from_slice(body);
+                    out.extend_from_slice(&country_archive);
                     out
+                } else if path.starts_with("/dbip-asn-lite-") {
+                    let mut out = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        asn_archive.len()
+                    )
+                    .into_bytes();
+                    out.extend_from_slice(&asn_archive);
+                    out
+                } else {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_vec()
                 };
                 let _ = socket.write_all(&response).await;
                 let _ = socket.shutdown().await;
@@ -818,13 +722,15 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let geo_dir = dir.path().join("geoip");
-        let settings = dir.path().join("geoip.json");
-        let store = GeoIpStore::load(&geo_dir, &settings, Some(format!("http://{addr}/download")));
-        store.save_key("abcd1234").expect("save");
+        let store = GeoIpStore::load(&geo_dir, Some(format!("http://{addr}")));
         store.update_all().await.expect("update");
         let view = store.view();
-        assert!(view.city_present && view.asn_present, "{view:?}");
-        assert!(view.city_bytes > 0 && view.asn_bytes > 0);
+        assert!(
+            view.enabled && view.country_present && view.asn_present,
+            "{view:?}"
+        );
+        assert!(view.country_bytes > 0 && view.asn_bytes > 0);
+        assert!(view.country_build_ms.is_some());
         assert_eq!(
             store.lookup("216.160.83.56").expect("lookup").country_code,
             "US"
@@ -833,12 +739,82 @@ mod tests {
         server.abort();
     }
 
-    #[test]
-    fn builds_the_download_url_without_leaking_it_in_errors() {
-        let url = build_download_url(DEFAULT_DOWNLOAD_BASE, CITY_EDITION, "key123").expect("url");
-        assert!(url.starts_with(DEFAULT_DOWNLOAD_BASE));
-        assert!(url.contains("edition_id=GeoLite2-City"));
-        assert!(url.contains("license_key=key123"));
-        assert!(build_download_url(DEFAULT_DOWNLOAD_BASE, CITY_EDITION, "bad key").is_err());
+    #[tokio::test]
+    async fn falls_back_to_the_previous_month_when_the_current_one_is_missing() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let country = include_bytes!("../tests/fixtures/GeoIP2-City-Test.mmdb");
+        let asn = include_bytes!("../tests/fixtures/GeoLite2-ASN-Test.mmdb");
+        let country_archive = gz(country);
+        let asn_archive = gz(asn);
+        let current = month_tag(SystemTime::now(), 0);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buffer = [0u8; 2048];
+                let read = socket.read(&mut buffer).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let first = request.lines().next().unwrap_or("");
+                let path = first.split_whitespace().nth(1).unwrap_or("");
+                let missing = path.contains(&current);
+                let body: &[u8] = if path.starts_with("/dbip-country-lite-") {
+                    &country_archive
+                } else {
+                    &asn_archive
+                };
+                let response = if missing {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_vec()
+                } else if path.starts_with("/dbip-country-lite-")
+                    || path.starts_with("/dbip-asn-lite-")
+                {
+                    let mut out = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes();
+                    out.extend_from_slice(body);
+                    out
+                } else {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_vec()
+                };
+                let _ = socket.write_all(&response).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let geo_dir = dir.path().join("geoip");
+        let store = GeoIpStore::load(&geo_dir, Some(format!("http://{addr}")));
+        store.update_all().await.expect("update");
+        assert!(store.view().enabled && store.view().asn_present);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_broken_download_never_replaces_the_previous_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let geo_dir = dir.path().join("geoip");
+        fs::create_dir_all(&geo_dir).expect("geo dir");
+        let country = include_bytes!("../tests/fixtures/GeoIP2-City-Test.mmdb");
+        fs::write(geo_dir.join(COUNTRY_FILE), country).expect("fixture");
+        let store = GeoIpStore::load(&geo_dir, Some("http://127.0.0.1:1".into()));
+        // Unusable payload: a gzip member containing text, not a database.
+        let broken = gz(b"this is not a database");
+        let err = store
+            .install(COUNTRY_KIND, COUNTRY_FILE, &broken)
+            .await
+            .expect_err("must reject");
+        assert!(err.contains("not valid") || err.contains("not usable"));
+        assert_eq!(
+            store.lookup("216.160.83.56").expect("lookup").country_code,
+            "US"
+        );
     }
 }

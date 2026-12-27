@@ -119,7 +119,6 @@ services and low-traffic sites.
 | `GUAITA_TUNNEL` | `/data/tunnel.json` | Cloudflare Tunnel preferences: UUID, name and credential path (mode 0600) |
 | `GUAITA_CLOUDFLARED` | `cloudflared` | Tunnel binary; the core supervises it when a tunnel is configured |
 | `GUAITA_PUBLIC_IP` | empty | Public address shown in the diagram; empty = detect it against an external service (accepts a host name) |
-| `GUAITA_MAXMIND_DOWNLOAD` | MaxMind's GeoLite2 endpoint | Overrides the download base (mirror/tests); the license key is appended as a query parameter and never logged |
 | `RUST_LOG` | `guaita=info,info` | Log level |
 
 The public ports are also changed at runtime from **Networking** (they are stored in
@@ -138,8 +137,9 @@ The public ports are also changed at runtime from **Networking** (they are store
 ├── bans.json       active bans and their strike counters
 ├── stats.json      per-minute traffic, per host (and the last hour's busiest)
 ├── muted.json      addresses and networks hidden from the detailed traffic views (up to 20)
-├── geoip.json      optional MaxMind license key for GeoLite2 (mode 0600)
-├── geoip/          optional GeoLite2-City.mmdb and GeoLite2-ASN.mmdb (downloaded, not baked in)
+├── geoip/          DB-IP Lite country/ASN mmdb files (downloaded automatically, not baked in)
+├── dns.json        DNS provider accounts for automatic DNS-01 (mode 0600)
+├── backups/        daily configuration copies (7 kept, 0700/0600)
 ├── ban-history.json the bans that already happened, expired or not
 ├── certs/<id>/     fullchain.pem + privkey.pem
 ├── cloudflared/    managed cert.pem, <UUID>.json credentials and config.json ingress

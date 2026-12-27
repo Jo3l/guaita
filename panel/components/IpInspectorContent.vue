@@ -35,7 +35,7 @@ const profile = computed(() => response.value?.profile ?? null);
 const serverGeo = computed(() => response.value?.profile.geo ?? null);
 
 /// The browser lookup answers with detail; the core's own record is a good fallback while the
-/// lookup is still pending, so the card is never empty with GeoLite2 configured.
+/// lookup is still pending, so the card is never empty while the core answers.
 const geo = computed<GeoInfo | undefined>(() => {
   const known = info(props.ip);
   if (known) return known;

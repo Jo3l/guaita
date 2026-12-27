@@ -48,7 +48,7 @@ export type ClientTls = {
 };
 
 export type CountryMode = "off" | "allow" | "block";
-export type CountryAction = "block" | "challenge";
+export type CountryAction = "block" | "challenge" | "drop";
 
 /**
  * What a ban does on this host, step by strike. `challenge` asks the visitor (or the address,
@@ -90,10 +90,14 @@ export type ForwardedHostMode = "client" | "internal" | "custom";
 /** `X-Forwarded-Host` announced to the app; `value` is only used by `custom`. */
 export type HostForwardedHost = { mode: ForwardedHostMode; value: string };
 
-/** Path with its own destination, served before `location /` (custom location). */
+/** What a custom location does: forward, refuse the local networks, or refuse everybody. */
+export type LocationAccess = "proxy" | "lan_only" | "deny";
+
+/** Path with its own destination or access rule, served before `location /` (custom location). */
 export type HostLocation = {
   path: string;
   upstream: string;
+  access: LocationAccess;
   /** `proxy_pass` with a trailing slash: strip the matched prefix. */
   strip_prefix: boolean;
   options: UpstreamOptions;
@@ -119,10 +123,17 @@ export type HostConfig = {
   forwarded_host: HostForwardedHost;
   tls: boolean;
   acme: boolean;
+  acme_challenge?: "http" | "dns";
+  acme_staging?: boolean;
+  dns_account?: string;
   /** HTTPS only: the hosts port answers 301 to the HTTPS one. */
   force_https: boolean;
   /** `Strict-Transport-Security` header in the TLS vhost. */
   hsts: boolean;
+  /** Adds `includeSubDomains` to HSTS. */
+  hsts_subdomains: boolean;
+  /** Protective response headers and no software banner. */
+  security_headers: boolean;
   /** OCSP stapling. */
   ocsp: boolean;
   /** HTTP/2 on the listener (ALPN); gRPC forces it. */
@@ -137,8 +148,11 @@ export type HostConfig = {
   client_tls: ClientTls;
   /** Who may reach the host, by the country of the client address. */
   countries: CountryPolicy[];
-  /** What a ban does on this host, step by strike: challenge or address. */
-  ban_steps: BanStep[];
+  /** Autonomous systems refused on this host (`AS` numbers). */
+  blocked_asns?: number[];
+  /** Active upstream check summary from the core. */
+  probe?: { ok: boolean; latency_ms?: number | null; last_error?: string | null; checked_ms?: number } | null;
+  /** What a ban does on this host, step by strike: challenge or address. */  ban_steps: BanStep[];
   /** Published through Cloudflare Tunnel: Cloudflare adds the certificate. */
   tunnel: boolean;
   /** Custom locations before `location /`. */
@@ -252,6 +266,7 @@ export type CertState = {
   key_path: string;
   info: CertInfo | null;
   renewal?: AcmeStatus | null;
+  dns_records?: { name: string; value: string; domain: string }[] | null;
 };
 
 export type Preflight = {

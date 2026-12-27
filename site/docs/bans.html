@@ -262,6 +262,16 @@
       </div>
     </article>
   </div>
+<section>
+      <h2 id="ipv6-prefixes">IPv6 /64, prefixes and network guards</h2>
+      <ul>
+        <li>IPv6 bans and rate limits are normalised to the client's <code>/64</code> (exact for IPv4), both in the rules engine and in nginx's limit key; rotating inside the prefix does not reset a ban or a limit.</li>
+        <li>Community lists accept CIDR prefixes (Spamhaus DROP, FireHOL, …) and are still added disabled + dry-run. Prefixes wider than <code>/8</code> (v4) or <code>/16</code> (v6), local, loopback, CGNAT, link-local, multicast and reserved ranges are dropped; a list with no usable addresses reports an error.</li>
+        <li>Bans reach nginx's <code>bans.map</code> (CIDR accepted), the nftables interval sets, Cloudflare and the feed (nft interval sets, ipset <code>hash:net</code>, RouterOS address-list, JSON).</li>
+        <li><strong>Never block</strong> (Networking) exempts addresses from bans, country filters and limits on every layer but not from access lists. <strong>Trusted proxies</strong> configure <code>set_real_ip_from</code> + recursive <code>X-Forwarded-For</code>; <strong>hidden addresses</strong> and detected gateways are treated as strangers so NAT/Docker cannot hide who the visitor is.</li>
+        <li>Daily configuration backups (7 copies, no stats) are written to <code>/data/backups</code>; Settings → Storage shows them.</li>
+      </ul>
+    </section>
 </main>
 <footer class="site-footer">
   <div class="wrap">

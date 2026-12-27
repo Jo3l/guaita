@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Community lists coming in: dry run by default, tagged `community:<source>` once enforced.
-export type ListKind = "text" | "scored" | "abuseipdb";
+export type ListKind = "text" | "scored" | "abuseipdb" | "spamhaus";
 export type ListMode = "dry_run" | "enforce";
 
 export type ListReport = {

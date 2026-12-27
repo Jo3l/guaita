@@ -47,6 +47,9 @@ pub enum Kind {
     /// AbuseIPDB's blacklist endpoint, JSON, needs a key.
     #[serde(rename = "abuseipdb")]
     AbuseIpdB,
+    /// Spamhaus DROP: plain CIDR lines or one JSON object per line with `"cidr"` (or `"ip"`).
+    #[serde(rename = "spamhaus")]
+    Spamhaus,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,7 +123,7 @@ pub struct Preset {
     pub note: &'static str,
 }
 
-pub const PRESETS: [Preset; 3] = [
+pub const PRESETS: [Preset; 9] = [
     Preset {
         id: "ipsum",
         name: "IPsum",
@@ -136,6 +139,54 @@ pub const PRESETS: [Preset; 3] = [
         kind: Kind::Text,
         threshold: 0,
         note: "a plain list of addresses, refreshed by its authors every few hours",
+    },
+    Preset {
+        id: "spamhaus-drop",
+        name: "Spamhaus DROP v4",
+        url: "https://www.spamhaus.org/drop/drop.txt",
+        kind: Kind::Spamhaus,
+        threshold: 0,
+        note: "networks hijacked or leased by spammers (IPv4 prefixes, many of them /24)",
+    },
+    Preset {
+        id: "spamhaus-drop-v6",
+        name: "Spamhaus DROP v6",
+        url: "https://www.spamhaus.org/drop/dropv6.txt",
+        kind: Kind::Spamhaus,
+        threshold: 0,
+        note: "the IPv6 side of the same Spamhaus list",
+    },
+    Preset {
+        id: "firehol1",
+        name: "FireHOL level 1",
+        url: "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset",
+        kind: Kind::Text,
+        threshold: 0,
+        note: "a curated set of networks (CIDR) that should never reach a server",
+    },
+    Preset {
+        id: "blocklistde",
+        name: "blocklist.de",
+        url: "https://lists.blocklist.de/lists/all.txt",
+        kind: Kind::Text,
+        threshold: 0,
+        note: "addresses that attacked volunteers' servers in the last days",
+    },
+    Preset {
+        id: "et-compromised",
+        name: "Emerging Threats compromised",
+        url: "https://rules.emergingthreats.net/blockrules/compromised-ips.txt",
+        kind: Kind::Text,
+        threshold: 0,
+        note: "hosts known to be compromised and serving malicious content",
+    },
+    Preset {
+        id: "tor",
+        name: "Tor exit nodes",
+        url: "https://check.torproject.org/torbulkexitlist",
+        kind: Kind::Text,
+        threshold: 0,
+        note: "the public Tor exit list; blocking it has side effects",
     },
     Preset {
         id: "abuseipdb",
@@ -229,14 +280,28 @@ impl ListsStore {
                 report.parsed = entries.addresses.len();
                 let mut public: Vec<String> = Vec::new();
                 for ip in entries.addresses {
-                    if crate::rules::is_allowlisted(&ip) {
+                    // Locals, loopback, CGNAT and absurdly wide prefixes never become bans.
+                    let Ok(target) = crate::rules::normalize_community_target(&ip) else {
                         report.skipped_private += 1;
+                        continue;
+                    };
+                    if public.contains(&target) {
                         continue;
                     }
                     if report.sample.len() < 8 {
-                        report.sample.push(ip.clone());
+                        report.sample.push(target.clone());
                     }
-                    public.push(ip);
+                    public.push(target);
+                }
+                if public.is_empty() {
+                    let err = if entries.found == 0 {
+                        "the list had no entries".to_string()
+                    } else {
+                        "the list has no usable public addresses".to_string()
+                    };
+                    report.error = Some(err.clone());
+                    self.remember(id, &report);
+                    return Err(err);
                 }
                 if source.mode == Mode::Enforce && source.enabled {
                     // One lock and one write for the whole list: a feed can carry thousands.
@@ -369,15 +434,12 @@ fn parse(source: &Source, body: &str) -> Parsed {
     let mut seen = std::collections::HashSet::new();
     let threshold = source.threshold;
 
-    // A range is not an address: banning the network address would block nobody. Ranges are left
-    // to the router feed, which speaks CIDR.
+    // Addresses and CIDR prefixes are both accepted; the guards (width, locals, CGNAT) run when
+    // the list is refreshed. Anything that is not one of those is dropped here.
     let push =
         |raw: &str, addresses: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
             let ip = raw.trim();
-            if ip.contains('/')
-                || ip.parse::<std::net::IpAddr>().is_err()
-                || !seen.insert(ip.to_string())
-            {
+            if !valid_entry(ip) || !seen.insert(ip.to_string()) {
                 return;
             }
             addresses.push(ip.to_string());
@@ -433,6 +495,34 @@ fn parse(source: &Source, body: &str) -> Parsed {
                 push(token, &mut addresses, &mut seen);
             }
         }
+        Kind::Spamhaus => {
+            for line in body.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                    continue;
+                }
+                let candidate = if line.starts_with('{') {
+                    match serde_json::from_str::<serde_json::Value>(line) {
+                        Ok(value) => value
+                            .get("cidr")
+                            .or_else(|| value.get("ip"))
+                            .and_then(|value| value.as_str())
+                            .map(str::to_string),
+                        Err(_) => None,
+                    }
+                } else {
+                    Some(
+                        line.split([';', '#', ' ', '\t'])
+                            .next()
+                            .unwrap_or(line)
+                            .to_string(),
+                    )
+                };
+                let Some(candidate) = candidate else { continue };
+                found += 1;
+                push(&candidate, &mut addresses, &mut seen);
+            }
+        }
     }
 
     addresses.truncate(MAX_ENTRIES);
@@ -441,6 +531,20 @@ fn parse(source: &Source, body: &str) -> Parsed {
         addresses,
         reason: format!("community list: {}", source.name),
     }
+}
+
+/// An address or a CIDR prefix with a prefix length inside its family's range.
+fn valid_entry(raw: &str) -> bool {
+    if let Some((addr, bits)) = raw.split_once('/') {
+        return match addr.parse::<std::net::IpAddr>() {
+            Ok(parsed) => {
+                let max = if parsed.is_ipv4() { 32 } else { 128 };
+                bits.parse::<u8>().is_ok_and(|bits| bits > 0 && bits <= max)
+            }
+            Err(_) => false,
+        };
+    }
+    raw.parse::<std::net::IpAddr>().is_ok()
 }
 
 fn view_of(source: &Source) -> SourceView {
@@ -526,12 +630,51 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_list_drops_comments_cidrs_and_garbage() {
-        let body = "; CINS\n1.2.3.4\n# comment\n198.51.100.0/24\nnot-an-ip\n2001:db8::1\n1.2.3.4\n";
+    fn a_plain_list_keeps_cidrs_and_drops_garbage() {
+        let body = "; CINS\n1.2.3.4\n# comment\n198.51.100.0/24\n0.0.0.0/0\nnot-an-ip\n2001:db8::1\n1.2.3.4\n";
         let parsed = parse(&source(Kind::Text, 0), body);
-        // The range is skipped (a network address blocks nobody), the duplicate is dropped and
-        // garbage never becomes an address.
-        assert_eq!(parsed.addresses, vec!["1.2.3.4", "2001:db8::1"]);
+        // Prefixes are kept; /0 is not a usable prefix, the duplicate is dropped and garbage is
+        // never an address.
+        assert_eq!(
+            parsed.addresses,
+            vec!["1.2.3.4", "198.51.100.0/24", "2001:db8::1"]
+        );
+    }
+
+    #[test]
+    fn spamhaus_json_lines_and_plain_text_are_both_read() {
+        let json =
+            "{\"cidr\":\"203.0.113.0/24\",\"sblid\":\"SBL1\"}\n{\"cidr\":\"198.51.100.7\"}\n";
+        let parsed = parse(&source(Kind::Spamhaus, 0), json);
+        assert_eq!(parsed.found, 2);
+        assert_eq!(parsed.addresses, vec!["203.0.113.0/24", "198.51.100.7"]);
+        let plain = "; DROP\n198.51.100.0/24 ; SBL1\n";
+        let parsed = parse(&source(Kind::Spamhaus, 0), plain);
+        assert_eq!(parsed.addresses, vec!["198.51.100.0/24"]);
+    }
+
+    #[test]
+    fn community_targets_reject_locals_wide_prefixes_and_bad_values() {
+        use crate::rules::normalize_community_target;
+        assert_eq!(
+            normalize_community_target("203.0.113.5").expect("exact"),
+            "203.0.113.5"
+        );
+        assert_eq!(
+            normalize_community_target("203.0.113.0/24").expect("prefix"),
+            "203.0.113.0/24"
+        );
+        assert_eq!(
+            normalize_community_target("2001:db8:1:2::5").expect("v6"),
+            "2001:db8:1:2::/64"
+        );
+        assert!(normalize_community_target("10.0.0.0/8").is_err());
+        assert!(normalize_community_target("192.168.1.0/24").is_err());
+        assert!(normalize_community_target("100.64.0.0/10").is_err());
+        assert!(normalize_community_target("0.0.0.0/0").is_err());
+        assert!(normalize_community_target("1.0.0.0/7").is_err());
+        assert!(normalize_community_target("2001:db8::/15").is_err());
+        assert!(normalize_community_target("not-an-ip").is_err());
     }
 
     #[test]

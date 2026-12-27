@@ -8,15 +8,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
 use crate::hosts::{
     CountryAction, CountryMode, CountryPolicy, DEFAULT_MAX_BODY_KIB, ForwardedHostMode, Header,
-    Host, OriginMode, ResponseMode, UpstreamOptions,
+    Host, LocationAccess, OriginMode, ResponseMode, UpstreamOptions,
 };
 use crate::logging::LogPrefs;
 
@@ -169,6 +169,9 @@ pub struct NginxConfig {
     acme_root: PathBuf,
     socket: PathBuf,
     state: Mutex<State>,
+    /// Network guards from Networking: never-block addresses, trusted proxies and hidden
+    /// gateways. Kept here so the render sees them without changing its signature.
+    guards: RwLock<crate::net::RenderGuards>,
 }
 
 /// `http://host:port` → `host:port`, which is what nginx accepts in an `upstream`
@@ -326,6 +329,14 @@ impl NginxConfig {
             acme_root,
             socket,
             state: Mutex::new(State::default()),
+            guards: RwLock::new(crate::net::RenderGuards::default()),
+        }
+    }
+
+    /// Replaces the network guards used by the next render.
+    pub fn set_guards(&self, guards: crate::net::RenderGuards) {
+        if let Ok(mut slot) = self.guards.write() {
+            *slot = guards;
         }
     }
 
@@ -491,6 +502,11 @@ impl NginxConfig {
         logging: &LogPrefs,
         tunnel: &crate::tunnel::TunnelPrefs,
     ) -> (String, Vec<Span>) {
+        let guards = self
+            .guards
+            .read()
+            .map(|slot| slot.clone())
+            .unwrap_or_default();
         let socket = self.socket.display().to_string();
         let pid = self
             .conf_path
@@ -576,6 +592,14 @@ impl NginxConfig {
             // IP travels in its header and nginx must trust it from there and nowhere else.
             line!("    set_real_ip_from {};", tunnel.source);
             line!("    real_ip_header CF-Connecting-IP;");
+        } else if !guards.trusted_proxies.is_empty() {
+            // An operator-declared proxy in front (Cloudflare without the tunnel, another
+            // reverse proxy): only these addresses may tell nginx who the visitor is.
+            for prefix in &guards.trusted_proxies {
+                line!("    set_real_ip_from {prefix};");
+            }
+            line!("    real_ip_header X-Forwarded-For;");
+            line!("    real_ip_recursive on;");
         }
         if hosts.iter().any(|host| host.enabled && host.tls) {
             line!("    ssl_protocols TLSv1.2 TLSv1.3;");
@@ -650,12 +674,19 @@ impl NginxConfig {
         let profile_limits = hosts
             .iter()
             .any(|host| host.enabled && host.limits.profile_rates());
-        if panel_hosts || profile_limits {
+        let any_local_rates = hosts.iter().any(|host| host.enabled && host.limits.rates());
+        let need_local = panel_hosts
+            || profile_limits
+            || any_local_rates
+            || !guards.never_block.is_empty()
+            || !guards.hidden.is_empty();
+        if need_local {
             if panel_hosts {
                 line!("    # local networks: the only place a ban does not reach the panel host");
-            } else {
+            } else if profile_limits {
                 line!("    # local networks: never counted by the per-visitor limits");
             }
+            line!("    # local networks and never-block addresses; hidden gateways are strangers");
             line!("    geo $guaita_local {{");
             line!("        default 0;");
             line!("        127.0.0.0/8 1;");
@@ -665,6 +696,39 @@ impl NginxConfig {
             line!("        192.168.0.0/16 1;");
             line!("        fe80::/10 1;");
             line!("        fc00::/7 1;");
+            for entry in &guards.hidden {
+                line!("        {entry} 0;");
+            }
+            for entry in &guards.never_block {
+                line!("        {entry} 1;");
+            }
+            line!("    }}");
+        }
+        if !guards.never_block.is_empty() {
+            line!("    geo $guaita_never_block {{");
+            line!("        default 0;");
+            for entry in &guards.never_block {
+                line!("        {entry} 1;");
+            }
+            line!("    }}");
+            // A never-block address skips bans and challenges on every host. The panel host
+            // already composes with `$guaita_local`.
+            for (source, target) in [
+                ("guaita_blocked", "guaita_blocked_eff"),
+                ("guaita_challenged", "guaita_challenged_eff"),
+            ] {
+                line!("    map \"${source}:$guaita_never_block\" ${target} {{");
+                line!("        default ${source};");
+                line!("        \"1:1\" 0;");
+                line!("    }}");
+            }
+            // The visitor challenge is keyed by the cookie id, so the address exemption is
+            // composed separately: a never-block address is not challenged either.
+            line!(
+                "    map \"$guaita_challenged_vid:$guaita_never_block\" $guaita_challenged_vid_eff {{"
+            );
+            line!("        default $guaita_challenged_vid;");
+            line!("        \"1:1\" 0;");
             line!("    }}");
         }
         if panel_hosts {
@@ -688,16 +752,26 @@ impl NginxConfig {
         // Per-host limits. The key is empty for loopback and private ranges, and nginx does not
         // account for an empty key: the allowlist wins, as it does for the rules engine.
         if hosts.iter().any(|host| host.enabled && host.limits.rates()) {
-            line!("    # request limits — loopback and private ranges are never counted");
-            line!("    map $remote_addr $guaita_limit_key {{");
-            line!("        default $binary_remote_addr;");
-            line!("        \"~^127\\.\" \"\";");
-            line!("        \"~^::1$\" \"\";");
-            line!("        \"~^10\\.\" \"\";");
-            line!("        \"~^192\\.168\\.\" \"\";");
-            line!("        \"~^172\\.(1[6-9]|2[0-9]|3[01])\\.\" \"\";");
-            line!("        \"~^fe80:\" \"\";");
-            line!("        \"~^f[cd]\" \"\";");
+            line!(
+                "    # request limits — local networks and never-block addresses are never counted"
+            );
+            line!(
+                "    # IPv6 clients count by /64: rotating inside the prefix does not reset the limit"
+            );
+            line!("    map $remote_addr $guaita_client_key {{");
+            line!("        \"~^::ffff:([0-9.]+)$\" $1;");
+            line!("        \"~^((?:[0-9a-fA-F]{{1,4}}:){{3}}[0-9a-fA-F]{{1,4}}):\" $1;");
+            line!(
+                "        \"~^([0-9a-fA-F]{{1,4}}:[0-9a-fA-F]{{1,4}}:[0-9a-fA-F]{{1,4}})::\" $1:0;"
+            );
+            line!("        \"~^([0-9a-fA-F]{{1,4}}:[0-9a-fA-F]{{1,4}})::\" $1:0:0;");
+            line!("        \"~^([0-9a-fA-F]{{1,4}})::\" $1:0:0:0;");
+            line!("        \"~^::\" 0:0:0:0;");
+            line!("        default $remote_addr;");
+            line!("    }}");
+            line!("    map $guaita_local $guaita_limit_key {{");
+            line!("        1 \"\";");
+            line!("        default $guaita_client_key;");
             line!("    }}");
             for host in hosts
                 .iter()
@@ -835,10 +909,19 @@ impl NginxConfig {
                         CountryMode::Off => {}
                     }
                     line!("    }}");
-                    line!("    map \"${{{var}_hit}}$guaita_acme_path\" ${var}_cut {{");
-                    line!("        \"10\" 1;");
-                    line!("        default 0;");
-                    line!("    }}");
+                    if guards.never_block.is_empty() {
+                        line!("    map \"${{{var}_hit}}$guaita_acme_path\" ${var}_cut {{");
+                        line!("        \"10\" 1;");
+                        line!("        default 0;");
+                        line!("    }}");
+                    } else {
+                        line!(
+                            "    map \"${{{var}_hit}}$guaita_acme_path:$guaita_never_block\" ${var}_cut {{"
+                        );
+                        line!("        \"10:0\" 1;");
+                        line!("        default 0;");
+                        line!("    }}");
+                    }
                 }
             }
             line!("");
@@ -984,6 +1067,23 @@ impl NginxConfig {
             line!("");
         }
 
+        // Without an explicit TLS default server nginx would hand an unknown SNI the first
+        // vhost's certificate. Refusing the handshake reveals no site name and no certificate.
+        let any_tls = enabled.iter().any(|host| host.tls);
+        let tls_default = enabled
+            .iter()
+            .any(|host| default_id.as_deref() == Some(host.id.as_str()) && host.tls);
+        if any_tls && !tls_default {
+            let https_port = self.https_port.load(Ordering::Relaxed);
+            line!("    # unknown SNI: refuse the handshake before showing any certificate");
+            line!("    server {{");
+            line!("        listen {https_port} ssl default_server;");
+            line!("        server_name _;");
+            line!("        ssl_reject_handshake on;");
+            line!("    }}");
+            line!("");
+        }
+
         for host in &enabled {
             let mut names = vec![host.hostname.clone()];
             names.extend(host.aliases.iter().cloned());
@@ -1120,6 +1220,27 @@ impl NginxConfig {
             for extra in response_header_lines(&host.headers, "        ") {
                 line!("{extra}");
             }
+            if host.security_headers {
+                // Everything the app may already send is hidden first, so the header below is
+                // the one the visitor gets, not a second copy.
+                for name in [
+                    "Server",
+                    "X-Powered-By",
+                    "X-AspNet-Version",
+                    "X-AspNetMvc-Version",
+                ] {
+                    line!("        proxy_hide_header {name};");
+                }
+                for (name, value) in SECURITY_HEADERS {
+                    let custom = host
+                        .headers
+                        .iter()
+                        .any(|header| header.response && header.name.eq_ignore_ascii_case(name));
+                    if !custom {
+                        line!("        add_header {name} \"{value}\" always;");
+                    }
+                }
+            }
             if host.tls {
                 let cert = self.certs_dir.join(&host.id).join("fullchain.pem");
                 let key = self.certs_dir.join(&host.id).join("privkey.pem");
@@ -1146,9 +1267,12 @@ impl NginxConfig {
                     line!("        ssl_verify_depth 3;");
                 }
                 if host.hsts {
-                    line!(
-                        "        add_header Strict-Transport-Security \"max-age=31536000\" always;"
-                    );
+                    let value = if host.hsts_subdomains {
+                        "max-age=31536000; includeSubDomains"
+                    } else {
+                        "max-age=31536000"
+                    };
+                    line!("        add_header Strict-Transport-Security \"{value}\" always;");
                 }
                 if host.ocsp {
                     line!("        ssl_stapling on;");
@@ -1168,10 +1292,23 @@ impl NginxConfig {
                     line!("        if ($guaita_panel_challenged_vid) {{ return 418; }}");
                 }
             } else {
-                line!("        if ($guaita_blocked) {{ return 403; }}");
+                let (blocked_var, challenged_var, vid_var) = if guards.never_block.is_empty() {
+                    (
+                        "guaita_blocked",
+                        "guaita_challenged",
+                        "guaita_challenged_vid",
+                    )
+                } else {
+                    (
+                        "guaita_blocked_eff",
+                        "guaita_challenged_eff",
+                        "guaita_challenged_vid_eff",
+                    )
+                };
+                line!("        if (${blocked_var}) {{ return 403; }}");
                 if challenge {
-                    line!("        if ($guaita_challenged) {{ return 418; }}");
-                    line!("        if ($guaita_challenged_vid) {{ return 418; }}");
+                    line!("        if (${challenged_var}) {{ return 418; }}");
+                    line!("        if (${vid_var}) {{ return 418; }}");
                 }
                 // Outside the country policies: a wall, or the same challenge a visitor gets — a
                 // challenge needs a proxy to hand the request to, so `return` and gRPC get 403.
@@ -1182,6 +1319,7 @@ impl NginxConfig {
                     for (policy, var) in policies {
                         let status = match policy.action {
                             CountryAction::Challenge if challenge => 418,
+                            CountryAction::Drop => 444,
                             _ => 403,
                         };
                         line!("        if (${var}_cut) {{ return {status}; }}");
@@ -1372,6 +1510,24 @@ impl NginxConfig {
                     line!("        location {path} {{");
                 } else {
                     line!("        location ^~ {path} {{");
+                }
+                match location.access {
+                    LocationAccess::Deny => {
+                        line!("            return 403;");
+                        line!("        }}");
+                        line!("");
+                        continue;
+                    }
+                    LocationAccess::LanOnly => {
+                        for network in LOCAL_NETWORKS {
+                            line!("            allow {network};");
+                        }
+                        line!("            deny all;");
+                        line!("        }}");
+                        line!("");
+                        continue;
+                    }
+                    LocationAccess::Proxy => {}
                 }
                 let target = location.upstream.trim();
                 let pass = if target.starts_with("unix:") {
@@ -1591,7 +1747,109 @@ impl NginxConfig {
             } else {
                 line!("    access_log off;");
             }
-            for item in &live {
+            // Layer 4 has no HTTP phase and nginx stream has no `if`: a banned address is
+            // routed to a local dead end that answers nothing and closes the connection.
+            let sink_socket = self
+                .conf_path
+                .parent()
+                .map(|dir| dir.join("stream-sink.sock"))
+                .unwrap_or_else(|| PathBuf::from("/data/nginx/stream-sink.sock"));
+            line!("    # dead end for blocked layer 4 connections: no data, then close");
+            line!("    server {{");
+            line!("        listen unix:{};", sink_socket.display());
+            line!("        return \"\";");
+            line!("    }}");
+            line!("    # bans and never-block addresses, same maps as the vhosts");
+            line!("    geo $guaita_stream_blocked {{");
+            line!("        default 0;");
+            line!("        include {};", self.bans_map_path().display());
+            line!("    }}");
+            if !guards.never_block.is_empty() {
+                line!("    geo $guaita_stream_never {{");
+                line!("        default 0;");
+                for entry in &guards.never_block {
+                    line!("        {entry} 1;");
+                }
+                line!("    }}");
+            }
+            let any_limit = live.iter().any(|item| item.limit_conn > 0);
+            if any_limit {
+                line!("    # IPv6 clients count by /64 in layer 4 too");
+                line!("    map $remote_addr $guaita_stream_client_key {{");
+                line!("        \"~^::ffff:([0-9.]+)$\" $1;");
+                line!("        \"~^((?:[0-9a-fA-F]{{1,4}}:){{3}}[0-9a-fA-F]{{1,4}}):\" $1;");
+                line!(
+                    "        \"~^([0-9a-fA-F]{{1,4}}:[0-9a-fA-F]{{1,4}}:[0-9a-fA-F]{{1,4}})::\" $1:0;"
+                );
+                line!("        \"~^([0-9a-fA-F]{{1,4}}:[0-9a-fA-F]{{1,4}})::\" $1:0:0;");
+                line!("        \"~^([0-9a-fA-F]{{1,4}})::\" $1:0:0:0;");
+                line!("        \"~^::\" 0:0:0:0;");
+                line!("        default $remote_addr;");
+                line!("    }}");
+                for (index, item) in live.iter().enumerate() {
+                    if item.limit_conn > 0 {
+                        line!(
+                            "    limit_conn_zone $guaita_stream_client_key zone=guaita_stream_{index}:10m;"
+                        );
+                    }
+                }
+            }
+            let any_country = live
+                .iter()
+                .any(|item| item.countries.iter().any(|policy| policy.active()));
+            if any_country {
+                line!("    # client country for layer 4");
+                line!("    geo $guaita_stream_country {{");
+                line!("        default \"\";");
+                line!("        include {};", self.countries_map_path().display());
+                line!("    }}");
+            }
+            for (index, item) in live.iter().enumerate() {
+                let mut key_parts: Vec<String> = vec!["$guaita_stream_blocked".to_string()];
+                for (slot, policy) in item
+                    .countries
+                    .iter()
+                    .filter(|policy| policy.active())
+                    .enumerate()
+                {
+                    let var = format!("guaita_sc_{index}_{slot}");
+                    line!("    map $guaita_stream_country {var}_hit {{");
+                    match policy.mode {
+                        crate::hosts::CountryMode::Allow => {
+                            line!("        default 1;");
+                            for code in &policy.list {
+                                line!("        {} 0;", code.trim().to_uppercase());
+                            }
+                        }
+                        crate::hosts::CountryMode::Block => {
+                            line!("        default 0;");
+                            for code in &policy.list {
+                                line!("        {} 1;", code.trim().to_uppercase());
+                            }
+                        }
+                        crate::hosts::CountryMode::Off => {}
+                    }
+                    line!("    }}");
+                    key_parts.push(format!("${var}_hit"));
+                }
+                if !guards.never_block.is_empty() {
+                    key_parts.push("$guaita_stream_never".to_string());
+                }
+                let default_target = if item.targets.len() > 1 {
+                    format!("guaita_stream_{}", item.id)
+                } else {
+                    item.targets.first().cloned().unwrap_or_default()
+                };
+                line!(
+                    "    map \"{}\" $guaita_stream_{index}_target {{",
+                    key_parts.join(":")
+                );
+                if !guards.never_block.is_empty() {
+                    line!("        \"~^[01:]+:1$\" {default_target};");
+                }
+                line!("        \"~1\" unix:{};", sink_socket.display());
+                line!("        default {default_target};");
+                line!("    }}");
                 if item.targets.len() > 1 {
                     line!("    upstream guaita_stream_{} {{", item.id);
                     if item.balance == crate::streams::StreamBalance::LeastConn {
@@ -1608,11 +1866,22 @@ impl NginxConfig {
                 } else {
                     line!("        listen {};", item.listen_port);
                 }
-                if item.targets.len() > 1 {
-                    line!("        proxy_pass guaita_stream_{};", item.id);
-                } else if let Some(target) = item.targets.first() {
-                    line!("        proxy_pass {target};");
+                for network in &item.allow {
+                    line!("        allow {network};");
                 }
+                for network in &item.deny {
+                    line!("        deny {network};");
+                }
+                if !item.allow.is_empty() && !item.deny.contains(&"all".to_string()) {
+                    line!("        deny all;");
+                }
+                if item.limit_conn > 0 {
+                    line!(
+                        "        limit_conn guaita_stream_{index} {};",
+                        item.limit_conn
+                    );
+                }
+                line!("        proxy_pass $guaita_stream_{index}_target;");
                 if item.proxy_protocol {
                     line!("        proxy_protocol on;");
                 }
@@ -1647,12 +1916,25 @@ impl NginxConfig {
         // mTLS: the bundles must exist before `nginx -t` reads them.
         self.sync_client_cas(hosts)?;
         let (rendered, spans) = self.render_with(hosts, access, streams, logging, tunnel);
-        // Each enabled host may generate two blocks (HTTP that redirects + HTTPS).
-        let expected = 1 + hosts
+        // Each enabled host may generate two blocks (HTTP that redirects + HTTPS), plus the
+        // default TLS server that refuses unknown SNI names.
+        let enabled: Vec<&Host> = hosts.iter().filter(|host| host.enabled).collect();
+        let default_id = enabled
             .iter()
-            .filter(|host| host.enabled)
-            .map(|host| 1 + usize::from(host.https_only()))
-            .sum::<usize>();
+            .find(|host| host.is_default_host())
+            .or_else(|| enabled.first())
+            .map(|host| host.id.clone());
+        let tls_reject = enabled.iter().any(|host| host.tls)
+            && !enabled
+                .iter()
+                .any(|host| default_id.as_deref() == Some(host.id.as_str()) && host.tls);
+        let expected = 1
+            + usize::from(tls_reject)
+            + hosts
+                .iter()
+                .filter(|host| host.enabled)
+                .map(|host| 1 + usize::from(host.https_only()))
+                .sum::<usize>();
         // Only the blocks the render generates in `http{}`, not a `server {` from custom HTML
         // nor those in `stream{}` (those use another indent and another count).
         let http_part = rendered.split("\nstream {").next().unwrap_or(&rendered);
@@ -1909,6 +2191,26 @@ impl NginxConfig {
 }
 
 /// True only when `pid` is a live nginx: the name is read from the kernel, not from the file.
+/// Protective response headers added when a host turns the option on.
+const SECURITY_HEADERS: [(&str, &str); 5] = [
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "strict-origin-when-cross-origin"),
+    ("X-Frame-Options", "SAMEORIGIN"),
+    ("Permissions-Policy", "browsing-topics=()"),
+    ("Cross-Origin-Opener-Policy", "same-origin-allow-popups"),
+];
+
+/// Networks that count as local for a private path (same list as the core allowlist).
+const LOCAL_NETWORKS: [&str; 7] = [
+    "127.0.0.0/8",
+    "::1/128",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "fe80::/10",
+    "fc00::/7",
+];
+
 fn is_nginx(pid: &str) -> bool {
     if pid.is_empty() || !pid.chars().all(|c| c.is_ascii_digit()) {
         return false;
@@ -1939,7 +2241,7 @@ fn bans_map_text(ips: &[String]) -> String {
     let mut list: Vec<&str> = ips
         .iter()
         .map(|ip| ip.trim())
-        .filter(|ip| ip.parse::<std::net::IpAddr>().is_ok())
+        .filter(|ip| crate::rules::canonical_ban_target(ip).is_ok())
         .collect();
     list.sort_unstable();
     list.dedup();
@@ -2301,8 +2603,10 @@ mod tests {
         );
         assert!(text.contains("ssl_verify_client on;"));
         assert!(text.contains("X-Client-Verify"));
-        // The private ranges are not throttled: empty key in the map.
-        assert!(text.contains("\"~^192\\.168\\.\" \"\";"));
+        // The private ranges and never-block addresses are not throttled: empty key in the map.
+        assert!(text.contains("geo $guaita_local {"));
+        assert!(text.contains("map $guaita_local $guaita_limit_key {"));
+        assert!(text.contains("        1 \"\";"));
     }
 
     #[test]
@@ -2425,6 +2729,10 @@ mod tests {
             targets: vec!["10.0.0.8:5432".into()],
             balance: crate::streams::StreamBalance::RoundRobin,
             proxy_protocol: false,
+            allow: vec![],
+            deny: vec![],
+            limit_conn: 0,
+            countries: vec![],
             enabled: true,
             created_at_ms: 0,
         }];
@@ -2535,6 +2843,7 @@ mod tests {
         web.locations = vec![crate::hosts::Location {
             path: "/api".into(),
             upstream: "http://10.0.0.9:8080".into(),
+            access: crate::hosts::LocationAccess::Proxy,
             strip_prefix: false,
             options: UpstreamOptions::default(),
         }];
@@ -2578,6 +2887,7 @@ mod tests {
         web.locations = vec![crate::hosts::Location {
             path: "/api".into(),
             upstream: "http://10.0.0.5:8080".into(),
+            access: crate::hosts::LocationAccess::Proxy,
             strip_prefix: true,
             options: Default::default(),
         }];
@@ -2826,12 +3136,14 @@ mod tests {
             crate::hosts::Location {
                 path: "/api".into(),
                 upstream: "http://10.0.0.5:8080".into(),
+                access: crate::hosts::LocationAccess::Proxy,
                 strip_prefix: false,
                 options: Default::default(),
             },
             crate::hosts::Location {
                 path: "= /salud".into(),
                 upstream: "unix:/run/salud.sock".into(),
+                access: crate::hosts::LocationAccess::Proxy,
                 strip_prefix: false,
                 options: Default::default(),
             },
@@ -2860,6 +3172,10 @@ mod tests {
                 targets: vec!["10.0.0.5:5432".into(), "10.0.0.6:5432".into()],
                 balance: crate::streams::StreamBalance::LeastConn,
                 proxy_protocol: false,
+                allow: vec![],
+                deny: vec![],
+                limit_conn: 0,
+                countries: vec![],
                 enabled: true,
                 created_at_ms: 0,
             },
@@ -2871,6 +3187,10 @@ mod tests {
                 targets: vec!["10.0.0.7:53".into()],
                 balance: crate::streams::StreamBalance::RoundRobin,
                 proxy_protocol: true,
+                allow: vec![],
+                deny: vec![],
+                limit_conn: 0,
+                countries: vec![],
                 enabled: true,
                 created_at_ms: 0,
             },
@@ -2882,6 +3202,10 @@ mod tests {
                 targets: vec!["10.0.0.8:6379".into()],
                 balance: crate::streams::StreamBalance::RoundRobin,
                 proxy_protocol: false,
+                allow: vec![],
+                deny: vec![],
+                limit_conn: 0,
+                countries: vec![],
                 enabled: false,
                 created_at_ms: 0,
             },
@@ -2904,11 +3228,23 @@ mod tests {
         );
         assert!(text.contains("upstream guaita_stream_pg {"), "{text}");
         assert!(text.contains("least_conn;"), "{text}");
-        assert!(text.contains("proxy_pass guaita_stream_pg;"), "{text}");
+        assert!(
+            text.contains("map \"$guaita_stream_blocked\" $guaita_stream_0_target {"),
+            "{text}"
+        );
+        assert!(text.contains("        default guaita_stream_pg;"), "{text}");
+        assert!(
+            text.contains("        proxy_pass $guaita_stream_0_target;"),
+            "{text}"
+        );
         assert!(text.contains("listen 5353 udp;"), "{text}");
         assert!(text.contains("proxy_protocol on;"), "{text}");
-        // A single target goes direct, with no upstream.
-        assert!(text.contains("proxy_pass 10.0.0.7:53;"), "{text}");
+        // A single target goes through its map default, with no upstream.
+        assert!(text.contains("        default 10.0.0.7:53;"), "{text}");
+        assert!(
+            text.contains("        proxy_pass $guaita_stream_1_target;"),
+            "{text}"
+        );
         // Disabled ones are not served.
         assert!(!text.contains("6379"), "{text}");
         // The http block comes first and the file still has a single http{}.
@@ -3541,6 +3877,179 @@ mod tests {
         let (text, _) = config.render(&[web]);
         assert!(
             text.contains("proxy_set_header Origin            \"\";"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn security_headers_and_hsts_subdomains_render_per_host() {
+        let config = config();
+        let mut web = host("web", "web.local", "http://127.0.0.1:3000");
+        web.tls = true;
+        web.hsts = true;
+        web.hsts_subdomains = true;
+        web.security_headers = true;
+        web.headers = vec![crate::hosts::Header {
+            name: "X-Frame-Options".to_string(),
+            value: "DENY".to_string(),
+            response: true,
+        }];
+        let text = config.render_config(&[web]);
+        assert!(
+            text.contains("max-age=31536000; includeSubDomains"),
+            "{text}"
+        );
+        assert!(text.contains("proxy_hide_header Server;"));
+        assert!(text.contains("proxy_hide_header X-Powered-By;"));
+        assert!(text.contains("add_header X-Content-Type-Options \"nosniff\" always;"));
+        assert!(
+            text.contains("add_header Referrer-Policy \"strict-origin-when-cross-origin\" always;")
+        );
+        // A custom X-Frame-Options wins over the built-in one.
+        assert!(text.contains("add_header X-Frame-Options \"DENY\" always;"));
+        assert!(!text.contains("add_header X-Frame-Options \"SAMEORIGIN\" always;"));
+        assert_eq!(text.matches("add_header X-Frame-Options").count(), 1);
+    }
+
+    #[test]
+    fn private_paths_can_be_lan_only_or_denied() {
+        let config = config();
+        let mut web = host("web", "web.local", "http://127.0.0.1:3000");
+        web.locations = vec![
+            crate::hosts::Location {
+                path: "/admin".to_string(),
+                upstream: String::new(),
+                access: LocationAccess::LanOnly,
+                strip_prefix: false,
+                options: Default::default(),
+            },
+            crate::hosts::Location {
+                path: "/private".to_string(),
+                upstream: String::new(),
+                access: LocationAccess::Deny,
+                strip_prefix: false,
+                options: Default::default(),
+            },
+        ];
+        let text = config.render_config(&[web]);
+        assert!(text.contains("location ^~ /admin {"), "{text}");
+        assert!(text.contains("allow 192.168.0.0/16;"), "{text}");
+        assert!(text.contains("deny all;"), "{text}");
+        assert!(text.contains("location ^~ /private {"), "{text}");
+        assert!(text.contains("            return 403;"), "{text}");
+    }
+
+    #[test]
+    fn a_country_policy_can_drop_the_connection() {
+        let config = config();
+        let mut web = host("web", "web.local", "http://127.0.0.1:3000");
+        web.countries = vec![CountryPolicy {
+            mode: CountryMode::Block,
+            list: vec!["RU".to_string()],
+            action: CountryAction::Drop,
+        }];
+        let text = config.render_config(&[web]);
+        assert!(
+            text.contains("if ($guaita_country_0_0_cut) { return 444; }"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn unknown_sni_is_refused_without_showing_a_certificate() {
+        let config = config();
+        let mut web = host("web", "web.local", "http://127.0.0.1:3000");
+        web.tls = true;
+        let text = config.render_config(&[Host::default_host(), web]);
+        assert!(text.contains("ssl_reject_handshake on;"), "{text}");
+        assert!(text.contains("listen 8443 ssl default_server;"), "{text}");
+    }
+
+    #[test]
+    fn network_guards_render_into_the_maps_and_the_real_ip_lines() {
+        let config = config();
+        config.set_guards(crate::net::RenderGuards {
+            never_block: vec!["203.0.113.7".to_string()],
+            trusted_proxies: vec!["172.18.0.2/32".to_string()],
+            hidden: vec!["172.17.0.1".to_string()],
+            gateway_as_lan: false,
+        });
+        let mut web = host("web", "web.local", "http://127.0.0.1:3000");
+        web.limits.rps = 10;
+        web.countries = vec![CountryPolicy {
+            mode: CountryMode::Block,
+            list: vec!["RU".to_string()],
+            action: CountryAction::Block,
+        }];
+        let text = config.render_config(&[Host::default_host(), web]);
+        assert!(text.contains("set_real_ip_from 172.18.0.2/32;"), "{text}");
+        assert!(text.contains("real_ip_header X-Forwarded-For;"), "{text}");
+        assert!(text.contains("       172.17.0.1 0;"), "{text}");
+        assert!(text.contains("       203.0.113.7 1;"), "{text}");
+        assert!(text.contains("geo $guaita_never_block {"), "{text}");
+        assert!(
+            text.contains("map \"$guaita_blocked:$guaita_never_block\" $guaita_blocked_eff {"),
+            "{text}"
+        );
+        assert!(
+            text.contains("if ($guaita_blocked_eff) { return 403; }"),
+            "{text}"
+        );
+        assert!(text.contains("map \"${guaita_country_1_0_hit}$guaita_acme_path:$guaita_never_block\" $guaita_country_1_0_cut {"), "{text}");
+    }
+
+    #[test]
+    fn layer_4_proxies_carry_address_rules_limits_and_countries() {
+        let streams = vec![crate::streams::StreamProxy {
+            id: "pg".into(),
+            name: "Postgres".into(),
+            listen_port: 5432,
+            protocol: crate::streams::StreamProtocol::Tcp,
+            targets: vec!["10.0.0.5:5432".into()],
+            balance: crate::streams::StreamBalance::RoundRobin,
+            proxy_protocol: false,
+            allow: vec!["10.0.0.0/8".into()],
+            deny: vec!["10.0.0.9".into()],
+            limit_conn: 4,
+            countries: vec![crate::hosts::CountryPolicy {
+                mode: crate::hosts::CountryMode::Block,
+                list: vec!["RU".into()],
+                action: crate::hosts::CountryAction::Block,
+            }],
+            enabled: true,
+            created_at_ms: 0,
+        }];
+        let text = config()
+            .render_with(
+                &[host("web", "web.local", "http://127.0.0.1:3000")],
+                None,
+                &streams,
+                &LogPrefs::default(),
+                &Default::default(),
+            )
+            .0;
+        assert!(text.contains("geo $guaita_stream_blocked {"), "{text}");
+        assert!(
+            text.contains("limit_conn_zone $guaita_stream_client_key zone=guaita_stream_0:10m;"),
+            "{text}"
+        );
+        assert!(text.contains("geo $guaita_stream_country {"), "{text}");
+        assert!(
+            text.contains("    map $guaita_stream_country guaita_sc_0_0_hit {"),
+            "{text}"
+        );
+        assert!(text.contains("        allow 10.0.0.0/8;"), "{text}");
+        assert!(text.contains("        deny 10.0.0.9;"), "{text}");
+        assert!(text.contains("        deny all;"), "{text}");
+        assert!(
+            text.contains(
+                "map \"$guaita_stream_blocked:$guaita_sc_0_0_hit\" $guaita_stream_0_target {"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("stream-sink.sock"), "{text}");
+        assert!(
+            text.contains("        limit_conn guaita_stream_0 4;"),
             "{text}"
         );
     }

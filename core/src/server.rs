@@ -53,6 +53,8 @@ pub struct Config {
     pub panel_dir: Option<PathBuf>,
     /// State root (`/data`): nginx logs and temp files come from here.
     pub data_dir: PathBuf,
+    /// Base URL of the DB-IP Lite downloads (`GUAITA_DBIP_DOWNLOAD`); `None` uses the default.
+    pub dbip_base: Option<String>,
     pub hosts_path: PathBuf,
     pub conf_path: PathBuf,
     pub auth_path: PathBuf,
@@ -133,7 +135,7 @@ pub struct App {
     lists: Arc<crate::lists::ListsStore>,
     /// Country ranges for the per-host allow/block policy (data, not a bundled database).
     countries: Arc<crate::countries::CountryStore>,
-    /// Optional GeoLite2 City/ASN databases (downloaded into `/data/geoip` with a license key).
+    /// DB-IP Lite country and ASN databases (downloaded into `/data/geoip` automatically).
     geoip: Arc<crate::geoip::GeoIpStore>,
     /// Which logs nginx writes to disk, and the free-space threshold.
     logging: Arc<crate::logging::LogStore>,
@@ -161,6 +163,12 @@ pub struct App {
     errors: Arc<crate::error_logs::ErrorLogStore>,
     /// Global audit trail of panel actions.
     audit: Arc<crate::audit::AuditLog>,
+    /// `/data`: where the daily configuration backups are written.
+    data_dir: PathBuf,
+    /// Active upstream checks (hosts and layer 4 streams).
+    probes: Arc<crate::probes::ProbeStore>,
+    /// DNS provider accounts for automatic DNS-01 challenges.
+    dns: Arc<crate::dns::DnsStore>,
     /// Debug-only administrator used when the login bypass is enabled.
     dev_user: Option<String>,
 }
@@ -173,6 +181,7 @@ impl App {
         // Public ports live in /data/network.json; the environment only provides the
         // initial value when the preference is 0 (fresh install or explicit reset).
         let network = crate::net::NetworkStore::load(&config.network_path);
+        crate::net::apply_guards(&network.get());
         let tunnel = crate::tunnel::TunnelStore::load(&config.tunnel_path, &config.cloudflared);
         let logging = Arc::new(crate::logging::LogStore::load(&config.logging_path));
         let prefs = network.get();
@@ -208,12 +217,16 @@ impl App {
             Arc::new(store)
         };
         let certs = Arc::new(CertStore::new(config.certs_dir.clone()));
+        let dns = Arc::new(crate::dns::DnsStore::load(
+            &config.data_dir.join("dns.json"),
+        ));
         let acme = Arc::new(crate::acme::Acme::new(
             &config.acme_dir,
             config.acme_directory.clone(),
             config.acme_ca.clone(),
             Arc::clone(&certs),
         ));
+        acme.attach_dns(Arc::clone(&dns));
         let streams = Arc::new(crate::streams::StreamStore::load(
             &config
                 .hosts_path
@@ -230,8 +243,7 @@ impl App {
         ));
         let geoip = Arc::new(crate::geoip::GeoIpStore::load(
             &config.data_dir.join("geoip"),
-            &config.data_dir.join("geoip.json"),
-            std::env::var("GUAITA_MAXMIND_DOWNLOAD").ok(),
+            config.dbip_base.clone(),
         ));
         let stats = Arc::new(crate::stats::TrafficStats::load(
             &config.data_dir.join("stats.json"),
@@ -309,6 +321,9 @@ impl App {
             firewall,
             cloudflare,
             lists,
+            data_dir: config.data_dir.clone(),
+            probes: Arc::new(crate::probes::ProbeStore::new()),
+            dns,
             countries,
             geoip,
             logging,
@@ -388,6 +403,7 @@ impl App {
             "prefs": prefs,
             "disk": disk,
             "history": { "enabled": prefs.history, "bytes": history_bytes },
+            "backups": crate::backup::summary(&self.data_dir),
         })
     }
 
@@ -484,6 +500,7 @@ impl App {
         let logging = self.logging.get();
         let tunnel = Arc::clone(&self.tunnel);
         let countries = Arc::clone(&self.countries);
+        nginx.set_guards(crate::net::render_guards(&self.network.get()));
         // Only the countries some host asks for go into the map: the render includes it, and a
         // table with every delegation in the world would be megabytes nginx re-reads on reload.
         let wanted: std::collections::BTreeSet<String> = hosts
@@ -494,6 +511,12 @@ impl App {
                     .iter()
                     .flat_map(|policy| policy.list.iter().cloned())
             })
+            .chain(streams.iter().flat_map(|stream| {
+                stream
+                    .countries
+                    .iter()
+                    .flat_map(|policy| policy.list.iter().cloned())
+            }))
             .collect();
         let result = tokio::task::spawn_blocking(move || {
             // The map has to exist before `nginx -t` reads the include.
@@ -813,6 +836,12 @@ fn schedule_acme(app: &Arc<App>, host: &crate::hosts::Host) {
     if !host.acme || !host.enabled || host.is_default {
         return;
     }
+    // Manual DNS-01 starts from the certificate tab: there is nobody to create the TXT record
+    // in the background, so a save must not start an order that would sit there.
+    if host.acme_challenge == crate::hosts::AcmeChallenge::Dns && host.dns_account.trim().is_empty()
+    {
+        return;
+    }
     // An already issued CA certificate is not thrown away: it is only renewed on expiry.
     if app
         .certs
@@ -847,6 +876,88 @@ fn ensure_certificate(app: &App, host: &crate::hosts::Host) -> Result<(), String
         return Ok(());
     }
     app.certs.ensure_self_signed(host).map(|_| ())
+}
+
+/// TCP reachability check for the host form: accepts the same upstream shapes the host does
+/// (http, https, unix:) and answers `{ ok, ms }` or `{ ok: false, error }` without turning a
+/// refused connection into a 500.
+async fn test_upstream(raw: &str) -> Result<Value, String> {
+    let url = raw.trim();
+    if url.is_empty() {
+        return Err("a target is required".into());
+    }
+    let timeout = std::time::Duration::from_secs(4);
+    let started = std::time::Instant::now();
+    let outcome: Result<(), String> = if let Some(path) = url.strip_prefix("unix:") {
+        if path.trim().is_empty() {
+            return Err("the unix: target has no path".into());
+        }
+        let socket = path.trim().to_string();
+        match tokio::time::timeout(timeout, tokio::net::UnixStream::connect(socket)).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(err)) => Err(err.to_string()),
+            Err(_) => Err("timed out".into()),
+        }
+    } else {
+        let (scheme, rest) = if let Some(rest) = url.strip_prefix("https://") {
+            ("https", rest)
+        } else if let Some(rest) = url.strip_prefix("http://") {
+            ("http", rest)
+        } else {
+            return Err("the target must start with http://, https:// or unix:".into());
+        };
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
+        if authority.is_empty() || authority.contains('@') {
+            return Err("the target has no valid host".into());
+        }
+        let default_port = if scheme == "https" { 443 } else { 80 };
+        let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
+            let Some((v6, tail)) = stripped.split_once(']') else {
+                return Err("the IPv6 target is malformed".into());
+            };
+            let port = tail
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .unwrap_or(default_port);
+            (v6.to_string(), port)
+        } else if let Some((host, port)) = authority.rsplit_once(':') {
+            (
+                host.to_string(),
+                port.parse::<u16>().map_err(|_| "invalid port")?,
+            )
+        } else {
+            (authority.to_string(), default_port)
+        };
+        if port == 0 {
+            return Err("invalid port".into());
+        }
+        let connect = async move {
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+                .await
+                .map_err(|err| err.to_string())?
+                .collect();
+            if addrs.is_empty() {
+                return Err("the name did not resolve".to_string());
+            }
+            let mut last = String::new();
+            for addr in addrs {
+                match tokio::net::TcpStream::connect(addr).await {
+                    Ok(_) => return Ok(()),
+                    Err(err) => last = err.to_string(),
+                }
+            }
+            Err(last)
+        };
+        match tokio::time::timeout(timeout, connect).await {
+            Ok(result) => result,
+            Err(_) => Err("timed out".into()),
+        }
+    };
+    let ms = started.elapsed().as_millis() as u64;
+    Ok(match outcome {
+        Ok(()) => json!({ "ok": true, "ms": ms }),
+        Err(err) => json!({ "ok": false, "error": err }),
+    })
 }
 
 fn auth_error(err: AuthError) -> Resp {
@@ -979,11 +1090,12 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
         // A token is a credential: reading its state is fine, minting or revoking it is not.
         // Downloading the country table is a fetch the server makes on request: it can reach
         // internal addresses, so it is an administrator's decision.
-        const ADMIN_WRITES: [&str; 6] = [
+        const ADMIN_WRITES: [&str; 7] = [
             "/api/feed",
             "/api/notify",
             "/api/cloudflare",
             "/api/lists",
+            "/api/dns",
             "/api/system/countries",
             "/api/system/geoip",
         ];
@@ -1536,14 +1648,18 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
         ),
         (&Method::GET, "/api/system/network") => json_response(StatusCode::OK, {
             let (hosts_port, https_port) = app.public_ports();
-            serde_json::to_value(crate::net::snapshot(
+            let mut value = serde_json::to_value(crate::net::snapshot(
                 app.admin_port,
                 hosts_port,
                 https_port,
                 &app.network.get(),
                 app.public_ip.get(),
             ))
-            .unwrap_or_default()
+            .unwrap_or_default();
+            if let Some((ip, requests)) = app.stats.hidden_traffic() {
+                value["hidden_traffic"] = json!({ "ip": ip, "requests": requests });
+            }
+            value
         }),
         (&Method::GET, "/api/system/interfaces") => json_response(
             StatusCode::OK,
@@ -1614,59 +1730,16 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
         (&Method::GET, "/api/system/geoip") => {
             json_response(StatusCode::OK, json!({ "geoip": app.geoip.view() }))
         }
-        (&Method::PUT, "/api/system/geoip") => match body_json(req).await {
-            Ok(value) => {
-                let saved = match value.get("license_key") {
-                    Some(Value::String(key)) => app.geoip.save_key(key),
-                    None | Some(Value::Null) => Ok(app.geoip.view()),
-                    Some(_) => Err("license_key must be a string".to_string()),
-                };
-                match saved {
-                    Ok(_) => {
-                        if value.get("license_key").and_then(Value::as_str).is_some() {
-                            let has_key = app.geoip.view().configured;
-                            app.audit.record(
-                                author.as_deref(),
-                                "geoip.key",
-                                "geolite2",
-                                if has_key {
-                                    "license key saved"
-                                } else {
-                                    "license key forgotten"
-                                },
-                                &client_ip,
-                            );
-                            if has_key {
-                                app.geoip.spawn_update();
-                            }
-                        }
-                        json_response(StatusCode::OK, json!({ "geoip": app.geoip.view() }))
-                    }
-                    Err(error) => json_response(
-                        StatusCode::BAD_REQUEST,
-                        json!({ "error": error, "geoip": app.geoip.view() }),
-                    ),
-                }
-            }
-            Err(error) => json_response(StatusCode::BAD_REQUEST, json!({ "error": error })),
-        },
         (&Method::POST, "/api/system/geoip/update") => {
-            if !app.geoip.view().configured {
-                json_response(
-                    StatusCode::BAD_REQUEST,
-                    json!({ "error": "save a MaxMind license key first" }),
-                )
-            } else {
-                app.geoip.spawn_update();
-                app.audit.record(
-                    author.as_deref(),
-                    "geoip.update",
-                    "geolite2",
-                    "requested a database download",
-                    &client_ip,
-                );
-                json_response(StatusCode::OK, json!({ "geoip": app.geoip.view() }))
-            }
+            app.geoip.spawn_update();
+            app.audit.record(
+                author.as_deref(),
+                "geoip.update",
+                "dbip",
+                "requested a database download",
+                &client_ip,
+            );
+            json_response(StatusCode::OK, json!({ "geoip": app.geoip.view() }))
         }
         (&Method::GET, "/api/system/geoip/lookup") => {
             let ip = query_text(&query, "ip").unwrap_or_default();
@@ -1681,6 +1754,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
         (&Method::PUT, "/api/system/network") => match body_json(req).await {
             Ok(value) => {
                 let current = app.network.get();
+                let previous_prefs = current.clone();
                 let list = |key: &str, fallback: Vec<String>| {
                     value
                         .get(key)
@@ -1736,7 +1810,18 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     tailscale: list("tailscale", current.tailscale),
                     hosts_port,
                     https_port,
+                    never_block: list("never_block", current.never_block.clone()),
+                    trusted_proxies: list("trusted_proxies", current.trusted_proxies.clone()),
+                    hidden_addresses: list("hidden_addresses", current.hidden_addresses.clone()),
+                    gateway_as_lan: value
+                        .get("gateway_as_lan")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(current.gateway_as_lan),
                 };
+                let guards_changed = prefs.never_block != previous_prefs.never_block
+                    || prefs.trusted_proxies != previous_prefs.trusted_proxies
+                    || prefs.hidden_addresses != previous_prefs.hidden_addresses
+                    || prefs.gateway_as_lan != previous_prefs.gateway_as_lan;
                 let invalid: Vec<&str> = prefs
                     .tailscale
                     .iter()
@@ -1818,6 +1903,29 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
 
                 match app.network.set(prefs) {
                     Ok(saved) => {
+                        if guards_changed {
+                            let applied = app.apply().await;
+                            let reload_error = applied.get("ok").and_then(Value::as_bool)
+                                != Some(true)
+                                || applied
+                                    .pointer("/nginx/last_error")
+                                    .map(|value| !value.is_null())
+                                    .unwrap_or(false);
+                            if reload_error {
+                                let _ = app.network.set(previous_prefs);
+                                let _ = app.apply().await;
+                                let detail = applied
+                                    .pointer("/nginx/last_error")
+                                    .filter(|value| !value.is_null())
+                                    .cloned()
+                                    .or_else(|| applied.get("error").cloned())
+                                    .unwrap_or_else(|| json!("nginx rejected the network rules"));
+                                return Ok(json_response(
+                                    StatusCode::CONFLICT,
+                                    json!({ "error": format!("could not apply the network rules: {detail}") }),
+                                ));
+                            }
+                        }
                         let (hosts_port, https_port) = app.public_ports();
                         json_response(
                             StatusCode::OK,
@@ -2109,9 +2217,22 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
         // ---- layer 4 proxies (TCP/UDP) ------------------------------------------------------
         (&Method::GET, "/api/streams") => {
             let streams = app.streams.list();
+            let enriched: Vec<Value> = streams
+                .into_iter()
+                .map(|stream| {
+                    let mut value = json!(stream);
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert(
+                            "probe".to_string(),
+                            json!(app.probes.get("stream", &stream.id)),
+                        );
+                    }
+                    value
+                })
+                .collect();
             json_response(
                 StatusCode::OK,
-                json!({ "streams": streams, "count": streams.len() }),
+                json!({ "streams": enriched, "count": enriched.len() }),
             )
         }
         (&Method::POST, "/api/streams") => match body_json(req).await {
@@ -2754,6 +2875,24 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             }
             json_response(StatusCode::OK, json!({ "certificates": list }))
         }
+        (&Method::POST, "/api/hosts/test-upstream") => match body_json(req).await {
+            Ok(value) => {
+                let raw = value
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                match test_upstream(&raw).await {
+                    Ok(outcome) => json_response(StatusCode::OK, outcome),
+                    Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+                }
+            }
+            Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+        },
+        (&Method::GET, "/api/health/probes") => {
+            json_response(StatusCode::OK, json!({ "probes": app.probes.all() }))
+        }
         (&Method::GET, "/api/hosts") => {
             // Each host carries the summary of its bound rules so the list can say how a host is
             // protected without opening it; counting them in the panel would be one request per
@@ -2768,6 +2907,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     let mut value = json!(host);
                     if let Some(object) = value.as_object_mut() {
                         object.insert("rules".to_string(), json!(summary));
+                        object.insert("probe".to_string(), json!(app.probes.get("host", &host.id)));
                     }
                     value
                 })
@@ -2881,6 +3021,8 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     crate::hosts::normalize_origin(&mut host);
                     crate::hosts::normalize_locations(&mut host.locations);
                     crate::hosts::normalize_country_list(&mut host.countries);
+                    crate::hosts::normalize_blocked_asns(&mut host.blocked_asns);
+                    host.dns_account = host.dns_account.trim().to_string();
                     crate::hosts::normalize_ban_steps(&mut host.ban_steps);
                     // The self-signed certificate writes /certs/<host_id>, so the id must exist
                     // before ensure_certificate (upsert would assign it too late).
@@ -3015,6 +3157,15 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                             host.tls = true;
                         }
                     }
+                    if let Some(challenge) = patch.acme_challenge {
+                        host.acme_challenge = challenge;
+                    }
+                    if let Some(staging) = patch.acme_staging {
+                        host.acme_staging = staging;
+                    }
+                    if let Some(account) = patch.dns_account {
+                        host.dns_account = account.trim().to_string();
+                    }
                     if let Some(force_https) = patch.force_https {
                         host.force_https = force_https;
                         if force_https {
@@ -3025,7 +3176,15 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                         host.hsts = hsts;
                         if hsts {
                             host.tls = true;
+                        } else {
+                            host.hsts_subdomains = false;
                         }
+                    }
+                    if let Some(hsts_subdomains) = patch.hsts_subdomains {
+                        host.hsts_subdomains = hsts_subdomains;
+                    }
+                    if let Some(security_headers) = patch.security_headers {
+                        host.security_headers = security_headers;
                     }
                     if let Some(ocsp) = patch.ocsp {
                         host.ocsp = ocsp;
@@ -3051,6 +3210,10 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     if let Some(mut countries) = patch.countries {
                         crate::hosts::normalize_country_list(&mut countries);
                         host.countries = countries;
+                    }
+                    if let Some(mut asns) = patch.blocked_asns {
+                        crate::hosts::normalize_blocked_asns(&mut asns);
+                        host.blocked_asns = asns;
                     }
                     if let Some(mut ban_steps) = patch.ban_steps {
                         crate::hosts::normalize_ban_steps(&mut ban_steps);
@@ -3387,6 +3550,27 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 json_response(StatusCode::OK, json!({ "ok": true }))
             }
             Err(err) => json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err })),
+        },
+        (&Method::GET, "/api/dns") => json_response(
+            StatusCode::OK,
+            json!({
+                "accounts": app.dns.view(),
+                "providers": crate::dns::PROVIDERS,
+            }),
+        ),
+        (&Method::PUT, "/api/dns") => match body_json(req).await {
+            Ok(value) => {
+                let incoming: Vec<crate::dns::DnsAccount> = value
+                    .get("accounts")
+                    .cloned()
+                    .and_then(|accounts| serde_json::from_value(accounts).ok())
+                    .unwrap_or_default();
+                match app.dns.set(incoming) {
+                    Ok(views) => json_response(StatusCode::OK, json!({ "accounts": views })),
+                    Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+                }
+            }
+            Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
         },
         (&Method::GET, "/api/lists") => json_response(
             StatusCode::OK,
@@ -3787,6 +3971,7 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     "key_path": app.certs.key_path(id).display().to_string(),
                     "info": info,
                     "renewal": renewal,
+                    "dns_records": app.acme.pending_records(id),
                 }),
             )
         }
@@ -3802,6 +3987,20 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 ));
             };
             let contact = session_token.and_then(|token| app.auth.session_email(token));
+            if host.acme_challenge == crate::hosts::AcmeChallenge::Dns
+                && host.dns_account.trim().is_empty()
+            {
+                return match app.acme.begin_dns(&host, contact.as_deref()).await {
+                    Ok(records) => Ok(json_response(
+                        StatusCode::OK,
+                        json!({ "pending": true, "dns": records }),
+                    )),
+                    Err(err) => Ok(json_response(
+                        StatusCode::BAD_REQUEST,
+                        json!({ "error": err }),
+                    )),
+                };
+            }
             match app.acme.issue(&host, contact.as_deref()).await {
                 Ok(detalle) => {
                     let mut estado = app.apply().await;
@@ -3817,6 +4016,32 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     StatusCode::BAD_GATEWAY,
                     json!({ "error": err, "acme_directory": app.acme.directory_url() }),
                 ),
+            }
+        }
+        (&Method::POST, p) if p.starts_with("/api/hosts/") && p.ends_with("/acme/dns/check") => {
+            let id = p["/api/hosts/".len()..]
+                .trim_end_matches("/acme/dns/check")
+                .trim_end_matches('/')
+                .to_string();
+            let Some(host) = app.hosts.get(&id) else {
+                return Ok(json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": "host not found" }),
+                ));
+            };
+            match app.acme.finish_dns(&host).await {
+                Ok(detail) => {
+                    app.note_acme(&id, Ok(&detail));
+                    let mut estado = app.apply().await;
+                    if let Some(obj) = estado.as_object_mut() {
+                        obj.insert("acme".into(), json!(detail));
+                    }
+                    json_response(StatusCode::OK, estado)
+                }
+                Err(err) => {
+                    app.note_acme(&id, Err(&err));
+                    json_response(StatusCode::CONFLICT, json!({ "error": err }))
+                }
             }
         }
         (&Method::PUT, p) if p.starts_with("/api/hosts/") && p.ends_with("/certificate") => {
@@ -4147,6 +4372,7 @@ async fn data_plane(
     // profile, so the first strike counts against the address. From the next request on, the
     // cookie is presented and the visitor has its own count.
     let profile_id = presented.unwrap_or_default();
+    let geo = app.geoip.lookup(&ip);
     let info = crate::rules::RequestInfo {
         host_id: &host.id,
         method: &method,
@@ -4155,6 +4381,11 @@ async fn data_plane(
         client_ip: &ip,
         user_agent: &user_agent,
         profile: &profile_id,
+        asn: geo.as_ref().and_then(|data| data.asn),
+        asn_class: geo
+            .as_ref()
+            .map(|data| data.asn_class.as_str())
+            .unwrap_or(""),
     };
     if copied.is_some() {
         record_rule_flow(&app, &host, &method, &path_query, &ip, "vid:copied", 200);
@@ -4179,6 +4410,21 @@ async fn data_plane(
         ));
     }
 
+    // A blocked AS number is cut here on inspected hosts. nginx cannot filter by ASN, so hosts
+    // without inspection get the ban from the traffic log instead.
+    if !local_source
+        && geo
+            .as_ref()
+            .and_then(|data| data.asn)
+            .is_some_and(|asn| host.blocked_asns.contains(&asn))
+    {
+        let asn = geo.as_ref().and_then(|data| data.asn).unwrap_or(0);
+        record_rule_flow(&app, &host, &method, &path_query, &ip, "asn", 403);
+        return Ok(attach_profile(
+            plain_response(StatusCode::FORBIDDEN, &format!("Blocked AS{asn}")),
+            &profile_cookie,
+        ));
+    }
     let decision = app.rules.check_request(&info);
     if !matches!(decision, crate::rules::Decision::Pass) {
         let status = decision.status().unwrap_or(403);
@@ -4428,6 +4674,7 @@ fn rules_from_log(app: &Arc<App>, sample: &crate::stats::Sample<'_>) {
         );
     }
     let profile = valid.unwrap_or_default();
+    let geo = app.geoip.lookup(ip);
     let info = crate::rules::RequestInfo {
         host_id: &host_id,
         method,
@@ -4436,7 +4683,36 @@ fn rules_from_log(app: &Arc<App>, sample: &crate::stats::Sample<'_>) {
         client_ip: ip,
         user_agent: sample.agent.unwrap_or(""),
         profile: &profile,
+        asn: geo.as_ref().and_then(|data| data.asn),
+        asn_class: geo
+            .as_ref()
+            .map(|data| data.asn_class.as_str())
+            .unwrap_or(""),
     };
+    // Hosts without inspection do not pass through the core: a blocked AS is applied by banning
+    // the address from the log (a few seconds later) instead of cutting the request.
+    if !inspect
+        && !crate::rules::is_allowlisted(ip)
+        && let Some(host) = app.hosts.get(&host_id)
+        && let Some(asn) = geo.as_ref().and_then(|data| data.asn)
+        && host.blocked_asns.contains(&asn)
+        && !app
+            .rules
+            .is_banned(ip)
+            .is_some_and(|ban| ban.rule_id == "asn-block")
+        && let Ok(ban) = app.rules.ban_system(
+            ip,
+            86_400,
+            "asn-block",
+            "Blocked ASN",
+            &format!("Blocked AS{asn} on {}", host.hostname),
+        )
+    {
+        warn!(ip = %ban.ip, asn, host = %host.hostname, "banned by a blocked ASN (from the log)");
+        app.notify.dispatch(crate::notify::Event::ban(&ban));
+        app.kernel_ban(&ban);
+        app.cloudflare.mark_dirty();
+    }
     // nginx answered 401 itself (no upstream behind it) on a host whose Access list asks for
     // basic auth: the password was wrong before the app was ever reached.
     let access_auth = sample.status == 401
@@ -4597,6 +4873,18 @@ async fn serve_data_plane(listener: UnixListener, app: Arc<App>) {
 
 /// Conditions worth a notification, checked once a minute. A condition is announced when it
 /// appears and forgotten when it clears: the same broken tunnel does not ring every minute.
+/// Runs the active upstream checks every 30 seconds and folds them into the store the host and
+/// stream lists read. It never blocks a request and never touches nginx.
+fn spawn_probes(app: Arc<App>) {
+    tokio::spawn(async move {
+        loop {
+            let targets = crate::probes::collect_targets(&app.hosts.list(), &app.streams.enabled());
+            app.probes.check_all(targets).await;
+            tokio::time::sleep(crate::probes::INTERVAL).await;
+        }
+    });
+}
+
 fn spawn_watchdog(app: Arc<App>) {
     tokio::spawn(async move {
         let mut announced: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -4692,6 +4980,8 @@ fn spawn_watchdog(app: Arc<App>) {
                 }
             }
 
+            events.extend(app.probes.down_events());
+
             let active: std::collections::HashSet<String> =
                 events.iter().map(|event| event.key.clone()).collect();
             for event in events {
@@ -4734,6 +5024,8 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     tokio::spawn(renew_loop(Arc::clone(&app)));
+    tokio::spawn(crate::backup::backup_loop(app.data_dir.clone()));
+    spawn_probes(Arc::clone(&app));
     // Public address for the diagram; it never blocks a request or the startup.
     crate::publicip::spawn(&app.public_ip);
     // Cloudflare Tunnel: starts the child when configured and enabled, and restarts it with backoff.
@@ -4893,6 +5185,12 @@ pub fn needs_renewal(not_after: Option<u64>, now: u64) -> bool {
 /// Does this host request issuance or renewal in this pass? Disabled hosts do not serve the
 /// HTTP-01 challenge, so requesting for them only burns quota and clutters the log.
 fn should_renew(host: &crate::hosts::Host, not_after: Option<u64>, now: u64) -> bool {
+    // Manual DNS-01 cannot renew unattended: the panel warns about expiry and the operator
+    // finishes it from the certificate tab.
+    if host.acme_challenge == crate::hosts::AcmeChallenge::Dns && host.dns_account.trim().is_empty()
+    {
+        return false;
+    }
     host.acme && host.enabled && needs_renewal(not_after, now)
 }
 

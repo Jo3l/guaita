@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
 // Inline IP with its flag and a card that opens on hover: country, region, city, the
-// network that announces it (org, ISP, domain) and the timezone ipwho.is knows, plus a
+// network that announces it (ASN, organisation) and the coordinates of the country centre, plus a
 // copy button. The card is teleported to the body and positioned fixed because the panel
 // clips its own overflow. The lookup is lazy: it starts when the card is opened, so a
 // table of hundreds of IPs does not ask for anything until one is looked at.

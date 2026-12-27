@@ -329,6 +329,12 @@ onUnmounted(() => {
             <a v-if="responseUrl(row)" :href="responseUrl(row)!" target="_blank" rel="noopener" class="mono link">{{ row.upstream }}</a>
             <span v-else class="mono">{{ row.upstream || "—" }}</span>
             <STag v-if="(row.upstreams?.length ?? 0) > 1" variant="info" class="ml">+{{ (row.upstreams?.length ?? 1) - 1 }}</STag>
+            <STag
+              v-if="row.probe && !row.probe.ok"
+              variant="danger"
+              class="ml"
+              :title="row.probe.last_error ?? ''"
+            >{{ $t("hosts.probeDown") }}</STag>
           </template>
           <a v-else-if="responseUrl(row)" :href="responseUrl(row)!" target="_blank" rel="noopener" class="link">
             <STag :variant="responseVariant(row)">{{ responseText(row) }}</STag>

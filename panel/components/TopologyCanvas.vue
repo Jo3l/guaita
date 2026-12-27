@@ -19,6 +19,8 @@ const props = defineProps<{
   publicIp?: string | null;
   /** Cloudflare Tunnel: the ingress is Cloudflare, not the public IP. */
   tunnel?: { active: boolean; running: boolean; restarts: number; source: string } | null;
+  /** Hidden gateway (Docker's bridge or the router) seen in recent traffic. */
+  hiddenTraffic?: { ip: string; requests: number } | null;
 }>();
 
 const emit = defineEmits<{ open: [id: string] }>();
@@ -157,8 +159,8 @@ function layout() {
     h: H_INGRESS,
     title: t("diagram.internetShort"),
     sub: `:${props.hostsPort} · :${props.httpsPort}`,
-    badges: "",
-    tone: "accent",
+    badges: props.hiddenTraffic ? t("diagram.hiddenBadge") : "",
+    tone: props.hiddenTraffic ? "warning" : "accent",
   });
   if (extraKinds.length) {
     let extraY = worldH / 2 - extrasTotal / 2;

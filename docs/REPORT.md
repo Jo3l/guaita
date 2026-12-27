@@ -689,20 +689,15 @@ TransMule share not only the look but the code: a fix in one `S*` works for both
   masked signature (`error_logs.rs`, `/api/error-logs[/problems]`), with the Problems and Lines tabs
   in the panel. The ring, the signature mask and the grouping are our own; no database engine is
   brought along: one Rust process, JSON state and two static Nuxt pages.
-- **Geolocation** (`geoip.rs`) answers the geolocation card from the server side with an
-  optional **MaxMind GeoLite2 City + ASN** pair, downloaded on demand with a free license key
-  (Settings → Geolocation, `/data/geoip.json` 0600, never returned) into `/data/geoip` and
-  memory-mapped, so the image does not grow and the updater refreshes them weekly. With the City
-  database loaded the core resolves every traffic-log address locally and `HostMinute` keeps
-  capped country/city/ASN maps per minute and host; `/api/stats/monitor` ranks them over the
-  chosen range, and the recent request ring carries the geo fields with `country`, `city`, `asn`
-  and `asn_org` filters. `useGeo` switches from browser-side ipwho.is to
-  `/api/system/geoip/lookup` as soon as City is loaded, so no visitor IP leaves the installation;
-  without a key (or with ASN alone) the browser fallback stays and the server geo fields are
-  empty. Taking a free MaxMind account is the only external dependency, and it is opt-in.
-- The **GeoLite2 databases are not shipped** and no database engine is added: the core keeps its
-  JSON state, the image keeps its size, and the MaxMind key is a credential granted to the
-  operator under MaxMind's own terms.
+- **Geolocation** (`geoip.rs`) uses the free **DB-IP Lite country and ASN** databases,
+  downloaded automatically into `/data/geoip` (no account or key; refreshed weekly with a
+  previous-month fallback) and memory-mapped. The country database gives country and continent;
+  coordinates come from embedded country centres (Natural Earth), so the map is country-level.
+  Attribution "IP Geolocation by DB-IP" (CC BY 4.0) is shown in Settings and the docs. The server
+  resolves every address locally; `useGeo` only talks to `/api/system/geoip/lookup`, and there
+  are no visitor lookups to third parties.
+- The **databases are not shipped** and no database engine is added beyond the `maxminddb` reader:
+  the core keeps its JSON state and the image keeps its size.
 - **ASN classification** (`asn.rs`) is read at lookup and aggregate time over the embedded
   MIT bad-asn-list (`assets/asn/hosting_asns.csv`, ~24 KiB in the binary): hosting/datacenter
   networks get `hosting`, everything else `other` (unclassified, not residential; ASN-DROP is
@@ -734,8 +729,8 @@ TransMule share not only the look but the code: a fix in one `S*` works for both
 | Component | Licence | Consequence |
 |---|---|---|
 | **guaita (whole repo)** | **GPL-3.0-only** | whatever enters has to be compatible with GPLv3 |
-| **maxminddb crate** | ISC | compatible; reads the optional GeoLite2 `.mmdb` files |
-| **GeoLite2 databases** | MaxMind terms (not shipped) | downloaded by the operator with their own key into `/data`, never baked into the image |
+| **maxminddb crate** | ISC | compatible; reads the DB-IP `.mmdb` files |
+| **DB-IP Lite databases** | CC BY 4.0 (attribution required) | downloaded automatically into `/data/geoip`, never baked into the image |
 | **bad-asn-list** | MIT | embedded CSV for the hosting/datacenter ASN classification; licence next to it in `core/assets/asn/` |
 | TransMule (code) | GPL-3.0 | same licence and same licensor: copied without friction |
 | nginx | BSD-2 | compatible |
@@ -782,7 +777,6 @@ Names discarded and why, so that the discussion is not revisited:
 | Name | Reason for discarding |
 |---|---|
 | Talaia | Talaia Networks, network traffic analytics, **acquired by Auvik**: same sector |
-| Portcullis | rejected by the user |
 | Vigía | taken on crates.io and PyPI, and "vigia" already means something else in English nautical usage |
 | Barbican / Redoubt / Umbral / Mirador | taken in the main registries |
 | Farero, Celador, Barbacana, Atalayero | valid; they remain as alternatives if a rename is ever needed |

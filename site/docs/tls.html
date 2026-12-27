@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TLS and certificates — Guaita documentation</title>
-  <meta name="description" content="Self-signed then ACME HTTP-01, renewal every six hours, force_https, HSTS, OCSP stapling, client certificates and the panel's own plain listener.">
+  <meta name="description" content="Self-signed then ACME HTTP-01 and DNS-01, renewal every six hours, force_https, HSTS, OCSP stapling, client certificates and the panel's own plain listener.">
   <link rel="canonical" href="https://jo3l.github.io/guaita/docs/tls.html">
   <meta name="theme-color" content="#0b1220">
   <script>
@@ -27,7 +27,7 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Guaita">
   <meta property="og:title" content="TLS and certificates — Guaita documentation">
-  <meta property="og:description" content="Self-signed then ACME HTTP-01, renewal every six hours, force_https, HSTS, OCSP stapling, client certificates and the panel's own plain listener.">
+  <meta property="og:description" content="Self-signed then ACME HTTP-01 or DNS-01, wildcards, staging, renewal every six hours, force_https, HSTS, OCSP stapling, client certificates and the panel's own plain listener.">
   <meta property="og:url" content="https://jo3l.github.io/guaita/docs/tls.html">
   <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
   <meta property="og:image:width" content="1200">
@@ -35,7 +35,7 @@
   <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="TLS and certificates — Guaita documentation">
-  <meta name="twitter:description" content="Self-signed then ACME HTTP-01, renewal every six hours, force_https, HSTS, OCSP stapling, client certificates and the panel's own plain listener.">
+  <meta name="twitter:description" content="Self-signed then ACME HTTP-01 or DNS-01, wildcards, staging, renewal every six hours, force_https, HSTS, OCSP stapling, client certificates and the panel's own plain listener.">
   <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
   <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" sizes="any">
@@ -160,6 +160,15 @@
           server are respected rather than retried in a loop.</p>
         </li>
       </ol>
+      <p>For wildcard names (<code>*.example.com</code>) or when port 80 is not reachable, set the
+      host's ACME challenge to <strong>DNS</strong>. With no DNS account selected the core creates
+      the order and the certificate tab shows the <code>_acme-challenge</code> TXT records; create
+      them, press <em>Check TXT and finish</em> and the core checks propagation over DNS-over-HTTPS
+      before validating. With a DNS account (Settings → DNS accounts: Cloudflare, deSEC, DuckDNS,
+      Porkbun) the records are created and removed automatically. <strong>ACME staging</strong>
+      uses the staging directory with its own account file, for testing without rate limits.
+      Manual DNS-01 hosts are not renewed in the background: the tab drives them. Wildcard names
+      require DNS-01 and the host form rejects an HTTP-01 wildcard.</p>
       <p>While testing, point <code>GUAITA_ACME_DIRECTORY</code> at the staging endpoint and use
       <code>GUAITA_ACME_CA</code> for an extra root. Both are container environment variables, so this
       is a decision made at deploy time, not per host.</p>

@@ -183,7 +183,7 @@ curl -s -b jar.txt http://127.0.0.1:8090/api/hosts</code></pre>
             <tr><td><code>/api/hosts/{id}</code></td><td>GET, PATCH, DELETE</td><td>Read, change or remove a host. <code>PATCH</code> takes the fields you send and leaves the rest.</td></tr>
             <tr><td><code>/api/hosts/{id}/actions</code></td><td>GET, PUT, DELETE</td><td>The reusable actions defined for the host.</td></tr>
             <tr><td><code>/api/hosts/{id}/certificate</code></td><td>GET, PUT, DELETE</td><td>Read the certificate in use, upload a chain and key, or remove it.</td></tr>
-            <tr><td><code>/api/hosts/{id}/acme</code></td><td>POST</td><td>Request a certificate over ACME now, instead of waiting for the renewal pass.</td></tr>
+            <tr><td><code>/api/hosts/{id}/acme</code></td><td>POST</td><td>Request a certificate over ACME now. With manual DNS-01 it returns <code>{pending:true, dns:[{name,value,domain}]}</code>.</td></tr>
             <tr><td><code>/api/hosts/{id}/history</code></td><td>GET</td><td>The stored versions of the host.</td></tr>
             <tr><td><code>/api/hosts/{id}/rollback/{v}</code></td><td>POST</td><td>Apply version <code>v</code> again, through the normal validated reload.</td></tr>
           </tbody>
@@ -232,6 +232,10 @@ curl -s -b jar.txt http://127.0.0.1:8090/api/hosts</code></pre>
           <tbody>
             <tr><td><code>/api/streams</code></td><td>GET, POST</td><td>List and create Layer 4 proxies.</td></tr>
             <tr><td><code>/api/streams/{id}</code></td><td>PATCH, DELETE</td><td>Change or remove a stream.</td></tr>
+            <tr><td><code>/api/hosts/test-upstream</code></td><td>POST</td><td>TCP reachability check of an upstream target for the host form.</td></tr>
+            <tr><td><code>/api/hosts/{id}/acme/dns/check</code></td><td>POST</td><td>Check TXT propagation and finish a manual DNS-01 order.</td></tr>
+            <tr><td><code>/api/health/probes</code></td><td>GET</td><td>Active upstream probe states.</td></tr>
+            <tr><td><code>/api/dns</code></td><td>GET, PUT</td><td>DNS provider accounts for automatic DNS-01 (admin write; tokens never returned).</td></tr>
             <tr><td><code>/api/access</code></td><td>GET</td><td>Users and access lists in one answer.</td></tr>
             <tr><td><code>/api/access/users</code></td><td>POST</td><td>Create a basic auth user.</td></tr>
             <tr><td><code>/api/access/users/{id}</code></td><td>PATCH, DELETE</td><td>Change the password or remove the user.</td></tr>

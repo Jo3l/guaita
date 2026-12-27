@@ -13,6 +13,10 @@ export PANEL_PORT="${PANEL_PORT:-3000}"
 
 mkdir -p /data/nginx/tmp/{client_body,proxy,fastcgi,uwsgi,scgi} /data/logs
 
+# A hard stop (or a crash) leaves nginx's stub_status socket and pid file behind. nginx then
+# refuses to start with "Address already in use", so runtime state is discarded before starting.
+rm -f /data/nginx/status.sock /data/nginx/nginx.pid
+
 echo "▸ core under cargo watch (rebuilds on save)"
 cargo watch --quiet --why --delay 0.3 -x run &
 WATCH_PID=$!

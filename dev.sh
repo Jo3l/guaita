@@ -61,6 +61,43 @@ cmd_net() {
   printf '  http://127.0.0.1:%s/  %s(managed hosts, by Host: %s)%s\n' "$HOSTS_PORT" "$DIM" "dev.guaita.local" "$NC"
 }
 
+# Nuxt watches the panel and its build output with chokidar. When another project has filled the
+# kernel's inotify budget (a Vite server watching node_modules can take >100k watches), nuxi dies
+# with dozens of ENOSPC stack traces and dev.sh tears the container down. Fail once, up front,
+# with the exact command that fixes it.
+check_inotify() {
+  node -e '
+const fs = require("fs");
+const max = Number(fs.readFileSync("/proc/sys/fs/inotify/max_user_watches", "utf8"));
+const counts = [];
+for (const pid of fs.readdirSync("/proc").filter((p) => /^\d+$/.test(p))) {
+  let watches = 0;
+  try {
+    for (const fd of fs.readdirSync(`/proc/${pid}/fdinfo`)) {
+      try {
+        const text = fs.readFileSync(`/proc/${pid}/fdinfo/${fd}`, "utf8");
+        watches += (text.match(/^inotify wd:/gm) || []).length;
+      } catch {}
+    }
+  } catch { continue; }
+  if (!watches) continue;
+  let cmd = "";
+  try { cmd = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ").trim().slice(0, 90); } catch {}
+  counts.push({ pid, watches, cmd });
+}
+counts.sort((a, b) => b.watches - a.watches);
+const used = counts.reduce((sum, entry) => sum + entry.watches, 0);
+const free = max - used;
+if (free >= 4000) process.exit(0);
+const top = counts.slice(0, 3).map((c) => `  PID ${c.pid} (${c.watches} watches): ${c.cmd}`).join("\n");
+console.error(`only ${free} inotify watches free (${used} of ${max} in use):\n${top}`);
+console.error("  raise the limit:  sudo sysctl -w fs.inotify.max_user_watches=524288");
+console.error("  and persist it:   echo \x27fs.inotify.max_user_watches=524288\x27 | sudo tee /etc/sysctl.d/99-inotify.conf");
+console.error("  or stop the dev server above.");
+process.exit(1);
+' 2>&1 || die "not enough inotify watches for the panel watcher (see above)"
+}
+
 preflight() {
   docker info >/dev/null 2>&1 || die "no accessible Docker daemon"
   command -v node >/dev/null 2>&1 || die "missing Node 20+"
@@ -68,6 +105,7 @@ preflight() {
   local major
   major="$(node --version | sed 's/v\([0-9]*\).*/\1/')"
   [ "$major" -ge 20 ] || die "Node 20+ required (found $(node --version))"
+  check_inotify
   mkdir -p "$ROOT/data/dev"
   if [ ! -f "$ROOT/data/dev/hosts.json" ]; then
     cp "$ROOT/docker/dev/hosts.dev.json" "$ROOT/data/dev/hosts.json"

@@ -3,7 +3,6 @@
 import type { ThemeId } from "~/composables/useTheme";
 import type { CountryTable } from "~/types/hosts";
 import type { GeoIpStatus, MutedEntry, MutedList } from "~/types/monitoring";
-import { setServerGeoMode } from "~/composables/useGeo";
 import type { TotpEnrollment } from "~/composables/useAuth";
 import { formatBytes } from "~/utils/bytes";
 
@@ -55,6 +54,8 @@ type StorageResponse = {
   disk: DiskInfo | null;
   /** What the history files weigh and whether they are being written. */
   history: { enabled: boolean; bytes: number };
+  /** Daily configuration backups in `<data>/backups`. */
+  backups?: { dir: string; count: number; last: string | null; keep: number } | null;
 };
 
 const { currentTheme, setTheme, themes, THEME_META } = useTheme();
@@ -234,6 +235,7 @@ const panes = computed(() => [
   { name: "storage", label: t("settings.tabStorage") },
   { name: "geolocation", label: t("settings.tabGeo") },
   { name: "muted", label: t("settings.tabMuted") },
+  { name: "dns", label: t("settings.tabDns") },
   { name: "notify", label: t("settings.tabNotify") },
   { name: "account", label: t("settings.tabAccount") },
   { name: "about", label: t("settings.tabAbout") },
@@ -317,16 +319,14 @@ onMounted(() => {
 
 const isAdmin = computed(() => state.value.role === "admin");
 
-// ─── Geolocation: optional GeoLite2 City/ASN databases downloaded with a MaxMind license key ───
+// ─── Geolocation: DB-IP Lite country and ASN databases, downloaded automatically ───
 const geoip = ref<GeoIpStatus | null>(null);
-const geoipKey = ref("");
 const geoipBusy = ref(false);
 const geoipError = ref<string | null>(null);
 let geoipTimer: ReturnType<typeof setInterval> | null = null;
 
 function applyGeoIp(status: GeoIpStatus) {
   geoip.value = status;
-  setServerGeoMode(status.enabled);
   if (status.downloading && !geoipTimer) {
     geoipTimer = setInterval(() => void loadGeoIp(true), 2000);
   } else if (!status.downloading && geoipTimer) {
@@ -342,40 +342,6 @@ async function loadGeoIp(quiet = false) {
     if (!quiet) geoipError.value = null;
   } catch (err) {
     if (!quiet) geoipError.value = err instanceof Error ? err.message : String(err);
-  }
-}
-
-async function saveGeoIpKey() {
-  if (!geoipKey.value.trim()) return;
-  geoipBusy.value = true;
-  geoipError.value = null;
-  try {
-    const data = await apiJson<{ geoip: GeoIpStatus }>("/admin/api/system/geoip", {
-      method: "PUT",
-      body: JSON.stringify({ license_key: geoipKey.value.trim() }),
-    });
-    geoipKey.value = "";
-    applyGeoIp(data.geoip);
-  } catch (err) {
-    geoipError.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    geoipBusy.value = false;
-  }
-}
-
-async function forgetGeoIpKey() {
-  geoipBusy.value = true;
-  geoipError.value = null;
-  try {
-    const data = await apiJson<{ geoip: GeoIpStatus }>("/admin/api/system/geoip", {
-      method: "PUT",
-      body: JSON.stringify({ license_key: "" }),
-    });
-    applyGeoIp(data.geoip);
-  } catch (err) {
-    geoipError.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    geoipBusy.value = false;
   }
 }
 
@@ -708,6 +674,16 @@ function setAlertPercent(value: number) {
                 {{ $t("settings.storageHistoryOff") }}
               </p>
 
+              <p v-if="storage?.backups" class="muted small">
+                {{
+                  $t("settings.storageBackups", {
+                    count: storage.backups.count,
+                    keep: storage.backups.keep,
+                    last: storage.backups.last ?? "—",
+                    dir: storage.backups.dir,
+                  })
+                }}
+              </p>
               <p class="muted small">{{ $t("settings.storageHint") }}</p>
             </template>
             <p v-else class="muted small">{{ $t("settings.querying") }}</p>
@@ -762,20 +738,20 @@ function setAlertPercent(value: number) {
           <AppPanel :title="$t('settings.geoipTitle')" :subtitle="$t('settings.geoipHint')">
             <template #actions>
               <STag size="sm" :variant="geoip?.enabled ? 'success' : 'default'">
-                {{ geoip?.enabled ? $t("settings.geoipReady") : $t("settings.geoipFallback") }}
+                {{ geoip?.enabled ? $t("settings.geoipReady") : $t("settings.geoipMissing") }}
               </STag>
             </template>
             <SAlert v-if="geoipError" variant="error" closable>{{ geoipError }}</SAlert>
             <SAlert v-if="geoip?.last_error" variant="warning">{{ geoip.last_error }}</SAlert>
             <dl class="facts">
-              <dt>{{ $t("settings.geoipCity") }}</dt>
+              <dt>{{ $t("settings.geoipCountry") }}</dt>
               <dd>
                 <span class="inline">
-                  <STag size="sm" :variant="geoip?.city_present ? 'success' : 'default'">
-                    {{ geoip?.city_present ? $t("settings.geoipLoaded") : $t("settings.geoipMissing") }}
+                  <STag size="sm" :variant="geoip?.country_present ? 'success' : 'default'">
+                    {{ geoip?.country_present ? $t("settings.geoipLoaded") : $t("settings.geoipMissing") }}
                   </STag>
-                  <span v-if="geoip?.city_present" class="muted small">
-                    {{ formatBytes(geoip.city_bytes) }} · {{ geoipDate(geoip.city_build_ms) }}
+                  <span v-if="geoip?.country_present" class="muted small">
+                    {{ formatBytes(geoip.country_bytes) }} · {{ geoipDate(geoip.country_build_ms) }}
                   </span>
                 </span>
               </dd>
@@ -790,8 +766,6 @@ function setAlertPercent(value: number) {
                   </span>
                 </span>
               </dd>
-              <dt>{{ $t("settings.geoipKey") }}</dt>
-              <dd>{{ geoip?.configured ? `••••${geoip.key_hint}` : $t("settings.geoipNoKey") }}</dd>
               <dt>{{ $t("settings.geoipHostingList") }}</dt>
               <dd>{{ $t("settings.geoipHostingCount", { n: geoip?.hosting_asns ?? 0 }) }}</dd>
               <template v-if="geoip?.downloading">
@@ -799,104 +773,23 @@ function setAlertPercent(value: number) {
                 <dd><STag size="sm" variant="info">{{ $t("settings.geoipDownloading") }}</STag></dd>
               </template>
             </dl>
-            <SFormItem :label="$t('settings.geoipKeyLabel')">
-              <div class="geo-row">
-                <SInput
-                  v-model="geoipKey"
-                  type="password"
-                  autocomplete="off"
-                  :placeholder="geoip?.configured ? $t('settings.geoipKeyKeep') : $t('settings.geoipKeyPlaceholder')"
-                  :disabled="!isAdmin || geoipBusy"
-                />
-                <SButton
-                  variant="primary"
-                  :label="$t('settings.geoipSave')"
-                  :disabled="!isAdmin || geoipBusy || !geoipKey.trim()"
-                  :loading="geoipBusy"
-                  @click="saveGeoIpKey"
-                />
-              </div>
-            </SFormItem>
             <div class="geoip-actions">
               <SButton
                 size="sm"
                 icon="mdi-cloud-download-outline"
                 :label="$t('settings.geoipUpdate')"
-                :disabled="!isAdmin || geoipBusy || !geoip?.configured || geoip?.downloading"
+                :disabled="!isAdmin || geoipBusy || geoip?.downloading"
                 @click="updateGeoIp"
               />
-              <SButton
-                v-if="geoip?.configured"
-                size="sm"
-                variant="danger"
-                :label="$t('settings.geoipForget')"
-                :disabled="!isAdmin || geoipBusy"
-                @click="forgetGeoIpKey"
-              />
-            </div>
-            <div class="geoip-guide">
-              <p class="geoip-guide-title">{{ $t("settings.geoipGuideTitle") }}</p>
-              <p class="muted small">{{ $t("settings.geoipGuideIntro") }}</p>
-              <ol class="geoip-guide-steps">
-                <li>
-                  <span>{{ $t("settings.geoipGuideStep1") }}</span>
-                  <a
-                    class="geoip-link"
-                    href="https://www.maxmind.com/en/geolite2/signup"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {{ $t("settings.geoipGuideCreate") }}
-                    <span class="mdi mdi-open-in-new" aria-hidden="true" />
-                  </a>
-                </li>
-                <li>
-                  <span>{{ $t("settings.geoipGuideStep2") }}</span>
-                  <a
-                    class="geoip-link"
-                    href="https://www.maxmind.com/en/accounts/current/license-key"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {{ $t("settings.geoipGuideKeys") }}
-                    <span class="mdi mdi-open-in-new" aria-hidden="true" />
-                  </a>
-                  <a
-                    class="geoip-link"
-                    href="https://support.maxmind.com/knowledge-base/articles/generate-a-maxmind-license-key"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {{ $t("settings.geoipGuideHow") }}
-                    <span class="mdi mdi-open-in-new" aria-hidden="true" />
-                  </a>
-                </li>
-                <li>{{ $t("settings.geoipGuideStep3") }}</li>
-                <li>{{ $t("settings.geoipGuideStep4") }}</li>
-              </ol>
-              <p class="geoip-guide-links muted small">
-                <a
-                  class="geoip-link"
-                  href="https://www.maxmind.com/en/accounts/current/geoip/downloads"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {{ $t("settings.geoipGuideDownloads") }}
-                  <span class="mdi mdi-open-in-new" aria-hidden="true" />
-                </a>
-                <a
-                  class="geoip-link"
-                  href="https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {{ $t("settings.geoipGuideDocs") }}
-                  <span class="mdi mdi-open-in-new" aria-hidden="true" />
-                </a>
-              </p>
             </div>
             <p v-if="!isAdmin" class="muted small">{{ $t("settings.geoipAdminOnly") }}</p>
             <p class="muted small">{{ $t("settings.geoipWhere") }}</p>
+            <p class="muted small">
+              <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">
+                {{ $t("settings.geoipAttribution") }}
+                <span class="mdi mdi-open-in-new" aria-hidden="true" />
+              </a>
+            </p>
           </AppPanel>
         </section>
       </STabPane>
@@ -943,6 +836,12 @@ function setAlertPercent(value: number) {
             <p v-else class="muted small">{{ mutedLoaded ? $t("settings.mutedEmpty") : $t("settings.querying") }}</p>
           </AppPanel>
         </section>
+      </STabPane>
+
+      <STabPane name="dns" :active="tab === 'dns'" class="pane">
+        <AppPanel :title="$t('settings.dnsTitle')" :subtitle="$t('settings.dnsHint')">
+          <DnsAccounts />
+        </AppPanel>
       </STabPane>
 
       <STabPane name="notify" :active="tab === 'notify'" class="pane">
@@ -1173,18 +1072,6 @@ function setAlertPercent(value: number) {
   min-width: 0;
 }
 .geoip-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
-.geoip-guide {
-  margin: 12px 0;
-  padding: 12px 14px;
-  border: 1px solid var(--s-border);
-  border-radius: 10px;
-  background: var(--s-bg-surface-alt);
-  font-size: 13px;
-}
-.geoip-guide p { margin: 0; }
-.geoip-guide-title { font-weight: 600; margin-bottom: 4px; }
-.geoip-guide-steps { margin: 8px 0; padding-left: 20px; display: grid; gap: 5px; }
-.geoip-guide-links { display: flex; flex-wrap: wrap; gap: 6px 12px; }
 .geoip-link {
   display: inline-flex;
   align-items: center;

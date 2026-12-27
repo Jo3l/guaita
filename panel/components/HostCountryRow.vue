@@ -19,6 +19,7 @@ const modes = computed(() => [
 const actions = computed(() => [
   { label: t("hosts.countryActionBlock"), value: "block" },
   { label: t("hosts.countryActionChallenge"), value: "challenge" },
+  { label: t("hosts.countryActionDrop"), value: "drop" },
 ]);
 
 function patch(part: Partial<CountryDraft>) {

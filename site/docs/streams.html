@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Streams: TCP and UDP proxying — Guaita docs</title>
-  <meta name="description" content="Layer 4 proxying: one listening port, several targets, round robin or least connections, PROXY protocol, refused ports and what streams leave out.">
+  <meta name="description" content="Layer 4 proxying: one listening port, several targets, round robin or least connections, PROXY protocol, address allow/deny rules, connection limits, country policies and bans, refused ports and what streams leave out.">
   <link rel="canonical" href="https://jo3l.github.io/guaita/docs/streams.html">
   <meta name="theme-color" content="#0b1220">
   <script>
@@ -27,7 +27,7 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Guaita">
   <meta property="og:title" content="Streams: TCP and UDP proxying — Guaita docs">
-  <meta property="og:description" content="Layer 4 proxying: one listening port, several targets, round robin or least connections, PROXY protocol, refused ports and what streams leave out.">
+  <meta property="og:description" content="Layer 4 proxying: one listening port, several targets, round robin or least connections, PROXY protocol, address allow/deny rules, connection limits, country policies and bans, refused ports and what streams leave out.">
   <meta property="og:url" content="https://jo3l.github.io/guaita/docs/streams.html">
   <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
   <meta property="og:image:width" content="1200">
@@ -35,7 +35,7 @@
   <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Streams: TCP and UDP proxying — Guaita docs">
-  <meta name="twitter:description" content="Layer 4 proxying: one listening port, several targets, round robin or least connections, PROXY protocol, refused ports and what streams leave out.">
+  <meta name="twitter:description" content="Layer 4 proxying: one listening port, several targets, round robin or least connections, PROXY protocol, address allow/deny rules, connection limits, country policies and bans, refused ports and what streams leave out.">
   <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
   <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" sizes="any">
@@ -210,6 +210,18 @@
       </div>
     </article>
   </div>
+<section>
+      <h2 id="rules">Rules at layer 4</h2>
+      <p>Each stream can carry address and network allow/deny lists, a per-address connection limit
+      (IPv6 counted by /64) and country policies using the same country table as the vhosts. The
+      nginx <code>stream{}</code> block includes the same <code>bans.map</code> as the vhosts, so
+      banned addresses are refused on stream ports too; <code>never_block</code> addresses are
+      exempt. Because the stream module has no <code>if</code>, a matching connection is routed to
+      an internal dead-end socket that sends nothing and closes. Streams still do not pass through
+      the core: no inspection, flows, rules or visitor cookie.</p>
+      <p>The host and stream lists tag a row when its active probe (a TCP/unix check every 30 s to
+      the first target) reports the destination down.</p>
+    </section>
 </main>
 <footer class="site-footer">
   <div class="wrap">

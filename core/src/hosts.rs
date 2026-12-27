@@ -71,14 +71,33 @@ fn default_redirect_code() -> u16 {
     302
 }
 
+/// What a custom location does: proxy to a target, refuse every visitor, or refuse everyone
+/// outside the local networks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocationAccess {
+    /// Forward to `upstream` (the original behaviour).
+    #[default]
+    Proxy,
+    /// Only the local networks (loopback and private ranges) may enter.
+    LanOnly,
+    /// Nobody may enter: the path answers 403.
+    Deny,
+}
+
 /// Path with its own target, served before the host's `location /` (custom
 /// location): `/api` to another port, `/static` to a CDN, a `unix:` to a local service.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Location {
     /// Path prefix (`/api`) or exact match (`= /health`). Always starts with `/` or `= /`.
     pub path: String,
-    /// `http://host:puerto`, `https://host:puerto` o `unix:/ruta.sock`.
+    /// `http://host:puerto`, `https://host:puerto` o `unix:/ruta.sock`. Empty for `lan_only`
+    /// and `deny`.
+    #[serde(default)]
     pub upstream: String,
+    /// What this location does. Old documents carry no field: they proxy.
+    #[serde(default)]
+    pub access: LocationAccess,
     /// `proxy_pass` with a trailing slash: the matched prefix is removed before forwarding.
     #[serde(default)]
     pub strip_prefix: bool,
@@ -297,6 +316,15 @@ impl ClientTls {
 /// `Allow` fails closed — an address the table does not cover is outside the list — and `Block`
 /// fails open. The action decides what the visitor gets: a plain `403`, or the same proof-of-work
 /// challenge the ban ladder uses, which is cheaper to explain to a person than a wall.
+/// How ACME proves the host owns its names: HTTP-01 (served by nginx) or manual DNS-01
+/// (TXT records the operator — or a DNS account — creates). Wildcards require DNS-01.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AcmeChallenge {
+    #[default]
+    Http,
+    Dns,
+}
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CountryPolicy {
     #[serde(default)]
@@ -323,6 +351,8 @@ pub enum CountryAction {
     #[default]
     Block,
     Challenge,
+    /// Close the connection without an answer (nginx 444).
+    Drop,
 }
 
 impl CountryPolicy {
@@ -380,6 +410,14 @@ where
 /// Normalizes every policy, drops the rows that decide nothing and caps the list. A policy whose
 /// mode is `off` but which still carries codes is kept: that is a list somebody turned off on
 /// purpose, not an empty form row.
+/// Sorts and deduplicates the blocked ASN list; past 128 entries the operator wants a rule.
+pub fn normalize_blocked_asns(list: &mut Vec<u32>) {
+    list.retain(|asn| *asn > 0);
+    list.sort_unstable();
+    list.dedup();
+    list.truncate(128);
+}
+
 pub fn normalize_country_list(policies: &mut Vec<CountryPolicy>) {
     for policy in policies.iter_mut() {
         normalize_countries(policy);
@@ -500,12 +538,27 @@ pub struct Host {
     /// Requests the certificate via ACME (Let's Encrypt or another one) and renews it automatically.
     #[serde(default)]
     pub acme: bool,
+    /// ACME challenge type: `http` (default) or `dns` (manual TXT or a DNS account).
+    #[serde(default)]
+    pub acme_challenge: AcmeChallenge,
+    /// Use Let's Encrypt's staging directory when issuing for this host.
+    #[serde(default)]
+    pub acme_staging: bool,
+    /// DNS provider account id for automatic DNS-01; empty = manual TXT records.
+    #[serde(default)]
+    pub dns_account: String,
     /// HTTPS only: the hosts port responds `301` to the HTTPS one.
     #[serde(default)]
     pub force_https: bool,
     /// Adds `Strict-Transport-Security` in the TLS vhost.
     #[serde(default)]
     pub hsts: bool,
+    /// Adds `includeSubDomains` to the HSTS header (only with `hsts`).
+    #[serde(default)]
+    pub hsts_subdomains: bool,
+    /// Adds a small set of protective response headers and hides the software banner.
+    #[serde(default)]
+    pub security_headers: bool,
     /// OCSP stapling in the TLS vhost (needs a resolver in the `http` block).
     #[serde(default)]
     pub ocsp: bool,
@@ -529,6 +582,10 @@ pub struct Host {
     /// live in the same host: they are rendered in order and the first cut wins.
     #[serde(default, deserialize_with = "one_or_many_countries")]
     pub countries: Vec<CountryPolicy>,
+    /// Autonomous systems refused on this host (blocks the request on inspected hosts, bans from
+    /// the traffic log on hosts without inspection: nginx cannot filter by ASN).
+    #[serde(default)]
+    pub blocked_asns: Vec<u32>,
     /// What a ban does on this host, step by strike: challenge or address ban.
     #[serde(default = "default_ban_steps")]
     pub ban_steps: Vec<BanStep>,
@@ -580,8 +637,13 @@ impl Default for Host {
             forwarded_host: ForwardedHost::default(),
             tls: false,
             acme: false,
+            acme_challenge: AcmeChallenge::Http,
+            acme_staging: false,
+            dns_account: String::new(),
             force_https: false,
             hsts: false,
+            hsts_subdomains: false,
+            security_headers: false,
             ocsp: false,
             http2: true,
             gzip: true,
@@ -589,6 +651,7 @@ impl Default for Host {
             forward_auth: ForwardAuth::default(),
             client_tls: ClientTls::default(),
             countries: Vec::new(),
+            blocked_asns: Vec::new(),
             ban_steps: default_ban_steps(),
             tunnel: false,
             locations: Vec::new(),
@@ -705,9 +768,19 @@ pub struct HostPatch {
     #[serde(default)]
     pub acme: Option<bool>,
     #[serde(default)]
+    pub acme_challenge: Option<AcmeChallenge>,
+    #[serde(default)]
+    pub acme_staging: Option<bool>,
+    #[serde(default)]
+    pub dns_account: Option<String>,
+    #[serde(default)]
     pub force_https: Option<bool>,
     #[serde(default)]
     pub hsts: Option<bool>,
+    #[serde(default)]
+    pub hsts_subdomains: Option<bool>,
+    #[serde(default)]
+    pub security_headers: Option<bool>,
     #[serde(default)]
     pub ocsp: Option<bool>,
     #[serde(default)]
@@ -722,6 +795,8 @@ pub struct HostPatch {
     pub client_tls: Option<ClientTls>,
     #[serde(default, deserialize_with = "one_or_many_countries_opt")]
     pub countries: Option<Vec<CountryPolicy>>,
+    #[serde(default)]
+    pub blocked_asns: Option<Vec<u32>>,
     #[serde(default)]
     pub ban_steps: Option<Vec<BanStep>>,
     #[serde(default)]
@@ -785,6 +860,7 @@ impl HostStore {
             }
             let countries = host.countries.clone();
             normalize_country_list(&mut host.countries);
+            normalize_blocked_asns(&mut host.blocked_asns);
             if host.countries != countries {
                 changed = true;
             }
@@ -826,7 +902,12 @@ impl HostStore {
                     host.acme = false;
                     host.force_https = false;
                     host.hsts = false;
+                    host.hsts_subdomains = false;
                     host.ocsp = false;
+                    changed = true;
+                }
+                if host.security_headers {
+                    host.security_headers = false;
                     changed = true;
                 }
                 if !host.locations.is_empty()
@@ -911,6 +992,8 @@ impl HostStore {
             host.acme = false;
             host.force_https = false;
             host.hsts = false;
+            host.hsts_subdomains = false;
+            host.security_headers = false;
             host.ocsp = false;
             host.limits = Limits::default();
             host.forward_auth = ForwardAuth::default();
@@ -1083,6 +1166,30 @@ pub fn validate(host: &Host) -> Result<(), String> {
             "at most {MAX_COUNTRY_POLICIES} country policies per host"
         ));
     }
+    if host.acme
+        && host.acme_challenge == AcmeChallenge::Http
+        && std::iter::once(&host.hostname)
+            .chain(host.aliases.iter())
+            .any(|name| name.trim().starts_with("*."))
+    {
+        return Err(
+            "wildcard certificates need the DNS-01 challenge: set the certificate challenge to DNS (or create the certificate yourself)".into(),
+        );
+    }
+    if host.dns_account.chars().count() > 64
+        || !host
+            .dns_account
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("invalid DNS account id".into());
+    }
+    if host.blocked_asns.len() > 128 {
+        return Err("at most 128 blocked AS numbers per host".into());
+    }
+    if host.blocked_asns.contains(&0) {
+        return Err("an AS number cannot be zero".into());
+    }
     validate_options(&host.upstream_options, "host")?;
     validate_headers(&host.headers)?;
     validate_origin(&host.origin)?;
@@ -1147,6 +1254,9 @@ pub fn validate(host: &Host) -> Result<(), String> {
     }
     if (host.hsts || host.ocsp) && !host.tls {
         return Err("HSTS and OCSP only make sense with TLS enabled".into());
+    }
+    if host.hsts_subdomains && !host.hsts {
+        return Err("includeSubDomains needs HSTS turned on".into());
     }
     if host.limits.rps > 100_000 {
         return Err("the request rate cannot exceed 100000 r/s".into());
@@ -1240,23 +1350,29 @@ fn validate_locations(host: &Host) -> Result<(), String> {
             ));
         }
         let upstream = location.upstream.trim();
-        if !(upstream.starts_with("http://")
-            || upstream.starts_with("https://")
-            || upstream.starts_with("unix:"))
-        {
-            return Err("a location target must start with http://, https:// or unix:".into());
-        }
-        if upstream
-            .chars()
-            .any(|c| c.is_whitespace() || "{};\"'".contains(c))
-        {
-            return Err("a location target has characters that are not allowed".into());
+        if location.access == LocationAccess::Proxy {
+            if !(upstream.starts_with("http://")
+                || upstream.starts_with("https://")
+                || upstream.starts_with("unix:"))
+            {
+                return Err("a location target must start with http://, https:// or unix:".into());
+            }
+            if upstream
+                .chars()
+                .any(|c| c.is_whitespace() || "{};\"'".contains(c))
+            {
+                return Err("a location target has characters that are not allowed".into());
+            }
+            validate_options(&location.options, &format!("location \"{path}\""))?;
+        } else if !upstream.is_empty() {
+            return Err(format!(
+                "location \"{path}\" does not forward anywhere; clear its target"
+            ));
         }
         if seen.contains(&path) {
             return Err(format!("path \"{path}\" is duplicated"));
         }
         seen.push(path);
-        validate_options(&location.options, &format!("location \"{path}\""))?;
     }
     Ok(())
 }
@@ -1644,6 +1760,7 @@ mod tests {
         web.locations = vec![Location {
             path: "api".into(),
             upstream: "http://10.0.0.5:8080".into(),
+            access: LocationAccess::Proxy,
             strip_prefix: false,
             options: Default::default(),
         }];
@@ -1652,6 +1769,7 @@ mod tests {
         web.locations = vec![Location {
             path: "/api".into(),
             upstream: "10.0.0.5:8080".into(),
+            access: LocationAccess::Proxy,
             strip_prefix: false,
             options: Default::default(),
         }];
@@ -1661,12 +1779,14 @@ mod tests {
             Location {
                 path: "/api".into(),
                 upstream: "http://10.0.0.5:8080".into(),
+                access: LocationAccess::Proxy,
                 strip_prefix: false,
                 options: Default::default(),
             },
             Location {
                 path: "/api".into(),
                 upstream: "http://10.0.0.6:8080".into(),
+                access: LocationAccess::Proxy,
                 strip_prefix: false,
                 options: Default::default(),
             },
@@ -1676,6 +1796,7 @@ mod tests {
         web.locations = vec![Location {
             path: "/".into(),
             upstream: "http://10.0.0.5:8080".into(),
+            access: LocationAccess::Proxy,
             strip_prefix: false,
             options: Default::default(),
         }];
@@ -1684,6 +1805,7 @@ mod tests {
         web.locations = vec![Location {
             path: "/api".into(),
             upstream: "http://10.0.0.5:8080".into(),
+            access: LocationAccess::Proxy,
             strip_prefix: false,
             options: Default::default(),
         }];
