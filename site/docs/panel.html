@@ -102,6 +102,7 @@
           <li><a href="panel.html" aria-current="page">Panel pages</a></li>
           <li><a href="hosts.html">Hosts</a></li>
           <li><a href="tls.html">TLS &amp; certificates</a></li>
+          <li><a href="cloudflare.html">Cloudflare Tunnel</a></li>
           <li><a href="rules.html">Rules</a></li>
           <li><a href="bans.html">Bans</a></li>
           <li><a href="streams.html">Streams</a></li>
@@ -142,7 +143,7 @@
       <ul>
         <li><strong>Interfaces</strong> lists the interfaces the core can see, with an on/off switch per interface, kind, state, addresses, scope, MAC and Tailscale ranges.</li>
         <li><strong>Public ports</strong> edits the HTTP and HTTPS listening ports. Saving goes through the same render → <code>nginx -t</code> → reload pipeline as a host, and a failure is rolled back. The administration port is shown read-only because it is a boot-time setting.</li>
-        <li><strong>Cloudflare Tunnel</strong> shows the tunnel state and lets you sign in with <code>cloudflared tunnel login</code> (the URL appears in the panel while it waits for <code>cert.pem</code>), create the tunnel with a name (the panel stores its UUID and credentials file), turn it on or off, restart the process, forget the tunnel and expose the source address under advanced options. Hosts marked as published are added to the generated cloudflared ingress config, restart the process and get their Cloudflare DNS CNAME. The last error and the process log are shown when something fails.</li>
+        <li><strong>Cloudflare Tunnel</strong> shows the tunnel state and lets you sign in with <code>cloudflared tunnel login</code> (the URL appears in the panel while it waits for <code>cert.pem</code>), create the tunnel with a name (the panel stores its UUID and credentials file), turn it on or off, restart the process, forget the tunnel and expose the source address under advanced options. Hosts marked as published are added to the generated cloudflared ingress config, restart the process and get their Cloudflare DNS CNAME. The last error and the process log are shown when something fails. The <a href="cloudflare.html">Cloudflare Tunnel guide</a> walks through the whole flow.</li>
         <li><strong>Tailscale</strong> shows the addresses detected automatically and lets you add or remove additional addresses used by the local networks allowlist.</li>
         <li><strong>Traffic guards</strong>: <em>Never block</em> addresses/networks (exempt from bans, filters and rate limits; access lists still apply), <em>Trusted proxies</em> (<code>set_real_ip_from</code> + recursive <code>X-Forwarded-For</code> when no tunnel is active), <em>Hidden addresses</em> (extra gateways treated as strangers) and <em>Treat detected gateways as local</em>. The card lists detected gateways (from the kernel routing table) and warns when recent requests arrive through a hidden gateway; the dashboard shows the same warning and badges the topology entrance. Saving re-applies nginx and rolls back if it rejects the rules.</li>
       </ul>
@@ -150,15 +151,19 @@
       <h2 id="hosts">Hosts</h2>
       <p>The list of hostnames and every setting that belongs to them.</p>
       <ul>
-        <li>The list shows hostname (clicking it opens the site), upstream, id, <strong>Mode</strong> (Fast or Advanced), protection badges (TLS, Access, SSO, mTLS, limits, rules, CF tunnel, snippet), status and row actions: edit, certificate, history and delete. <strong>Preflight</strong> checks the hosts before switching images or generations.</li>
+        <li>The list shows hostname (clicking it opens the site), upstream, id, <strong>Mode</strong> (Fast or Advanced), protection badges (TLS, Access, SSO, mTLS, limits, rules, CF tunnel, snippet), status and row actions: edit, certificate, history and delete. A row whose active upstream probe is down is tagged <em>not answering</em>. <strong>Preflight</strong> checks the hosts before switching images or generations.</li>
         <li><strong>Add host</strong> opens the host form. The form keeps an explicit <strong>Save</strong> button; the header also has Back, Delete (existing non-default hosts, administrators) and the Documentation link.</li>
-        <li><strong>General</strong>: hostname, aliases, response mode (proxy, redirect, HTML, 404 or 444), upstream targets with weights, backup and balance method; redirect destination and status or the HTML page where relevant.</li>
-        <li><strong>Configuration</strong>: availability, HTTPS and ACME options, gRPC, the <strong>Inspection mode</strong> select with <strong>Fast</strong> and <strong>Advanced</strong> and an explanation of each, and the advanced snippet. The snippet is validated before saving (balanced braces, no top-level <code>server</code>/<code>http</code>/<code>stream</code>/<code>events</code>, absolute includes); nginx errors are mapped to its line.</li>
+        <li><strong>General</strong>: hostname, aliases, response mode (proxy, redirect, HTML, 404 or 444), upstream targets with weights, backup and balance method, app presets that fill scheme and port, <strong>Test connection</strong> (TCP reachability of the first target) and per-target upstream options (timeouts, body limit, TLS verification, SNI, retry on another target); redirect destination and status or the HTML page where relevant.</li>
+        <li><strong>Configuration</strong>: availability, HTTPS and ACME options (including the challenge, staging and DNS account selects), gRPC, the <strong>Inspection mode</strong> select with <strong>Fast</strong> and <strong>Advanced</strong> and an explanation of each, HTTP/2 and gzip toggles, security headers, and the advanced snippet. The snippet is validated before saving (balanced braces, no top-level <code>server</code>/<code>http</code>/<code>stream</code>/<code>events</code>, absolute includes); nginx errors are mapped to its line.</li>
+        <li><strong>Origin and headers</strong>: <code>origin</code> and <code>forwarded_host</code> selectors (external, internal or custom literal) and the per-host custom response headers; see <a href="hosts.html#origin">Hosts → Origin and forwarded host</a> for why the three must agree with the app.</li>
+        <li><strong>Locations</strong>: custom paths with their target, <code>strip_prefix</code>, options and access mode (proxy, LAN only or denied without reaching the app).</li>
         <li><strong>Limits</strong>: per-address and per-visitor rate and connection limits, with thresholds, bursts and dry-run switches. Per-visitor limits need the signed visitor cookie: the core hands it out on the first visit of an Advanced host and when the challenge is served on a Fast one.</li>
+        <li><strong>Countries and blocked ASNs</strong>: the host's list of country policies (up to eight, each with mode, list and block/challenge/drop action) and the blocked AS number list; they use the tables loaded in Settings.</li>
         <li><strong>Access</strong>: link Access lists and individual users to the host, and configure the host's own allow/deny rules and mTLS where applicable.</li>
         <li><strong>Actions</strong>: the rules bound to this host, with per-host parameters, enabled/dry-run state and a Fast/Advanced tag on each action. A Fast host marks the actions that need the core as inactive.</li>
-        <li><strong>Ban</strong>: the host's three-step ban ladder (challenge or address) applied on each strike; with the visitor cookie the challenge follows that visitor alone. Saved with the host form.</li>
-        <li><strong>Certificate</strong>: the host's certificate, self-signed or ACME, renewal state, HSTS, OCSP and client TLS options.</li>
+        <li><strong>Ban</strong>: the host's three-step ban ladder (<code>challenge</code> or <code>ip</code>, default challenge, challenge, ip) applied on each strike; with the visitor cookie the challenge follows that visitor alone. Saved with the host form.</li>
+        <li><strong>Certificate</strong>: the host's certificate, self-signed, uploaded or ACME, renewal state, manual DNS-01 TXT records with <em>Check TXT and finish</em>, HSTS (with the includeSubDomains toggle), OCSP and client TLS (mTLS) options.</li>
+        <li><strong>Publishing</strong>: the <em>Published through Cloudflare Tunnel</em> switch, enabled once the tunnel is configured and logged in; it disables the TLS/ACME controls and links to the tunnel guide.</li>
         <li><strong>Logs</strong> and <strong>History</strong>: recent per-host log lines and the host's configuration versions, with restore.</li>
       </ul>
 
@@ -194,8 +199,8 @@
       <h2 id="streams">Streams</h2>
       <p>Layer 4 proxies that share nginx's configuration and reload with the vhosts.</p>
       <ul>
-        <li><strong>New proxy</strong> opens a modal with name, listen port, protocol TCP or UDP, one or more <code>host:port</code> destinations, balance method (round robin or least connections), PROXY protocol and enabled. Add, edit or delete a proxy from its row.</li>
-        <li>Streams do not pass through the core: there is no inspection, rules, bans or flows, only a byte proxy. The header links to the <strong>Stream log</strong>.</li>
+        <li><strong>New proxy</strong> opens a modal with name, listen port, protocol TCP or UDP, one or more <code>host:port</code> destinations, balance method (round robin or least connections), PROXY protocol, allowed/denied networks, per-address connection limit, country policies and enabled. Add, edit or delete a proxy from its row; a down target is tagged by the probe.</li>
+        <li>Streams do not pass through the core: there is no inspection, flows, visitor cookie or per-request rules, only a byte proxy. They still enforce the shared ban map, allow/deny lists, connection limits and country policies at nginx's stream layer. The header links to the <strong>Stream log</strong>.</li>
       </ul>
 
       <h2 id="actions">Actions</h2>
@@ -223,7 +228,7 @@
       </ul>
 
       <h2 id="certificates">Certificates</h2>
-      <p>Every host's certificate in one table: host, type (self-signed, CA-issued or ACME), expiry date and status (valid, expiring, expired, missing or disabled). The row action opens that host's Certificate tab; renewal runs automatically in the background. Disabled hosts are not retried as there is no vhost for the HTTP-01 challenge.</p>
+      <p>Every host's certificate in one table: host, type (self-signed, CA-issued, uploaded or ACME), expiry date and status (valid, expiring, expired, missing or disabled). The row action opens that host's Certificate tab; renewal runs in the background every six hours (first pass at boot, issuing when fewer than 30 days remain). Disabled hosts are not retried as there is no vhost for the challenge, and manual DNS-01 hosts are driven from their Certificate tab instead of the background loop.</p>
 
       <h2 id="activity">Activity</h2>
       <p>The audit trail: sign-ins, failed sign-ins, setup, sign-out and changes, with time, user (or <em>system</em>), action tag, target and detail, and IP address with the details card. The filter searches user, action, target and detail; Refresh reloads the latest 300 entries.</p>
@@ -289,14 +294,14 @@
       <ul>
         <li><strong>Appearance</strong>: the theme picker (saved in this browser, with a description per palette).</li>
         <li><strong>Language</strong>: English or Spanish for the panel, saved in this browser.</li>
-        <li><strong>Storage &amp; logs</strong>: disk usage of the log partition and warning threshold, switches for the access, traffic, stream and error logs with today's file sizes, and <strong>History on disk</strong> (turning it off deletes the history files).</li>
+        <li><strong>Storage &amp; logs</strong>: disk usage of the log partition and warning threshold, switches for the access, traffic, stream and error logs with today's file sizes, and <strong>History on disk</strong> (turning it off deletes <code>stats.json</code> and <code>ban-history.json</code>, at boot too; <code>bans.json</code> is never deleted). It also shows the daily configuration backups: the core copies every top-level <code>/data/*.json</code> except <code>stats.json</code> and <code>ban-history.json</code> into <code>/data/backups/&lt;UTC timestamp&gt;/</code> 30 s after boot and then every 24 h, keeping the newest 7; <code>GET /api/system/storage</code> returns the count and newest, and an operator can copy a file back and restart.</li>
         <li><strong>Muted IPs</strong>: up to 20 addresses or CIDR networks with an optional note. They hide matching traffic in Access logs, the IP inspector and the busiest-IP ranking without deleting anything; the list is stored in <code>/data/muted.json</code>. Admins and operators can change it.</li>
         <li><strong>Countries</strong>: the IP-range-to-country table that country policies resolve against, loaded from a URL or placed by the operator.</li>
         <li><strong>DNS accounts</strong>: provider accounts (Cloudflare, deSEC, DuckDNS, Porkbun) used for automatic DNS-01 challenges and wildcard certificates. Credentials live in <code>/data/dns.json</code> (0600) and are never returned; tokens can be replaced without re-entering them.</li>
         <li><strong>Geolocation</strong>: the DB-IP Lite country and ASN databases are downloaded automatically into <code>/data/geoip</code> (no account or key; refreshed weekly, falling back to the previous month when needed); IP geolocation data by DB-IP (https://db-ip.com), used under CC BY 4.0. <strong>Download now</strong> forces a refresh. The same panel shows the size of the embedded hosting ASN list (MIT bad-asn-list) used for the traffic-origin classification.</li>
-        <li><strong>Notifications</strong>: webhook, ntfy and Telegram channels with their events.</li>
-        <li><strong>Account</strong>: the signed-in email, enable or disable TOTP with a QR code, register or remove passkeys when the panel is on HTTPS with a domain name, and revoke trusted devices.</li>
-        <li><strong>About</strong>: version, update notice with the container instructions and product information.</li>
+        <li><strong>Notifications</strong>: webhook (JSON body with an <code>X-Guaita-Signature: sha256=&lt;hmac&gt;</code> over the exact body when a secret is set), ntfy and Telegram channels. Events are <code>ban</code>, <code>cert</code>, <code>tunnel</code>, <code>nginx</code>, <code>disk</code>, <code>service_down</code> and <code>test</code>; an empty event list subscribes to all of them. The watchdog announces a condition when it appears and forgets it when it clears, so a down upstream is one message, not one per probe. <strong>Send test</strong> posts to <code>/api/notify/test</code>; URLs and secrets live in <code>notify.json</code> (0600) and are never returned.</li>
+        <li><strong>Account</strong>: the signed-in email, enable or disable TOTP with a QR code (password-only sign-in gets a one-screen code field thanks to <code>totp_hint</code>, and a password without the code answers 428 rather than 401 so it is not counted as brute force), register or remove passkeys when the panel is on HTTPS with a domain name (they replace password and code; the RP ID comes from <code>Host</code> plus <code>X-Forwarded-Proto</code>, or <code>GUAITA_PUBLIC_URL</code>), and revoke trusted devices. Password recovery lives on the sign-in form: <code>POST /api/auth/recover</code> sends a reset link by email when SMTP is configured and otherwise logs it for the operator, and <code>POST /api/auth/reset</code> sets the new password. Trusted devices can be listed and revoked from the same Account tab.</li>
+        <li><strong>About</strong>: version, update notice with the container instructions and product information, including nginx version and modules (also visible on the panel).</li>
       </ul>
 
       <h2 id="logs">Logs</h2>
@@ -334,6 +339,7 @@
             <li><a href="../docs/panel.html">Panel pages</a></li>
             <li><a href="../docs/hosts.html">Hosts</a></li>
             <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/cloudflare.html">Cloudflare Tunnel</a></li>
             <li><a href="../docs/rules.html">Rules</a></li>
             <li><a href="../docs/bans.html">Bans</a></li>
             <li><a href="../docs/streams.html">Streams</a></li>

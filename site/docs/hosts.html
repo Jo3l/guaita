@@ -102,6 +102,7 @@
           <li><a href="panel.html">Panel pages</a></li>
           <li><a href="hosts.html" aria-current="page">Hosts</a></li>
           <li><a href="tls.html">TLS & certificates</a></li>
+          <li><a href="cloudflare.html">Cloudflare Tunnel</a></li>
           <li><a href="rules.html">Rules</a></li>
           <li><a href="bans.html">Bans</a></li>
           <li><a href="streams.html">Streams</a></li>
@@ -153,6 +154,41 @@
       <code>proxy_pass http://guaita_&lt;id&gt;</code>. The upgrade map returns an empty value instead
       of <code>close</code> when the request carries no <code>Upgrade</code> header — without that,
       nginx opens a new TCP connection to the application for every request.</p>
+      <p><strong>Targets with a path</strong> (<code>http://host:port/base</code>) cannot live in an
+      <code>upstream</code> block and keep a direct <code>proxy_pass</code>; they still work, they
+      just lose the keepalive pool. An <code>https://</code> upstream is spoken from nginx with the
+      system roots; its certificate is verified by default, and <code>verify_tls</code> /
+      <code>sni</code> in the options below cover a private CA or a name that differs from the
+      target.</p>
+      <p><strong>Active upstream probes</strong> run every 30 seconds against the first target of
+      every enabled host and every enabled stream (TCP for <code>host:port</code>, a socket connect
+      for <code>unix:</code>). Two failures out of the last three mark the target down and a good
+      window recovers it; the panel tags the row <em>not answering</em>, <code>GET
+      /api/health/probes</code> exposes the state, and a down target raises a <code>service_down</code>
+      notification through the watchdog (announced once while it lasts). Probes never touch nginx,
+      never block a request and do not remove a target from balancing: they are a status signal, not
+      a load-balancer health check. <strong>Test connection</strong> in the host form asks
+      <code>POST /api/hosts/test-upstream</code> for an on-demand TCP check, and the app presets only
+      fill the scheme and port of known apps.</p>
+
+      <h2 id="upstream-options">Upstream connection options</h2>
+      <p>The host and every custom location carry the same options block; a value at <code>0</code>
+      means nginx's default and emits nothing, except <code>max_body_kib</code> which falls back to
+      the product default on a host.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Option</th><th scope="col">Unit / default</th><th scope="col">What it is for</th></tr></thead>
+          <tbody>
+            <tr><td><code>connect_timeout_ms</code></td><td>ms · 0 = nginx default (60 s)</td><td><code>proxy_connect_timeout</code> to the target.</td></tr>
+            <tr><td><code>read_timeout_ms</code></td><td>ms · 0 = 1 h (WebSocket friendly)</td><td><code>proxy_read_timeout</code>; raise it for long-lived streams, lower it when a stuck app should fail sooner.</td></tr>
+            <tr><td><code>send_timeout_ms</code></td><td>ms · 0 = nginx default (60 s)</td><td><code>proxy_send_timeout</code> when writing the request to the app.</td></tr>
+            <tr><td><code>max_body_kib</code></td><td>KiB · 0 = 10 MiB default, ceiling 10 GiB</td><td><code>client_max_body_size</code>; <code>0</code> means the default, not “unlimited”. A location at <code>0</code> inherits the host's.</td></tr>
+            <tr><td><code>verify_tls</code></td><td>boolean · default on</td><td>Verify the certificate of an <code>https://</code> upstream; off accepts a self-signed or mismatched one.</td></tr>
+            <tr><td><code>sni</code></td><td>string · empty = target's host</td><td>SNI and certificate name presented to an <code>https://</code> upstream.</td></tr>
+            <tr><td><code>retry_next</code></td><td>boolean · default off</td><td><code>proxy_next_upstream</code>: retry another target in the pool when one cannot answer.</td></tr>
+          </tbody>
+        </table>
+      </div>
 
       <h2 id="response">Response modes</h2>
       <div class="table-wrap">
@@ -171,7 +207,7 @@
       lists, forward auth and basic auth do not apply to them. Nothing is being served, so there is
       nothing to protect.</p>
 
-      <h2 id="headers">Headers, origin and forwarded host</h2>
+      <h2 id="origin">Headers, origin and forwarded host</h2>
       <p>By default the client's own values arrive at the application: <code>Origin</code> as the
       browser sent it, <code>X-Forwarded-Host</code> as the browser's <code>Host</code> — port
       included, which is why the render uses <code>$http_host</code> and not <code>$host</code>.</p>
@@ -227,9 +263,15 @@ forwarded_host:  internal</code></pre>
           </tbody>
         </table>
       </div>
-      <p>The key is produced by a <code>map</code> that leaves it empty for loopback and private ranges.
-      With an empty key nginx does not count at all, so the local network is never throttled — the
-      same rule the allowlist follows.</p>
+      <p>The key is produced by <code>map $remote_addr $guaita_client_key</code> — IPv4 exact and
+      IPv6 by <code>/64</code>, so rotating inside a prefix does not reset the counter — and then by
+      <code>map $guaita_local $guaita_limit_key</code>, which leaves it empty for loopback, private
+      ranges and <strong>Never block</strong> addresses. With an empty key nginx does not count at all,
+      so the local network is never throttled and a never-block address is never limited either; the
+      same rule the allowlist follows. A visitor limit follows the signed visitor cookie, so a NAT
+      with many people does not share one per-person rate. The answer is <strong>429</strong>, both
+      limits can be measured without cutting with dry run, and the per-host ban ladder or challenge
+      applies separately.</p>
 
       <h2 id="access">Access</h2>
       <p>Three mechanisms can be combined on one host: basic auth users, allowed and denied networks,
@@ -241,16 +283,120 @@ forwarded_host:  internal</code></pre>
       <code>auth_basic off; allow all;</code>, because the certificate authority cannot authenticate.</p>
 
       <h2 id="locations">Custom locations</h2>
-      <p>A location sends one path prefix somewhere else, with its own upstream and WebSocket headers,
-      before <code>location /</code> matches. Use it for a static route, a separate service on the same
-      name, or an endpoint that must not pass through the proxy's inspection.</p>
+      <p>A location sends one path elsewhere, before <code>location /</code> matches. Use it for a
+      static route, a separate service on the same name, an endpoint that must bypass inspection,
+      or a path that should stay on the LAN.</p>
       <pre><code>path:       /api
-match:      prefix   # or "exact" for a single path
+access:     proxy            # proxy | lan_only | deny
 target:     http://10.0.0.31:8080
-websocket:  on</code></pre>
-      <p>They are emitted as <code>location ^~ /api</code> or <code>location = /api</code>. Because they
-      do not go through the core, they are not inspected: no flows, no rules, no per-visitor counting
-      on those paths.</p>
+strip_prefix: false
+options:    { connect_timeout_ms: 0, read_timeout_ms: 0, send_timeout_ms: 0,
+              max_body_kib: 0, verify_tls: true, sni: "", retry_next: false }</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><code>path</code></td><td>A prefix (<code>/api</code>, emitted as <code>location ^~ /api</code>) or an exact match (<code>= /health</code>, emitted as <code>location = /health</code>). Always starts with <code>/</code> or <code>= /</code>.</td></tr>
+            <tr><td><code>access</code></td><td><code>proxy</code> (default) forwards to <code>upstream</code> with WebSocket headers; <code>lan_only</code> allows loopback and private ranges and denies everything else; <code>deny</code> answers 403 without reaching any app. <code>lan_only</code> and <code>deny</code> need no upstream.</td></tr>
+            <tr><td><code>upstream</code></td><td><code>http://host:port</code>, <code>https://host:port</code> or <code>unix:/run/service.sock</code>; empty for <code>lan_only</code> and <code>deny</code>.</td></tr>
+            <tr><td><code>strip_prefix</code></td><td>Adds the trailing slash to <code>proxy_pass</code>, removing the matched prefix before forwarding.</td></tr>
+            <tr><td><code>options</code></td><td>The same timeouts, body limit, TLS verification, SNI and retry switches as the host; <code>max_body_kib: 0</code> inherits the host's limit.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Locations do not go through the core, so they are not inspected: no flows, no rules, no
+      per-visitor counting on those paths. A location with several targets is not supported; the
+      first target is used. A <code>deny</code> path is a cheap way to block an admin endpoint
+      without writing a rule; a <code>lan_only</code> path is how you keep <code>/metrics</code> or a
+      PHP debug bar on the home network while the rest of the host stays public. The host's own
+      custom locations are emitted after the ACME challenge location, so renewals keep working.</p>
+
+      <h2 id="inspect">Inspection, Fast and Advanced</h2>
+      <p>Every host has an <code>inspect</code> boolean, shown in the panel as two modes:
+      <strong>Fast</strong> (off) lets nginx proxy directly and feeds statistics, bans and logging
+      from the traffic log; <strong>Advanced</strong> (on) puts the Rust core in the path over the
+      Unix socket, which adds captured flows, the Inspector, the response-side actions (Block,
+      Status, Redirect, DOM) and the visitor cookie on the first response. Ban and Log actions work
+      on both, because nginx's log line is enough to count them; a Fast host still gets the visitor
+      cookie when it solves a challenge, since the core is already serving that request.</p>
+
+      <h2 id="countries">Countries and blocked AS numbers</h2>
+      <p><code>countries</code> is a list of up to eight policies. Each policy has a
+      <code>mode</code> (<code>off</code>, <code>allow</code>, <code>block</code>), a list of
+      ISO 3166-1 alpha-2 codes and an <code>action</code> (<code>block</code>, <code>challenge</code>
+      or <code>drop</code>). More than one policy can live on the same host — block one list and
+      challenge another — and the first matching cut wins, in the order written. <code>allow</code>
+      fails closed (an address the table does not know is outside the list); <code>block</code> fails
+      open (only the listed codes are cut). The cut is a server-level <code>if</code> that answers
+      403, 418 to <code>@guaita_challenge</code> (only on proxy, non-gRPC hosts; elsewhere the
+      challenge falls back to 403), or 444 for <code>drop</code>, which closes the connection with
+      no answer. The ACME challenge is always exempt, so a policy covering
+      <code>.well-known</code> cannot break renewals.</p>
+      <p>The lookup is nginx's <code>geo</code> against a table that does not ship with the image:
+      load ranges in <strong>Settings → Countries</strong> (POST <code>/api/system/countries</code>,
+      administrators only because the server fetches the URL) or place
+      <code>&lt;data&gt;/geo/countries.txt</code> yourself, one <code>&lt;cidr&gt;,&lt;CC&gt;</code>
+      line per range. Without a table nothing is filtered and the panel says so. Never-block
+      addresses are exempt from the cut.</p>
+      <p><code>blocked_asns</code> refuses visitors by network (up to 128 AS numbers, normalised and
+      deduplicated). It needs the DB-IP Lite ASN database in <code>/data/geoip</code>. On an Advanced
+      host the core answers 403 at once; on a Fast host nginx cannot filter by ASN, so the address is
+      banned for 24 hours from the traffic log with rule id <code>asn-block</code>. The allowlist and
+      never-block addresses always win. Rules can also match <code>when.asn</code> and
+      <code>when.asn_class</code> on both inspected and log-evaluated paths (see
+      <a href="rules.html#anatomy">Rules</a>).</p>
+
+      <h2 id="ban-ladder">Ban ladder and visitor challenges</h2>
+      <p><code>ban_steps</code> is the host's three-step ladder — what each strike does — saved with
+      the host form in the <strong>Ban</strong> tab. Each step is <code>challenge</code> or
+      <code>ip</code>; the default is <code>challenge, challenge, ip</code>, and a ladder saved by an
+      older release with a <code>profile</code> step reads it as <code>challenge</code>. A rule only
+      decides when a strike is earned and how long it lasts; the ladder decides the punishment, so
+      the same rule can end in an IP ban on one host and never ban an address on another. All three
+      steps on <code>challenge</code> means the address is never cut.</p>
+      <p>A <code>challenge</code> step serves a proof-of-work page through nginx's 418
+      <code>@guaita_challenge</code> location. It needs a proxy host that is not gRPC; on a host that
+      answers with <code>return</code> or speaks gRPC the step falls back to an IP ban rather than
+      doing nothing. When the request carries a valid signed <code>guaita_vid</code> cookie, the
+      challenge is recorded for that visitor alone (<code>challenges_vid.map</code>) and neighbours
+      behind the same address keep browsing; without one it targets the address
+      (<code>challenge.map</code>). The cookie is bound to the client's address and User-Agent inside
+      its signature, and a brand-new cookie minted on the request does not name anybody. The counters
+      and the escalation count follow the same key: the visitor when the cookie is valid, the
+      address otherwise. Details of the cookie format, the maps and how to lift a challenge are on
+      <a href="bans.html#visitor">Bans</a>.</p>
+
+      <h2 id="delivery">Delivery: HTTP/2, gzip and security headers</h2>
+      <ul>
+        <li><strong>HTTP/2</strong> (<code>http2</code>, on by default) is emitted inside the host's
+        own <code>server{}</code>; <code>grpc</code> forces it. Turning it off keeps HTTP/1.1 on
+        that host's clear port, where a global switch used to enable h2c everywhere.</li>
+        <li><strong>gzip</strong> (<code>gzip</code>, on by default) uses a fixed type list — text,
+        CSS, JS, JSON, SVG — and deliberately excludes <code>text/event-stream</code>, because
+        compressing a server-sent-event stream buffers it and breaks it. Brotli would need a module
+        the image does not carry.</li>
+        <li><strong>Security headers</strong> (<code>security_headers</code>) hide <code>Server</code>,
+        <code>X-Powered-By</code>, <code>X-AspNet-Version</code> and <code>X-AspNetMvc-Version</code>
+        with <code>proxy_hide_header</code>, then add <code>X-Content-Type-Options: nosniff</code>,
+        <code>Referrer-Policy: strict-origin-when-cross-origin</code>,
+        <code>X-Frame-Options: SAMEORIGIN</code>, <code>Permissions-Policy: browsing-topics=()</code>
+        and <code>Cross-Origin-Opener-Policy: same-origin-allow-popups</code>. A custom response header
+        of the same name wins and is emitted only once.</li>
+        <li><strong>HSTS</strong> (<code>hsts</code>) adds <code>Strict-Transport-Security</code> in
+        the TLS vhost; <code>hsts_subdomains</code> adds <code>includeSubDomains</code>. Only turn it
+        on when every subdomain of the name uses HTTPS. Unknown SNI names are refused with
+        <code>ssl_reject_handshake on</code> instead of showing another host's certificate.</li>
+      </ul>
+
+      <h2 id="tunnel-flag">Published through Cloudflare Tunnel</h2>
+      <p>The <code>tunnel</code> flag marks a host to be published through a Cloudflare Tunnel. Saving
+      it adds the hostname to the generated cloudflared ingress, restarts the tunnel and creates the
+      Cloudflare DNS CNAME; nginx serves the host over plain HTTP and drops <code>force_https</code>
+      (the redirect would come back into nginx), and the host's TLS and ACME switches are only useful
+      on the LAN because Cloudflare holds the edge certificate. The tunnel also configures
+      <code>real_ip</code> from the tunnel source so rules, bans and logs see the visitor. The full
+      setup, verification and troubleshooting are in the
+      <a href="cloudflare.html">Cloudflare Tunnel guide</a>.</p>
 
       <h2 id="snippet">The advanced snippet</h2>
       <p>The snippet is raw nginx placed inside the host's <code>server</code> block. It is validated
@@ -293,15 +439,23 @@ add_header X-Served-By guaita always;</code></pre>
     </article>
   </div>
 <section>
-      <h2 id="hardening">Hardening and extras</h2>
+      <h2 id="hardening">Hardening checklist</h2>
       <ul>
-        <li><strong>App presets and Test connection</strong>: pick an app to fill scheme and port; the button checks TCP reachability of the first target.</li>
-        <li><strong>Security headers</strong>: per-host bundle (<code>X-Content-Type-Options</code>, <code>Referrer-Policy</code>, <code>X-Frame-Options</code>, <code>Permissions-Policy</code>, <code>Cross-Origin-Opener-Policy</code>), hiding <code>Server</code> and <code>X-Powered-By</code>; a custom header of the same name wins.</li>
-        <li><strong>HSTS</strong> can add <code>includeSubDomains</code>.</li>
-        <li><strong>Private paths</strong>: custom locations can be <em>proxy</em>, <em>LAN only</em> (allow loopback/private ranges, deny all) or <em>denied</em> (404/403 without reaching the app).</li>
-        <li><strong>Blocked AS numbers</strong>: refuse visitors by network (needs the DB-IP ASN database); inspected hosts cut immediately, Fast hosts ban the address from the traffic log. Rules can also match <code>asn</code> and <code>asn_class</code>.</li>
-        <li><strong>Country policies</strong> accept a <code>drop</code> action (444) besides block/challenge.</li>
-        <li><strong>Upstream checks</strong>: two failures out of three 30 s TCP probes mark the target down and raise a <code>service_down</code> notification through the watchdog; the host list tags it.</li>
+        <li>Turn on <strong>inspection</strong> only where you want flows or response-side actions;
+        Fast hosts stay cheaper and still get bans, statistics and logging from the log line.</li>
+        <li>Set <strong>rate and connection limits</strong> per address and per visitor; leave dry run
+        on for a day first and watch the 429 counts.</li>
+        <li>Use <strong>private paths</strong> (<code>lan_only</code>) or <code>deny</code> for admin
+        endpoints instead of exposing them publicly; keep <code>/metrics</code> local.</li>
+        <li>Turn on <strong>security headers</strong> and HSTS (with <code>includeSubDomains</code>
+        only when all subdomains are HTTPS), and keep <code>force_https</code> on every public TLS
+        host that is not behind a Cloudflare Tunnel.</li>
+        <li>Add <strong>country policies</strong> and <strong>blocked AS numbers</strong> after
+        loading their tables in Settings; never-block addresses are exempt from every cut.</li>
+        <li>Configure the <strong>Ban</strong> ladder: challenge-only never bans an address, while a
+        ladder ending in <code>ip</code> gives up on the address behind a shared NAT.</li>
+        <li>Watch the <strong>upstream probes</strong> tag and the <code>service_down</code>
+        notification; use <strong>Test connection</strong> when a host answers 502.</li>
       </ul>
     </section>
 </main>
@@ -330,6 +484,7 @@ add_header X-Served-By guaita always;</code></pre>
             <li><a href="../docs/panel.html">Panel pages</a></li>
             <li><a href="../docs/hosts.html">Hosts</a></li>
             <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/cloudflare.html">Cloudflare Tunnel</a></li>
             <li><a href="../docs/rules.html">Rules</a></li>
             <li><a href="../docs/bans.html">Bans</a></li>
             <li><a href="../docs/streams.html">Streams</a></li>

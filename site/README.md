@@ -78,7 +78,7 @@ site/
 ├── benchmarks.html       methodology + a table filled from assets/bench.json
 ├── 404.html              not found
 ├── docs/                 the wiki: overview, getting started, panel pages, hosts,
-│                         TLS, rules, bans, streams, API
+│                         TLS, Cloudflare Tunnel, rules, bans, streams, API
 ├── robots.txt
 ├── sitemap.xml
 └── assets/

@@ -792,6 +792,8 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 - `site/docs/panel.html` — the panel, page by page; its anchors match `panel/utils/docs.ts`.
 - `site/docs/` — the landing wiki (overview, getting started, panel pages, hosts, TLS, rules, bans,
   streams, API): static HTML, no build step.
+- `site/docs/cloudflare.html` — the Cloudflare Tunnel guide in the wiki: sign-in, tunnel creation,
+  publishing hosts, what Guaita handles, verification, troubleshooting and the files under `/data`.
 - **When `AGENTS.md` cannot be written**, append the intended edit (section, exact old text, exact
   new text) to `MISSING_AGENTS.md` in the repository root instead of losing it. Once the user grants
   permission, apply everything staged there to `AGENTS.md`, verify it landed, and leave

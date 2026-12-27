@@ -102,6 +102,7 @@
           <li><a href="panel.html">Panel pages</a></li>
           <li><a href="hosts.html">Hosts</a></li>
           <li><a href="tls.html">TLS & certificates</a></li>
+          <li><a href="cloudflare.html">Cloudflare Tunnel</a></li>
           <li><a href="rules.html">Rules</a></li>
           <li><a href="bans.html">Bans</a></li>
           <li><a href="streams.html" aria-current="page">Streams</a></li>
@@ -135,6 +136,10 @@
   "targets": ["10.0.0.40:5432"],
   "balance": "round_robin",
   "proxy_protocol": false,
+  "allow": [],
+  "deny": [],
+  "limit_conn": 0,
+  "countries": [],
   "enabled": true
 }</code></pre>
 
@@ -148,6 +153,10 @@
             <tr><td><code>targets</code></td><td><code>host:port</code> entries. One target goes direct; several go through an <code>upstream</code> block so nginx can balance them.</td></tr>
             <tr><td><code>balance</code></td><td><code>round_robin</code> or <code>least_conn</code>. There is no sticky option: at this layer there is no request to hash.</td></tr>
             <tr><td><code>proxy_protocol</code></td><td>Prefix each connection with a PROXY protocol header, for backends that expect the original client address.</td></tr>
+            <tr><td><code>allow</code></td><td>Networks (IP or CIDR) allowed to open the port. An empty list allows everyone (subject to <code>deny</code>); a non-empty list allows only those entries and denies the rest.</td></tr>
+            <tr><td><code>deny</code></td><td>Networks refused on the port; nginx's static <code>deny</code> rules, evaluated in order. <code>deny: ["0.0.0.0/0", "::/0"]</code> implements an explicit allowlist if you prefer writing it out.</td></tr>
+            <tr><td><code>limit_conn</code></td><td>Maximum simultaneous connections per client address (IPv6 counted by <code>/64</code>, keyed by a stream-local <code>map $remote_addr</code>); <code>0</code> = unlimited. Exceeding it closes the connection at layer 4, not with HTTP 429.</td></tr>
+            <tr><td><code>countries</code></td><td>Country policies (<code>mode: off|allow|block</code>, ISO codes, <code>action</code>) using the same country table and <code>countries.map</code> as the hosts. A matching connection is routed to a local dead-end socket that sends nothing and closes: at layer 4 there is no HTTP status, so block/challenge/drop all behave as drop. <code>allow</code> fails closed and <code>block</code> fails open.</td></tr>
             <tr><td><code>enabled</code></td><td>A disabled stream keeps its configuration and stops listening.</td></tr>
           </tbody>
         </table>
@@ -183,13 +192,20 @@
 
       <h2 id="not">What a stream deliberately does not do</h2>
       <ul>
-        <li>No inspection: there are no flows, because there is no request to describe.</li>
-        <li>No rules and no bans: the core is not in the path.</li>
+        <li>No inspection and no flows: the core is not in the path, there is no request to describe
+        and no visitor cookie.</li>
+        <li>No per-request rules: attribute/behaviour/DOM rules are HTTP-only. The layer 4 controls
+        that do exist are static <code>allow</code>/<code>deny</code>, <code>limit_conn</code>,
+        country policies and the shared <code>bans.map</code> — see below; a ban placed by a rule
+        still closes the stream port for that address because nginx reads the same map.</li>
         <li>No TLS termination: a stream forwards the bytes it receives, so the client speaks TLS to
-        the backend itself.</li>
-        <li>No HTTP features at all — no headers, no custom locations, no gzip.</li>
+        the backend itself (and nginx cannot see the hostname inside it).</li>
+        <li>No HTTP features at all — no headers, no custom locations, no gzip, no 429/403 status
+        codes.</li>
       </ul>
-      <p>If you need any of those, the service belongs behind a host, not a stream.</p>
+      <p>If you need any of those, the service belongs behind a host, not a stream. A common pattern
+      is HTTP hosts for the applications and one stream for a database or MQTT broker, with
+      <code>allow</code>/<code>deny</code> and <code>limit_conn</code> as its perimeter.</p>
 
       <h2 id="trouble">Troubleshooting</h2>
       <div class="table-wrap">
@@ -198,11 +214,41 @@
           <tbody>
             <tr><td>Connection refused on the stream port</td><td>The stream is disabled, or the container's port mapping does not publish that port. Streams do not publish themselves: the port has to reach the container like any other.</td></tr>
             <tr><td>The backend sees the proxy's address</td><td><code>proxy_protocol</code> is off on the stream, or on at the backend only.</td></tr>
-            <tr><td>Some connections fail with several targets</td><td>One target is down. At this layer there is no health check by default; remove it or fix it.</td></tr>
+            <tr><td>Some connections fail with several targets</td><td>One target is down. The active probe (a TCP/unix check every 30 s to the first target) tags the row <em>not answering</em> and raises <code>service_down</code>, but nginx still balances to all targets: remove or fix the target yourself.</td></tr>
             <tr><td>The save is refused</td><td>The port collides with a reserved one, or another stream already uses it for the same protocol.</td></tr>
           </tbody>
         </table>
       </div>
+
+      <h2 id="rules">Rules at layer 4</h2>
+      <p>Streams do not pass through the core, so they have no rules engine and no visitor cookie,
+      but nginx still applies a perimeter before the connection reaches the backend:</p>
+      <ul>
+        <li><strong>Static access</strong>: <code>allow</code>/<code>deny</code> CIDR lists emitted as
+        nginx stream <code>allow</code>/<code>deny</code> in the stream's <code>server{}</code>.</li>
+        <li><strong>Connection limit</strong>: <code>limit_conn</code> with a stream-local client-key
+        map (IPv4 exact, IPv6 by <code>/64</code>), so one address cannot exhaust the listener.</li>
+        <li><strong>Bans and challenges</strong>: the <code>stream{}</code> block defines
+        <code>geo $guaita_stream_blocked</code> including the same <code>bans.map</code> as the
+        vhosts, so an IP ban placed by a rule or by hand closes the port too;
+        <code>never_block</code> addresses are exempt (and the stream country map honours it too).
+        Visitor challenges (<code>challenges_vid.map</code>)
+        cannot apply here: there is no HTTP request to carry a cookie.</li>
+        <li><strong>Countries</strong>: <code>geo $guaita_stream_country</code> includes the shared
+        <code>countries.map</code>, and per-stream <code>map</code> targets combine the allow/block
+        policy with the ban map. Because the stream module has no <code>if</code>, a matching
+        connection is routed to a local dead-end Unix server that sends no data and closes; every
+        configured action behaves as drop.</li>
+        <li><strong>Never block</strong> exempts an address from the shared ban map and country
+        policies in the stream context too, but not from the stream's static <code>allow</code>/<code>deny</code>
+        rules or its <code>limit_conn</code>. Trusted proxies and hidden gateways are HTTP-only
+        guards; nginx streams see the direct peer address. A tunnel does not carry streams at all
+        (<code>cloudflared</code> is HTTP/WebSocket/gRPC only).</li>
+      </ul>
+      <p>Active probes also cover streams: a TCP (or Unix socket) check every 30 s to the first target
+      of each enabled stream, two failures out of the last three mark it down, the panel tags the row
+      and <code>GET /api/health/probes</code> reports it; it is a status signal, not a load-balancer
+      health check, and nginx keeps routing to a down target.</p>
 
       <div class="doc-foot">
         <a href="bans.html">← Bans</a>
@@ -210,18 +256,6 @@
       </div>
     </article>
   </div>
-<section>
-      <h2 id="rules">Rules at layer 4</h2>
-      <p>Each stream can carry address and network allow/deny lists, a per-address connection limit
-      (IPv6 counted by /64) and country policies using the same country table as the vhosts. The
-      nginx <code>stream{}</code> block includes the same <code>bans.map</code> as the vhosts, so
-      banned addresses are refused on stream ports too; <code>never_block</code> addresses are
-      exempt. Because the stream module has no <code>if</code>, a matching connection is routed to
-      an internal dead-end socket that sends nothing and closes. Streams still do not pass through
-      the core: no inspection, flows, rules or visitor cookie.</p>
-      <p>The host and stream lists tag a row when its active probe (a TCP/unix check every 30 s to
-      the first target) reports the destination down.</p>
-    </section>
 </main>
 <footer class="site-footer">
   <div class="wrap">
@@ -248,6 +282,7 @@
             <li><a href="../docs/panel.html">Panel pages</a></li>
             <li><a href="../docs/hosts.html">Hosts</a></li>
             <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/cloudflare.html">Cloudflare Tunnel</a></li>
             <li><a href="../docs/rules.html">Rules</a></li>
             <li><a href="../docs/bans.html">Bans</a></li>
             <li><a href="../docs/streams.html">Streams</a></li>

@@ -102,6 +102,7 @@
           <li><a href="panel.html">Panel pages</a></li>
           <li><a href="hosts.html">Hosts</a></li>
           <li><a href="tls.html">TLS & certificates</a></li>
+          <li><a href="cloudflare.html">Cloudflare Tunnel</a></li>
           <li><a href="rules.html" aria-current="page">Rules</a></li>
           <li><a href="bans.html">Bans</a></li>
           <li><a href="streams.html">Streams</a></li>
@@ -136,12 +137,13 @@
   "host_id": "app-example-com",
   "when": {
     "method": "",
-  "asn": "",
-  "asn_class": "",
+    "asn": "",
+    "asn_class": "",
     "path": "(?i)^/api/v[0-9]+/(admin|debug)",
     "query": "",
     "agent": "",
-    "status": []
+    "status": [],
+    "access_auth": false
   },
   "threshold": 10,
   "window_s": 60,
@@ -157,14 +159,32 @@
         <table>
           <thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
           <tbody>
-            <tr><td><code>when</code></td><td>Empty means "does not constrain this". <code>path</code>, <code>query</code> and <code>agent</code> are regular expressions; <code>method</code> is an exact match; <code>asn</code> is an AS number or <code>|</code>-separated list and <code>asn_class</code> is <code>hosting</code> or <code>other</code> (from the ASN database); <code>status</code> is a list of response codes, for rules that only make sense after the upstream answered.</td></tr>
+            <tr><td><code>when</code></td><td>Empty means "does not constrain this". <code>path</code>, <code>query</code> and <code>agent</code> are regular expressions (Rust's regex engine: no look-around or back-references); <code>method</code> is one method or a <code>|</code>-separated list of exact tokens; <code>asn</code> accepts an AS number or a list separated by <code>|</code>, comma or space (<code>AS15169</code> and <code>15169</code> both work) and <code>asn_class</code> is <code>hosting</code> or <code>other</code> from the ASN database; <code>status</code> is a list of response codes for rules that only make sense after the upstream answered; <code>access_auth</code> also counts nginx's own 401 from an Access list basic-auth prompt on any path.</td></tr>
             <tr><td><code>threshold</code> and <code>window_s</code></td><td>When <code>threshold</code> is above zero the rule counts matches inside the window before acting. With both at zero it acts on the first match: an attribute rule.</td></tr>
-            <tr><td><code>host_id</code></td><td>Empty binds the rule to every inspected host; otherwise it applies to one.</td></tr>
+            <tr><td><code>host_id</code></td><td>A rule is a library definition: it does nothing until a host links it. Empty means global — offered to every host, bound from each host's Actions tab with its own parameters; otherwise it is pinned to one host and applies only there when linked.</td></tr>
             <tr><td><code>dry_run</code></td><td>Evaluate and record the match, take no action. There is a global switch too, which covers every rule at once.</td></tr>
             <tr><td><code>builtin</code></td><td>Marks a rule that ships with the installation. It can be disabled or edited, and <code>builtin_rev</code> says which revision it came from.</td></tr>
           </tbody>
         </table>
       </div>
+
+      <p>All non-empty conditions are <strong>ANDed</strong>. The engine cannot express "path OR
+      query" in one rule: write two rules if both should match. <code>status</code> only appears
+      where the engine reads it — ban/log rules (the response phase) and DOM rules (which responses
+      to rewrite) — and is rejected on block, status and redirect actions. The path and query are
+      matched once percent-decoded (<code>%252e%252e</code> reaches the patterns as
+      <code>%2e%2e</code>), and a literal <code>+</code> is never rewritten. A rule cannot see a
+      response through the core on a Fast host; ban and log still work there because they are
+      counted from the traffic log line instead.</p>
+
+      <p>All non-empty conditions are <strong>ANDed</strong>. The engine cannot express "path OR
+      query" in one rule: write two rules if both should match. <code>status</code> only appears
+      where the engine reads it — ban/log rules (the response phase) and DOM rules (which responses
+      to rewrite) — and is rejected on block, status and redirect actions. The path and query are
+      matched once percent-decoded (<code>%252e%252e</code> reaches the patterns as
+      <code>%2e%2e</code>), and a literal <code>+</code> is never rewritten. A rule cannot see a
+      response through the core on a Fast host; ban and log still work there because they are
+      counted from the traffic log line instead.</p>
 
       <h2 id="kinds">Three kinds of rule</h2>
       <div class="grid grid-3">
@@ -192,29 +212,54 @@
       <h2 id="actions">Actions</h2>
       <div class="table-wrap">
         <table>
-          <thead><tr><th scope="col">Action</th><th scope="col">Effect</th><th scope="col">Fields it uses</th></tr></thead>
+          <thead><tr><th scope="col">Action</th><th scope="col">Effect</th><th scope="col">Fields it uses</th><th scope="col">Needs inspection</th></tr></thead>
           <tbody>
-            <tr><td><code>status</code></td><td>Answer with a status and an optional body. The classic 403 or 404 without reaching the app.</td><td><code>status</code>, <code>body</code></td></tr>
-            <tr><td>Redirect</td><td>Send the client elsewhere with the chosen code, without contacting the upstream.</td><td><code>status</code>, <code>to</code></td></tr>
-            <tr><td>Ban</td><td>Punish the offender for a time, with escalation on repeat offences. The host's Ban tab decides what each strike gets: a challenge (for that visitor when they carry the cookie, for the address otherwise) or an IP ban.</td><td><code>ttl_s</code>, <code>escalate</code>, <code>max_per_day</code></td></tr>
-            <tr><td>Log</td><td>Record the match and continue. Useful as a first step before enforcing anything.</td><td><code>status</code> is ignored</td></tr>
-            <tr><td>DOM rewrite</td><td>Change the body on the way out.</td><td><code>find</code>, <code>replace</code>, <code>max_bytes</code></td></tr>
+            <tr><td><code>block</code></td><td>Answer with a status and an optional body. The classic 403 or 404 without reaching the app.</td><td><code>status</code>, <code>body</code></td><td>Yes</td></tr>
+            <tr><td><code>redirect</code></td><td>Send the client elsewhere with the chosen code, without contacting the upstream.</td><td><code>status</code>, <code>to</code></td><td>Yes</td></tr>
+            <tr><td><code>ban</code></td><td>Punish the offender for a time, with escalation on repeat offences. The host's Ban tab decides what each strike gets: <code>challenge</code> (for that visitor when they carry the cookie, for the address otherwise) or <code>ip</code>.</td><td><code>ttl_s</code>, <code>escalate</code>, <code>max_per_day</code></td><td>No — counted from the traffic log on every host</td></tr>
+            <tr><td><code>log</code></td><td>Record the match and continue. Useful as a first step before enforcing anything; <code>status</code> is ignored.</td><td></td><td>No — from the traffic log too</td></tr>
+            <tr><td><code>dom</code></td><td>Change the body on the way out.</td><td><code>find</code>, <code>replace</code>, <code>max_bytes</code></td><td>Yes</td></tr>
           </tbody>
         </table>
       </div>
+      <p><strong>DOM rules</strong> apply only to text responses (<code>text/*</code>,
+      <code>application/xhtml+xml</code>, JavaScript), uncompressed and up to a cap of 1 MiB by
+      default (8 MiB maximum). <code>replace</code> supports <code>$1</code> capture groups; a body
+      over the cap is forwarded untouched instead of being buffered. A DOM rule's
+      <code>status</code> is a response filter, not a ban/log response phase; the path is
+      <code>when.path</code> and a path or query is required (<code>.*</code> for all).</p>
+      <p><strong>Ban/Log and inspection</strong>: the traffic log carries the status, method, user
+      agent, visitor id and upstream outcome, so nginx's own statuses and Access list 401s reach the
+      engine through <code>observe_log</code> on every host. On an inspected host the request was
+      already counted by <code>check_request</code>, so the log path skips it to avoid double
+      counting. With the traffic log switched off, the inspected path counts instead — the counters
+      never have two sources at once. On every host, a Fast one included, the log line carries the
+      signed visitor id (<code>vid</code>) that names the visitor for challenges and counters after
+      signature verification.</p>
       <p>What a strike does is a per-host ladder (<code>ban_steps</code> on the host: three steps,
-      each <code>challenge</code> or <code>ip</code>). A challenge step names the visitor when the
-      request carries a valid cookie and the address otherwise; the window counter and the strike
-      count follow the same key, so a neighbour behind a shared NAT does not climb the ladder for
-      someone else. Leave all three steps on <code>challenge</code> to never ban an address at all.</p>
+      each <code>challenge</code> or <code>ip</code>; default <code>challenge, challenge, ip</code>).
+      A challenge step names the visitor when the request carries a valid cookie and the address
+      otherwise; the window counter and the strike count follow the same key, so a neighbour behind
+      a shared NAT does not climb the ladder for someone else. A challenge needs a proxy host that
+      is not gRPC (elsewhere the step acts as an IP ban rather than doing nothing), and a
+      <code>profile</code> step saved by an older release reads as <code>challenge</code>. Leave all
+      three steps on <code>challenge</code> to never ban an address at all. The Ban tab saves this
+      ladder with the host form; a rule never names a visitor or an address by itself.</p>
       <p><code>escalate</code> is the ladder of durations in seconds: the first ban lasts the first
       entry, a repeat offence inside the window moves to the next, and <code>max_per_day</code> caps
       how many times a day that ladder can be climbed for the same source.</p>
 
       <h2 id="simulate">Simulate before enforcing</h2>
-      <p><code>POST /api/rules/&lt;id&gt;/simulate</code> replays the rule against the traffic the core
-      already holds and reports what it would have matched. The simulator uses the same evaluation
-      code as the request path, so a rule that looks wrong in simulation will look wrong live.</p>
+      <p><code>POST /api/rules/&lt;id&gt;/simulate</code> replays the rule against the last lines of the
+      traffic log (a 2 MiB window, with the log's timestamps; the core's in-memory flows are the
+      fallback when the log has nothing usable) and reports matches, who would reach the threshold
+      and the evidence, without touching counters or bans. The allowlist is applied there too, so an
+      address that can never be banned is never offered as an offender. The simulator uses the same
+      evaluation code as the request path, so a rule that looks wrong in simulation will look wrong
+      live. The editor has two steps: first what the action does (block, respond, redirect, ban, log
+      or rewrite the DOM), then the conditions combined with AND. Every option is offered in step 1,
+      and the host's Actions tab lets each host tune its own parameters without changing the action
+      type.</p>
       <pre><code>curl -s -b jar.txt -X POST \
   http://127.0.0.1:8090/api/rules/api-probe/simulate</code></pre>
       <p>The habit worth forming: write the rule, simulate it, leave it in dry run for a day, then
@@ -222,11 +267,23 @@
 
       <h2 id="builtin">The built-in set</h2>
       <p>A new installation starts with rules for the things every public host sees: probes for
-      sensitive files and database panels at any prefix, SQL injection, XSS and local file include,
-      path traversal and parameters pointing at URLs, command execution and file wrappers, the
-      methods no application answers (TRACE, TRACK, DEBUG, CONNECT), login brute force, 404 storms,
-      waves of 401/403, malformed requests, and known scanner user agents. They are ordinary rules
-      — visible, editable, disableable — not a black box in the core.</p>
+      secrets and database panels on common probe paths, SQL injection, XSS and local file include,
+      path traversal and parameters pointing at URLs, command execution and file wrappers, methods
+      no application answers (<code>TRACE|TRACK|DEBUG|CONNECT</code>), login brute force (401/403/429
+      with escalation), a 404 storm from directory scanning, 401/403 waves, malformed requests, the
+      vhost's own 444 refusals, a write flood, and library or empty User-Agents. The set is written
+      as engine conditions, never as a regex over a log line.</p>
+      <p><code>write-flood</code>, <code>scraper-agents</code>, <code>scanner-agents</code> and
+      <code>4xx-flood</code> ship in <strong>dry run</strong>: they can catch an editor or a monitor,
+      and the engine has no look-arounds to exclude <code>/admin</code> afterwards. Built-ins cannot
+      be deleted; they can be edited or disabled. A built-in introduced by an update is bound to
+      hosts that still carry every built-in the rules file already had — a host with a hand-picked
+      list is left alone and the new rule is offered in its Actions tab. When a built-in's
+      conditions change, an unedited stored copy is upgraded in place (<code>previous_conditions</code>),
+      while a rule somebody tuned is left untouched; <code>BUILTIN_REV</code> refreshes only the
+      name and description. The login rule also counts Access-list basic-auth failures through
+      <code>when.access_auth</code> on any path, wherever nginx shows the password prompt, while its
+      path condition remains for the application's own 401/403/429 responses.</p>
       <p>The path rule is written to match under a prefix as well as at the root, because
       <code>/blog/.env</code> is exactly as interesting to a scanner as <code>/.env</code>.</p>
       <p>Paths and queries are read <strong>once percent-decoded</strong>: a payload encoded twice,
@@ -234,19 +291,30 @@
       know — instead of sliding past everything written in raw form.</p>
 
       <h2 id="packs">Rule packs</h2>
-      <p>Rules travel as a pack: <code>GET /api/rules/export</code> downloads the set, and
-      <code>POST /api/rules/import</code> loads one. That is how a set that works on one installation
-      reaches the next one without anyone retyping expressions from a screenshot.</p>
+      <p>Rules travel as a pack, not as rows of <code>rules.json</code>:
+      <code>GET /api/rules/export</code> writes <code>{"format":"guaita-rules","version":…,"rules":[…]}</code>
+      and <code>POST /api/rules/import</code> reads it. That is how a set that works on one
+      installation reaches the next one without anyone retyping expressions from a screenshot.
+      Built-ins are left out by default (<code>?builtins=1</code> exports the whole set). A pack
+      carries definitions: the importer regenerates the id, drops <code>host_id</code> and
+      <code>builtin</code>, binds nothing to a host and never overwrites a built-in. A name that
+      already exists is skipped unless <code>?replace=1</code> is used; replacing rewrites the
+      definition in place and leaves each host's <code>enabled</code>/<code>dry_run</code> alone.</p>
       <div class="note">
-        <strong>Imported rules arrive as they were exported</strong>
-        <p>Check the <code>host_id</code> bindings after an import: a rule bound to a host id that does
-        not exist here will not apply to anything until you rebind it.</p>
+        <strong>Imported rules arrive unbound</strong>
+        <p>A pack carries no host binding: after importing, open the host's Actions tab and link the
+        rule (or let a new host inherit the built-in set). A duplicate name is skipped unless you
+        import with replace mode.</p>
       </div>
 
       <h2 id="allowlist">What a rule can never do</h2>
-      <p>The allowlist wins. An address you allowlisted is not banned by a rule, whatever it did, and
-      loops and infinite blocking are not possible: bans have a TTL, escalation has a daily cap, and
-      the batch that writes them is bounded.</p>
+      <p>The allowlist and <a href="bans.html#guards">Never block</a> addresses win. An address you
+      allowlisted or exempted is not banned, challenged or limited by a rule, whatever it did, and
+      loops or infinite blocking are not possible: bans have a TTL, escalation has a daily cap, the
+      batch that writes them is bounded. A rule cannot cut or rewrite a response on a Fast host
+      (Block, Status, Redirect and DOM need the core in the path), and a rule cannot target a visitor
+      with an IP-only layer: visitor challenges stay inside the core's map and never go to nftables,
+      Cloudflare Lists or the feed.</p>
 
       <h2 id="examples">Two more examples</h2>
       <h3>Login brute force, per visitor</h3>
@@ -265,7 +333,7 @@
       for your site; that is what dry run is for.</p>
 
       <div class="doc-foot">
-        <a href="tls.html">← TLS & certificates</a>
+        <a href="cloudflare.html">← Cloudflare Tunnel</a>
         <a href="bans.html">Bans →</a>
       </div>
     </article>
@@ -296,6 +364,7 @@
             <li><a href="../docs/panel.html">Panel pages</a></li>
             <li><a href="../docs/hosts.html">Hosts</a></li>
             <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/cloudflare.html">Cloudflare Tunnel</a></li>
             <li><a href="../docs/rules.html">Rules</a></li>
             <li><a href="../docs/bans.html">Bans</a></li>
             <li><a href="../docs/streams.html">Streams</a></li>

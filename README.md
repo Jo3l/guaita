@@ -194,7 +194,8 @@ No. Nuxt compiles to static files and nginx serves them. Node is only used in th
 **Can I use it without a public IP or with CGNAT?**
 Yes: a Cloudflare Tunnel host publishes through `cloudflared` (supervised by the core, no extra
 runtime) and the HTTPS redirect is disabled for it, because the certificate lives at Cloudflare's
-edge. IPv6-only setups work too.
+edge. IPv6-only setups work too. See the
+[Cloudflare Tunnel guide](https://jo3l.github.io/guaita/docs/cloudflare.html) for the walkthrough.
 
 **Which platforms are supported?**
 The image is multi-architecture: `linux/amd64`, `linux/arm64` and `linux/arm/v7` — the last one is

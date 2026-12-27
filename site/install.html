@@ -278,12 +278,18 @@ docker stop guaita &amp;&amp; docker rm guaita
 
     <section>
       <h2 id="next">Where to go next</h2>
-      <div class="grid grid-3">
+      <div class="grid grid-2">
         <div class="card">
           <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3"/></svg></div>
           <h3>On a MikroTik router</h3>
           <p>The arm/v7 image runs as a RouterOS container on devices that support containers.</p>
           <p><a class="card-link" href="router.html">RouterOS guide</a></p>
+        </div>
+        <div class="card">
+          <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 8.5a4.5 4.5 0 0 1 .5 9Z"/><path d="M12 12v5M9.5 14.5 12 12l2.5 2.5"/></svg></div>
+          <h3>Behind CGNAT</h3>
+          <p>Publish hosts through Cloudflare Tunnel without opening a port on the router.</p>
+          <p><a class="card-link" href="docs/cloudflare.html">Cloudflare Tunnel guide</a></p>
         </div>
         <div class="card">
           <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 6.2v5.1c0 4.4 3.1 8.2 7.5 9.2 4.4-1 7.5-4.8 7.5-9.2V6.2L12 3Z"/><path d="m8.8 12 2.2 2.2 4.2-4.4"/></svg></div>
@@ -326,6 +332,7 @@ docker stop guaita &amp;&amp; docker rm guaita
             <li><a href="docs/panel.html">Panel pages</a></li>
             <li><a href="docs/hosts.html">Hosts</a></li>
             <li><a href="docs/tls.html">TLS & certificates</a></li>
+            <li><a href="docs/cloudflare.html">Cloudflare Tunnel</a></li>
             <li><a href="docs/rules.html">Rules</a></li>
             <li><a href="docs/bans.html">Bans</a></li>
             <li><a href="docs/streams.html">Streams</a></li>

@@ -207,7 +207,7 @@ curl -s -b jar.txt -X POST http://127.0.0.1:8090/api/rules/&lt;id&gt;/simulate</
       the consumer does not have to guess when a ban ends, and a ban that has expired is not sent.</p>
       <pre><code><span class="c"># poll the feed; the token is the credential, not a session</span>
 curl -s -H "Authorization: Bearer &lt;feed-token&gt;" \
-  "http://127.0.0.1:8090/feed?format=ipset"</code></pre>
+  "http://127.0.0.1:8090/api/bans/feed?format=ipset"</code></pre>
     </section>
 
     <section>
@@ -288,6 +288,7 @@ curl -s -H "Authorization: Bearer &lt;feed-token&gt;" \
             <li><a href="docs/panel.html">Panel pages</a></li>
             <li><a href="docs/hosts.html">Hosts</a></li>
             <li><a href="docs/tls.html">TLS & certificates</a></li>
+            <li><a href="docs/cloudflare.html">Cloudflare Tunnel</a></li>
             <li><a href="docs/rules.html">Rules</a></li>
             <li><a href="docs/bans.html">Bans</a></li>
             <li><a href="docs/streams.html">Streams</a></li>

@@ -102,6 +102,7 @@
           <li><a href="panel.html">Panel pages</a></li>
           <li><a href="hosts.html">Hosts</a></li>
           <li><a href="tls.html">TLS & certificates</a></li>
+          <li><a href="cloudflare.html">Cloudflare Tunnel</a></li>
           <li><a href="rules.html">Rules</a></li>
           <li><a href="bans.html">Bans</a></li>
           <li><a href="streams.html">Streams</a></li>
@@ -196,10 +197,15 @@ curl -s http://127.0.0.1:8090/api/nginx/status</code></pre>
       HTTP-01. The panel shows the certificate state on the row.</p>
       <p>For HTTPS to be usable, the challenge has to be reachable on port 80 for that name. If your
       router forwards only 443, ACME cannot answer and the host stays on the self-signed certificate —
-      the panel says so instead of failing silently.</p>
-      <p>Then, if this host is the whole site, add <code>force_https</code> and <code>hsts</code>.
-      <code>force_https</code> emits an HTTP server block that answers 301 and keeps the challenge
-      there.</p>
+      the panel says so instead of failing silently. In that case, or for wildcard names
+      (<code>*.example.com</code>), switch the host's ACME challenge to <strong>DNS</strong>: either
+      load the TXT records by hand when the Certificate tab shows them, or select a DNS provider
+      account from Settings → DNS accounts so issuance creates and removes them automatically
+      (see <a href="tls.html#acme">TLS → ACME</a>).</p>
+      <p>Then, if this host is the whole site, add <code>force_https</code>, <code>hsts</code> and
+      <code>security_headers</code>. <code>force_https</code> emits an HTTP server block that answers
+      301 and keeps the challenge there; <code>hsts_subdomains</code> adds <code>includeSubDomains</code>
+      only when every subdomain is HTTPS too.</p>
 
       <h2 id="tunnel">No public IP? Cloudflare Tunnel</h2>
       <p>Without port forwarding, open <strong>Networking → Cloudflare Tunnel</strong>: press
@@ -207,8 +213,11 @@ curl -s http://127.0.0.1:8090/api/nginx/status</code></pre>
       <strong>Create tunnel</strong>. Edit the host and turn on <strong>Published through Cloudflare
       Tunnel</strong>; saving adds it to the generated cloudflared ingress, restarts the process and
       creates the DNS CNAME in Cloudflare. The host's TLS and ACME are only needed on the LAN because
-      Cloudflare terminates TLS at the edge. See <a href="tls.html#tunnel">TLS → With a Cloudflare
-      tunnel</a> for the details and paths under <code>/data/cloudflared</code>.</p>
+      Cloudflare terminates TLS at the edge. Nothing about the tunnel is stored as a token in
+      Guaita: the core owns the locally managed <code>cloudflared</code> child and its
+      <code>/data/cloudflared</code> files. The complete step-by-step, verification and
+      troubleshooting are in the <a href="cloudflare.html">Cloudflare Tunnel guide</a> (summary in
+      <a href="tls.html#tunnel">TLS → With a Cloudflare tunnel</a>).</p>
 
       <h2 id="inspect">5. Turn on inspection, once</h2>
       <p>Edit the host again and set inspection on. The next requests appear under <strong>Inspector</strong>
@@ -220,10 +229,14 @@ curl -s http://127.0.0.1:8090/api/nginx/status</code></pre>
 
       <h2 id="next">Where to go next</h2>
       <ul>
-        <li><a href="hosts.html">Hosts</a> — multiple targets, balancing, headers, limits and snippets.</li>
-        <li><a href="tls.html">TLS</a> — renewal, HSTS, OCSP and client certificates.</li>
-        <li><a href="rules.html">Rules</a> — block, respond, redirect, ban, and simulate before enforcing.</li>
-        <li><a href="bans.html">Bans</a> — the five layers and the feed for your existing firewall.</li>
+        <li><a href="panel.html">Panel pages</a> — every screen, what it does and what can be configured in it.</li>
+        <li><a href="hosts.html">Hosts</a> — targets, balancing, upstream timeouts, Fast/Advanced inspection, headers, limits, custom locations, security headers and the ban ladder.</li>
+        <li><a href="tls.html">TLS and certificates</a> — self-signed, ACME HTTP-01, DNS-01 with providers and wildcards, HSTS, OCSP, mTLS and the panel's own HTTPS.</li>
+        <li><a href="cloudflare.html">Cloudflare Tunnel</a> — sign in, create the tunnel, publish hosts, verify the real client address and troubleshoot it.</li>
+        <li><a href="rules.html">Rules</a> — conditions, actions, built-in set, packs, simulator, dry run and what a rule can never do.</li>
+        <li><a href="bans.html">Bans</a> — the five layers, visitor challenges, countries, blocked ASNs, community lists, network guards and the feed.</li>
+        <li><a href="streams.html">Streams</a> — layer 4 TCP/UDP proxies with allow/deny, connection limits, countries and shared bans.</li>
+        <li><a href="api.html">API</a> — authentication, roles and every endpoint for scripts.</li>
       </ul>
 
       <div class="doc-foot">
@@ -258,6 +271,7 @@ curl -s http://127.0.0.1:8090/api/nginx/status</code></pre>
             <li><a href="../docs/panel.html">Panel pages</a></li>
             <li><a href="../docs/hosts.html">Hosts</a></li>
             <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/cloudflare.html">Cloudflare Tunnel</a></li>
             <li><a href="../docs/rules.html">Rules</a></li>
             <li><a href="../docs/bans.html">Bans</a></li>
             <li><a href="../docs/streams.html">Streams</a></li>

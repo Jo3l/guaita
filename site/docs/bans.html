@@ -102,6 +102,7 @@
           <li><a href="panel.html">Panel pages</a></li>
           <li><a href="hosts.html">Hosts</a></li>
           <li><a href="tls.html">TLS & certificates</a></li>
+          <li><a href="cloudflare.html">Cloudflare Tunnel</a></li>
           <li><a href="rules.html">Rules</a></li>
           <li><a href="bans.html" aria-current="page">Bans</a></li>
           <li><a href="streams.html">Streams</a></li>
@@ -140,19 +141,28 @@
           </tbody>
         </table>
       </div>
-      <p>The kernel layer only touches public addresses and never the administration port; loopback is
-      always allowed so the core and the tunnel keep talking to nginx. It refuses to turn on while a
-      tunnel is active, because there the client address a packet carries is the proxy's, and blocking
-      it would block everybody.</p>
+      <p>The kernel layer only touches TCP to the public HTTP ports and only public addresses; the
+      administration port is never filtered and <code>iif "lo" return</code> keeps loopback working
+      so the core and cloudflared keep talking to nginx. It refuses to turn on while a tunnel is
+      active or a host is published through it, because there the client address a packet carries is
+      the proxy's, and blocking it would block everybody. It needs <code>NET_ADMIN</code> and the
+      distro's <code>nft</code> binary (<code>GUAITA_NFT</code> overrides the path for development).
+      The set uses <code>flags interval, timeout</code> so prefixes and expiries are native.</p>
 
       <h2 id="sources">Where bans come from</h2>
       <ul>
         <li><strong>Rules</strong>, automatically, when a threshold is crossed.</li>
         <li><strong>Manually</strong>, from the Firewall page or <code>POST /api/bans</code>, with a
         duration you choose.</li>
-        <li><strong>Community lists</strong>, imported as a group. They arrive disabled and in dry run,
-        because someone else's list is not your policy. Ranges are skipped — a network address blocks
-        nobody — and private addresses never become bans.</li>
+        <li><strong>Community lists</strong>, imported as a group from the presets in <code>lists.rs</code>:
+        Spamhaus DROP v4/v6 (plain or JSON lines), FireHOL level 1, blocklist.de, Emerging Threats
+        compromised, Tor, IPsum, CINS and AbuseIPDB. They arrive disabled and in dry run, because
+        someone else's list is not your policy; once enforced they carry the tag
+        <code>community:&lt;source&gt;</code> and are lifted as a group. Private, loopback, link-local,
+        CGNAT, multicast and reserved ranges never become bans, and prefixes wider than <code>/8</code>
+        (v4) or <code>/16</code> (v6) are rejected; a list with nothing usable left reports an error.</li>
+        <li><strong>Blocked AS numbers</strong> on Fast hosts: a 24-hour system ban with rule id
+        <code>asn-block</code> placed from the traffic log (see below).</li>
         <li><strong>Forced challenges</strong> instead of bans, for a visitor who is suspicious but not
         clearly hostile.</li>
       </ul>
@@ -190,57 +200,159 @@
       the ban is gone.</p>
       <p>Community imports do not go into the history: they arrive in thousands and the decision is
       the list's, not yours. Automatic and manual bans do.</p>
-      <p>Both files answer to <strong>Settings → Storage → History on disk</strong>. Turning it off
-      stops the writes and deletes the files at boot too, for a disk you cannot spare.
-      <code>bans.json</code> is never deleted by that switch.</p>
+      <p>Both files answer to <strong>Settings → Storage → History on disk</strong> (<code>LogPrefs.history</code>,
+      on by default). Turning it off stops the writes and deletes the files at boot too, for a disk
+      you cannot spare; <code>bans.json</code> is never deleted by that switch. <code>stats.json</code>
+      and <code>ban-history.json</code> live under <code>/data</code>, and <code>GET /api/bans/history</code>
+      reads the history.</p>
 
       <h2 id="evidence">Evidence</h2>
       <p>Every block records the rule, the score that triggered it and five requests. When someone
       asks why their address is blocked, the answer is a list of requests, not "the system decided".</p>
 
       <h2 id="visitor">Addresses and visitors</h2>
-      <p>An address is a bad identity: behind a CGNAT it is a neighbourhood. Guaita issues a signed
-      first-party cookie (<code>guaita_vid</code>) that names the browser, and the challenge ladder and
-      the tight per-visitor rate limits read it so neighbours behind the same address do not answer
-      for each other.</p>
-      <p>The signature is HMAC with a key under <code>/data</code>, mode <code>0600</code>, and covers
-      the client too: its address and User-Agent take part in the signature but never travel in the
-      cookie. A cookie copied to another machine or used from another address does not verify, names
-      nobody, is replaced, and is logged (and shown as a <code>vid:copied</code> flow on inspected
-      hosts).</p>
-      <p>The cookie is handed out on the first response of an inspected host and when the challenge is
-      solved on a fast one; a visitor with no cookie is counted, challenged and cut by the address
-      instead.</p>
+      <p>An address is a bad identity: behind a CGNAT or a shared home NAT it is a neighbourhood.
+      Guaita issues a signed first-party cookie (<code>guaita_vid</code>) that names the browser, and
+      the challenge ladder and the tight per-visitor rate limits read it so neighbours behind the
+      same address do not answer for each other.</p>
+      <p>The cookie has the shape <code>v2.&lt;id 32 hex&gt;.&lt;id tag 16 hex&gt;.&lt;binding tag 16 hex&gt;</code>
+      with both tags HMAC-SHA256 under a key in <code>/data/profile.key</code> (mode <code>0600</code>,
+      generated on boot). The id tag proves this installation issued the id; the binding tag signs
+      the id together with the client's canonical address and User-Agent, which never travel in the
+      cookie. A cookie copied to another machine or used from another address does not verify
+      (<code>Check::Copied</code>), names nobody, is reissued, and is logged (and shown as a
+      <code>vid:copied</code> flow on inspected hosts). A brand-new cookie minted on the request
+      itself never names anybody.</p>
+      <p>The cookie is handed out on the first response of an inspected host and by
+      <code>challenge_gate</code> on every host; a visitor with no cookie is counted, challenged and
+      cut by the address instead. In the traffic log, <code>vid</code> is only a claim until
+      <code>Signer::verify</code> accepts it: an id this installation did not sign names nobody.
+      The window counter and the recurrence count follow the visitor when the request carries a
+      valid cookie and the address otherwise, so a client that drops cookies still climbs the ladder
+      to the IP step. IPv6 addresses are grouped by <code>/64</code> everywhere.</p>
+
+      <h2 id="ladder">Ban ladder: challenges and IP bans</h2>
+      <p>The rule decides <em>when</em> a ban is earned and how long it lasts (<code>ttl_s</code>,
+      <code>escalate</code>, <code>max_per_day</code>); the host's three-step ladder
+      (<code>ban_steps</code>) decides <em>what</em> each strike gets. Each step is
+      <code>challenge</code> or <code>ip</code>; the default is <code>challenge, challenge, ip</code>.
+      A <code>profile</code> step saved by an older release deserializes as <code>challenge</code>.
+      A rule never names an address or a visitor by itself.</p>
+      <ul>
+        <li><strong>IP step</strong>: a normal ban in <code>bans.json</code>, written to nginx's
+        <code>geo</code> map and the other address layers.</li>
+        <li><strong>Challenge step</strong>: nginx answers 418 from <code>@guaita_challenge</code> with
+        a proof-of-work page. With a valid cookie the challenge is recorded per visitor in
+        <code>challenges_vid.map</code> (keyed by <code>$guaita_profile_id</code>); without one it
+        marks the address in <code>challenge.map</code>. Neither file goes to the kernel,
+        Cloudflare or the feed: those only know addresses.</li>
+        <li>A challenge step needs a proxy host that is not gRPC; on a host that answers with
+        <code>return</code> or speaks gRPC the step falls back to an IP ban rather than doing
+        nothing. All three steps on <code>challenge</code> never bans an address.</li>
+      </ul>
+      <p>Forcing a challenge instead of a ban is also available from the panel
+      (<code>GET/POST/DELETE /api/challenges</code>) for a suspicious-but-not-hostile visitor. The
+      challenge maps are flushed in the same <code>nginx -t</code> and reload batch as
+      <code>bans.map</code>, so a challenge cuts about seven seconds after the strike
+      (<code>observe_log</code> tailer 2 s + <code>bans_loop</code> 5 s).</p>
+
+      <h2 id="asn">Blocked AS numbers</h2>
+      <p>Hosts can carry <code>blocked_asns</code> (up to 128 AS numbers, normalised and
+      deduplicated). The core resolves the visitor's ASN from the DB-IP Lite ASN database in
+      <code>/data/geoip</code>; without that database nothing is filtered. On an inspected host the
+      request is cut with 403 in the core. On a host without inspection nginx cannot filter by ASN,
+      so the address receives a 24-hour system ban with rule id <code>asn-block</code>, placed from
+      the traffic log. The allowlist and Never block addresses always win. Rules can also match
+      <code>when.asn</code> (single number or list) and <code>when.asn_class</code> (<code>hosting</code>
+      or <code>other</code>, from the embedded bad-asn-list classification); the Ban tab edits both
+      lists.</p>
+
+      <h2 id="countries">Country policies</h2>
+      <p>Countries are enforced by nginx, not by the core: each host carries a list of up to eight
+      policies with <code>mode</code> (<code>off</code>, <code>allow</code>, <code>block</code>), a
+      list of ISO 3166-1 alpha-2 codes and an <code>action</code> (<code>block</code>,
+      <code>challenge</code> or <code>drop</code>). Several policies can coexist on one host — block
+      one list and challenge another — and the first matching cut wins. <code>allow</code> fails
+      closed and <code>block</code> fails open. The answer is 403 for block, 418 to
+      <code>@guaita_challenge</code> for challenge (proxy non-gRPC hosts only; elsewhere 403), and
+      444 for <code>drop</code>, which closes the connection with no response. The ACME challenge is
+      always exempt.</p>
+      <p>The table does not ship with the image. Load it in <strong>Settings → Countries</strong>
+      (<code>POST /api/system/countries</code>, administrators only because the server fetches the
+      URL) or place <code>&lt;data&gt;/geo/countries.txt</code> with one
+      <code>&lt;cidr&gt;,&lt;CC&gt;</code> line per range; the core writes
+      <code>/data/nginx/countries.map</code> in the same apply with only the codes some enabled host
+      names. Without a table nothing is applied and the panel says so. Never block addresses are
+      exempt from the cut.</p>
+
+      <h2 id="guards">Network guards</h2>
+      <p>Networking → Traffic guards lives in <code>/data/network.json</code> and changes there go
+      through the same nginx apply, rolling back if <code>nginx -t</code> fails:</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Setting</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Never block</strong> (<code>never_block</code>)</td><td>Addresses/CIDRs never banned, filtered or limited on any layer — bans, country cuts, rate limits. Access lists still apply to them. Composes into <code>guaita_blocked_eff</code>, <code>guaita_profile_blocked_eff</code>, <code>guaita_challenged_eff</code> and country cuts in nginx, and exempts <code>is_allowlisted</code> in the core.</td></tr>
+            <tr><td><strong>Trusted proxies</strong> (<code>trusted_proxies</code>)</td><td>Client address from <code>X-Forwarded-For</code> (recursive) and <code>set_real_ip_from</code>; <code>/0</code> is refused. Not applied while a tunnel is active — the tunnel configures its own source.</td></tr>
+            <tr><td><strong>Hidden addresses</strong> (<code>hidden_addresses</code>)</td><td>Extra gateways treated as strangers: the visitor's real address is not masked as local.</td></tr>
+            <tr><td><strong>Treat detected gateways as local</strong> (<code>gateway_as_lan</code>)</td><td>Old behaviour: a default-route gateway found by the core is treated as the home network.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The core reads default-route gateways from <code>/proc/net/route</code> and
+      <code>/proc/net/ipv6_route</code>; a gateway that hides visitors is treated as a stranger in
+      <code>is_allowlisted</code>, <code>geo $guaita_local</code> and the rules engine, and the
+      dashboard warns (and badges the topology entrance) when recent traffic comes from one.
+      <code>gateway_as_lan</code> restores the old local treatment. Client addresses behind a
+      Cloudflare tunnel come from <code>CF-Connecting-IP</code> only from the tunnel source
+      (default <code>127.0.0.1</code>, Docker's gateway when cloudflared runs on the host), never
+      from arbitrary senders.</p>
+
+      <h2 id="muted">Muted IPs</h2>
+      <p><code>/data/muted.json</code> holds up to 20 canonical CIDRs (<code>/32</code> or
+      <code>/128</code> for a single address; IPv4-mapped IPv6 collapses to IPv4; host bits set are
+      rejected with the canonical suggestion). Managed from <strong>Settings → Muted IPs</strong>
+      (<code>GET/POST /api/muted</code>, <code>DELETE /api/muted/{id}</code>, operator/admin and
+      audited). Muting is a view filter, not a ban: it hides matching traffic from Access logs, the
+      IP inspector (<code>muted</code>/<code>muted_by</code>) and the busiest-IP ranking
+      (<code>monitor_with</code>), never from the minute series or path ranking, and does not stop
+      rules or bans.</p>
 
       <h2 id="feed">The feed</h2>
       <p><code>/feed</code> is read-only and authenticated with its own token, kept in
       <code>feed.json</code> at mode <code>0600</code> and shown in the panel as its last four
-      characters. The panel password is never handed to a router.</p>
+      characters. The panel password is never handed to a router. Formats: <code>text</code>,
+      <code>ipset</code>, <code>nft</code>, <code>json</code> and <code>routeros</code>.</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th scope="col">Format</th><th scope="col">Use it for</th></tr></thead>
           <tbody>
             <tr><td><code>text</code></td><td>A script that wants the addresses and their expiry to make its own decision.</td></tr>
-            <tr><td><code>ipset</code></td><td>A restore file, swapped atomically so the set is never half-written.</td></tr>
-            <tr><td><code>nft</code></td><td>Add and flush a table on a host that runs nftables itself.</td></tr>
+            <tr><td><code>ipset</code></td><td>A restore file (<code>hash:net</code>), swapped atomically so the set is never half-written.</td></tr>
+            <tr><td><code>nft</code></td><td>Add and flush a table with interval sets and timeouts on a host that runs nftables itself.</td></tr>
+            <tr><td><code>routeros</code></td><td>A MikroTik RouterOS script addressed to an address-list (see the RouterOS page).</td></tr>
             <tr><td><code>json</code></td><td>Entries with expiry and reason, for anything else.</td></tr>
           </tbody>
         </table>
       </div>
-      <pre><code>curl -s -H "Authorization: Bearer &lt;feed-token&gt;" \
-  "http://127.0.0.1:8090/feed?format=nft"</code></pre>
+      <pre><code>curl -s -H "Authorization: Bearer &lt;feed token&gt;" \
+  "http://127.0.0.1:8090/api/bans/feed?format=nft"</code></pre>
       <p>Every entry carries its expiry and the response carries <code>ETag</code> and
       <code>Last-Modified</code>, so a device polling every minute costs a <code>304</code>. Expired
-      bans are not sent. Issue and revoke the token from Firewall → Feed; the script on that page is a
-      working poller you can copy.</p>
+      bans are not sent. Issue and revoke the token from Firewall → Feed; the script on that page is
+      a working poller you can copy. For the source address, <code>X-Real-IP</code> and
+      <code>X-Forwarded-For</code> are trusted only from the configured proxy; otherwise the direct
+      peer address is used. A private source is never banned. The feed uses the same canonical
+      targets as <code>bans.json</code> (IPv6 <code>/64</code>, CIDR prefixes).</p>
 
       <h2 id="cloudflare">At the edge</h2>
       <p>With a token stored, the active list is pushed to Cloudflare Lists and enforced before the
       request reaches your network. The whole list is replaced on each write (a <code>PUT</code>), so
       there are no item ids to keep and nothing to drift. Writes are limited to one per minute, and a
-      <code>429</code> from the API leaves the change pending instead of hammering.</p>
-      <p>Only public addresses are pushed. A private or loopback address in a list would either be
-      ignored or, worse, block the wrong thing.</p>
+      <code>429</code> from the API keeps the change pending instead of hammering. Only public
+      addresses are pushed: a private or loopback address in a list would either be ignored or, worse,
+      block the wrong thing. Management is <code>GET/PUT /api/cloudflare</code> (admin write); the
+      token is stored in <code>cloudflare.json</code> (0600) and never returned.</p>
 
       <h2 id="trouble">Troubleshooting</h2>
       <div class="table-wrap">
@@ -250,7 +362,10 @@
             <tr><td>A banned address still gets through</td><td>Is the host inspected? If not, the core is not in the path and only nginx's map applies — check that the batch was applied and not rejected by validation.</td></tr>
             <tr><td>Bans never reach the kernel</td><td>The nftables sink is off, or the container lacks <code>NET_ADMIN</code>, or a tunnel is active.</td></tr>
             <tr><td>The feed answers 401</td><td>The token was revoked, or the request is sending the panel session instead of the feed token.</td></tr>
-            <tr><td>An address is banned again right after being lifted</td><td>A rule is still matching. Leave it in dry run, or add the address to the allowlist.</td></tr>
+            <tr><td>An address is banned again right after being lifted</td><td>A rule is still matching. Leave it in dry run, or add the address to the allowlist or Never block list.</td></tr>
+            <tr><td>Only one visitor behind a NAT sees the challenge</td><td>Expected: a valid signed cookie challenges the visitor alone. With no cookie the address is challenged instead. Check <code>challenges_vid.map</code> and <code>challenge.map</code>.</td></tr>
+            <tr><td>Country filter cuts everything or nothing</td><td><code>allow</code> fails closed (unknown = cut) and <code>block</code> fails open. Check that <code>geo/countries.txt</code> or Settings → Countries loaded a table and the host's policy is enabled.</td></tr>
+            <tr><td>A never-block address is still cut</td><td>Never block exempts bans, country cuts and limits, not Access lists (<code>auth_basic</code> or IP allow/deny).</td></tr>
             <tr><td>Ban history is empty</td><td>History on disk is off in Settings → Storage.</td></tr>
           </tbody>
         </table>
@@ -262,16 +377,6 @@
       </div>
     </article>
   </div>
-<section>
-      <h2 id="ipv6-prefixes">IPv6 /64, prefixes and network guards</h2>
-      <ul>
-        <li>IPv6 bans and rate limits are normalised to the client's <code>/64</code> (exact for IPv4), both in the rules engine and in nginx's limit key; rotating inside the prefix does not reset a ban or a limit.</li>
-        <li>Community lists accept CIDR prefixes (Spamhaus DROP, FireHOL, …) and are still added disabled + dry-run. Prefixes wider than <code>/8</code> (v4) or <code>/16</code> (v6), local, loopback, CGNAT, link-local, multicast and reserved ranges are dropped; a list with no usable addresses reports an error.</li>
-        <li>Bans reach nginx's <code>bans.map</code> (CIDR accepted), the nftables interval sets, Cloudflare and the feed (nft interval sets, ipset <code>hash:net</code>, RouterOS address-list, JSON).</li>
-        <li><strong>Never block</strong> (Networking) exempts addresses from bans, country filters and limits on every layer but not from access lists. <strong>Trusted proxies</strong> configure <code>set_real_ip_from</code> + recursive <code>X-Forwarded-For</code>; <strong>hidden addresses</strong> and detected gateways are treated as strangers so NAT/Docker cannot hide who the visitor is.</li>
-        <li>Daily configuration backups (7 copies, no stats) are written to <code>/data/backups</code>; Settings → Storage shows them.</li>
-      </ul>
-    </section>
 </main>
 <footer class="site-footer">
   <div class="wrap">
@@ -298,6 +403,7 @@
             <li><a href="../docs/panel.html">Panel pages</a></li>
             <li><a href="../docs/hosts.html">Hosts</a></li>
             <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/cloudflare.html">Cloudflare Tunnel</a></li>
             <li><a href="../docs/rules.html">Rules</a></li>
             <li><a href="../docs/bans.html">Bans</a></li>
             <li><a href="../docs/streams.html">Streams</a></li>

@@ -102,6 +102,7 @@
           <li><a href="panel.html">Panel pages</a></li>
           <li><a href="hosts.html">Hosts</a></li>
           <li><a href="tls.html">TLS & certificates</a></li>
+          <li><a href="cloudflare.html">Cloudflare Tunnel</a></li>
           <li><a href="rules.html">Rules</a></li>
           <li><a href="bans.html">Bans</a></li>
           <li><a href="streams.html">Streams</a></li>
@@ -132,8 +133,9 @@
         <code>PATCH</code> to change, <code>PUT</code> to replace a whole resource and
         <code>DELETE</code> to remove it.</li>
         <li>Authentication is the session cookie the panel uses: <code>HttpOnly</code>,
-        <code>SameSite=Strict</code>. There is no separate header for a browser session.</li>
-        <li>Every mutating call is recorded in the audit trail with the account behind it.</li>
+        <code>SameSite=Strict</code>, <code>Path=/</code>, and <code>Secure</code> only when the request arrived over TLS. There is no separate header for a browser session; passkey and device cookies use their own names.</li>
+        <li>Errors are JSON, normally <code>{"error":"…"}</code>, with 400 for a rejected body, 401 for no or bad session, 403 for a role or admin-only write, 404 for a missing resource, 409/429 for conflicts and rate limits, and 428 for the second-factor step.</li>
+        <li>Every mutating call is recorded in the audit trail with the account behind it. The panel is served under <code>/admin/</code>; the API itself is under <code>/api/</code> on the same administration listener.</li>
       </ul>
 
       <h2 id="auth">Signing in from a script</h2>
@@ -158,11 +160,41 @@ curl -s -b jar.txt http://127.0.0.1:8090/api/hosts</code></pre>
       </div>
       <p><code>GET /api/auth/status</code> answers without a session, and is what a client uses to know
       whether the installation has an account yet, whether the current session is signed in and which
-      role it holds.</p>
+      role it holds. It also returns <code>totp_hint</code> while anonymous when some enabled account
+      uses a code, so the sign-in form can show the code field from the first paint without saying
+      which account it is for. The client sends <code>{"email","password","totp"}</code>; a right
+      password with a missing or wrong code answers <strong>428</strong> with
+      <code>{"totp_required":true}</code>, which the audit records as <code>login.challenge</code>
+      (not a failed login, so it never feeds the brute-force rule). A <code>remember</code> flag or a
+      device name creates a trusted-device cookie.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Endpoint</th><th scope="col">Methods</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>/api/auth/status</code></td><td>GET</td><td>Setup needed, current session, role, TOTP hint, device-trusted flag.</td></tr>
+            <tr><td><code>/api/auth/setup</code></td><td>POST</td><td>Create the first account (email and password). Refused once an account exists.</td></tr>
+            <tr><td><code>/api/auth/login</code></td><td>POST</td><td>Sign in with email, password and optional TOTP code; 428 asks for the code. Sets the session cookie.</td></tr>
+            <tr><td><code>/api/auth/logout</code></td><td>POST</td><td>Close the session and clear the cookie.</td></tr>
+            <tr><td><code>/api/auth/recover</code></td><td>POST</td><td>Request a password-reset link for an email; never reveals whether the account exists.</td></tr>
+            <tr><td><code>/api/auth/reset</code></td><td>POST</td><td>Set a new password with the recovery token and password.</td></tr>
+            <tr><td><code>/api/auth/totp/start</code>, <code>/confirm</code>, <code>/disable</code></td><td>POST</td><td>Enrol a TOTP secret (start returns the secret/QR data), confirm a code, or turn it off. Self-service for the signed-in account.</td></tr>
+            <tr><td><code>/api/auth/passkeys</code></td><td>GET</td><td>List the signed-in account's passkeys.</td></tr>
+            <tr><td><code>/api/auth/passkey/login/start</code>, <code>/finish</code></td><td>POST</td><td>Passwordless sign-in ceremony (WebAuthn); start returns challenge/options, finish verifies and sets the session.</td></tr>
+            <tr><td><code>/api/auth/passkey/register/start</code>, <code>/finish</code></td><td>POST</td><td>Register a passkey for the signed-in account (needs the HTTPS origin).</td></tr>
+            <tr><td><code>/api/auth/passkey/remove</code></td><td>POST</td><td>Remove a passkey by id.</td></tr>
+            <tr><td><code>/api/auth/devices</code></td><td>GET</td><td>List trusted devices of the signed-in account.</td></tr>
+            <tr><td><code>/api/auth/devices/revoke</code></td><td>POST</td><td>Revoke a trusted device.</td></tr>
+          </tbody>
+        </table>
+      </div>
 
       <h2 id="roles">Roles</h2>
-      <p>The role is checked in the core before the handler runs, so a refused call is refused whether
-      it came from the panel or from a script.</p>
+      <p>The role is checked in one gate in the core before the handler runs, so a refused call is
+      refused whether it came from the panel or from a script, and a new endpoint cannot be written
+      without a role. Writes to <code>/api/feed</code>, <code>/api/notify</code>,
+      <code>/api/cloudflare</code>, <code>/api/lists</code>, <code>/api/dns</code>,
+      <code>/api/system/countries</code> and <code>/api/system/geoip</code> are administrator-only even
+      for an operator; every account manages its own TOTP, passkeys and devices regardless of role.</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th scope="col">Role</th><th scope="col">Read</th><th scope="col">Write</th></tr></thead>
@@ -181,9 +213,11 @@ curl -s -b jar.txt http://127.0.0.1:8090/api/hosts</code></pre>
           <tbody>
             <tr><td><code>/api/hosts</code></td><td>GET, POST</td><td>List every host; create one.</td></tr>
             <tr><td><code>/api/hosts/{id}</code></td><td>GET, PATCH, DELETE</td><td>Read, change or remove a host. <code>PATCH</code> takes the fields you send and leaves the rest.</td></tr>
-            <tr><td><code>/api/hosts/{id}/actions</code></td><td>GET, PUT, DELETE</td><td>The reusable actions defined for the host.</td></tr>
-            <tr><td><code>/api/hosts/{id}/certificate</code></td><td>GET, PUT, DELETE</td><td>Read the certificate in use, upload a chain and key, or remove it.</td></tr>
-            <tr><td><code>/api/hosts/{id}/acme</code></td><td>POST</td><td>Request a certificate over ACME now. With manual DNS-01 it returns <code>{pending:true, dns:[{name,value,domain}]}</code>.</td></tr>
+            <tr><td><code>/api/hosts/test-upstream</code></td><td>POST</td><td>TCP reachability check of an upstream target for the host form.</td></tr>
+            <tr><td><code>/api/hosts/{id}/actions</code></td><td>GET, PUT, DELETE</td><td>The reusable actions defined for the host (its rule bindings).</td></tr>
+            <tr><td><code>/api/hosts/{id}/certificate</code></td><td>GET, PUT, DELETE</td><td>Read the certificate in use (type, names, expiry), upload a chain and key (PEM), or remove an uploaded one.</td></tr>
+            <tr><td><code>/api/hosts/{id}/acme</code></td><td>POST</td><td>Request a certificate over ACME now. With manual DNS-01 it returns <code>{pending:true, dns:[{name,value,domain}]}</code> and waits for the check.</td></tr>
+            <tr><td><code>/api/hosts/{id}/acme/dns/check</code></td><td>POST</td><td>Check TXT propagation over DNS-over-HTTPS and finish a manual DNS-01 order.</td></tr>
             <tr><td><code>/api/hosts/{id}/history</code></td><td>GET</td><td>The stored versions of the host.</td></tr>
             <tr><td><code>/api/hosts/{id}/rollback/{v}</code></td><td>POST</td><td>Apply version <code>v</code> again, through the normal validated reload.</td></tr>
           </tbody>
@@ -191,7 +225,14 @@ curl -s -b jar.txt http://127.0.0.1:8090/api/hosts</code></pre>
       </div>
       <p>A create call only needs the name and a target; everything else takes its default. The reply
       is the stored host, with the id the render uses for the certificate directory and the access
-      file.</p>
+      file. The host object exposes every switch documented on <a href="hosts.html">Hosts</a>:
+      <code>targets</code>, <code>balance</code>, <code>upstream_options</code>,
+      <code>response</code>, <code>origin</code>, <code>forwarded_host</code>, <code>limits</code>,
+      <code>locations</code>, <code>countries</code>, <code>blocked_asns</code>,
+      <code>ban_steps</code>, <code>tls</code>/<code>acme</code>/<code>tunnel</code>,
+      <code>dns_account</code>, <code>http2</code>, <code>gzip</code>, <code>security_headers</code>,
+      <code>hsts_subdomains</code>, <code>inspect</code> and the snippet. <code>GET
+      /api/hosts</code> also carries each host's <code>probe</code> state (not answered).</p>
 
       <h2 id="rules">Rules</h2>
       <div class="table-wrap">
@@ -201,8 +242,8 @@ curl -s -b jar.txt http://127.0.0.1:8090/api/hosts</code></pre>
             <tr><td><code>/api/rules</code></td><td>GET, POST</td><td>List and create rules.</td></tr>
             <tr><td><code>/api/rules/{id}</code></td><td>PATCH, DELETE</td><td>Change a rule — including <code>dry_run</code> and <code>enabled</code> — or remove it.</td></tr>
             <tr><td><code>/api/rules/{id}/simulate</code></td><td>POST</td><td>Replay the rule over recent traffic and report what it would have matched.</td></tr>
-            <tr><td><code>/api/rules/export</code></td><td>GET</td><td>Download the set as a pack.</td></tr>
-            <tr><td><code>/api/rules/import</code></td><td>POST</td><td>Load a pack.</td></tr>
+            <tr><td><code>/api/rules/export</code></td><td>GET</td><td>Download the set as a pack (<code>{format:"guaita-rules",version,rules}</code>); <code>?builtins=1</code> includes built-ins.</td></tr>
+            <tr><td><code>/api/rules/import</code></td><td>POST</td><td>Load a pack: regenerates ids, drops <code>host_id</code>/<code>builtin</code>, binds nothing, skips existing names unless <code>?replace=1</code> (which keeps each host's enabled/dry-run).</td></tr>
           </tbody>
         </table>
       </div>
@@ -215,11 +256,11 @@ curl -s -b jar.txt http://127.0.0.1:8090/api/hosts</code></pre>
             <tr><td><code>/api/bans</code></td><td>GET, POST</td><td>Active bans; place one by hand with an address, a duration and a reason.</td></tr>
             <tr><td><code>/api/bans/{address}</code></td><td>DELETE</td><td>Lift a ban.</td></tr>
             <tr><td><code>/api/bans/history</code></td><td>GET</td><td>The bans that already expired or were lifted, with the rule that placed them.</td></tr>
-            <tr><td><code>/api/bans/feed</code></td><td>GET</td><td>The feed in its configured format, for another device.</td></tr>
+            <tr><td><code>/api/bans/feed</code></td><td>GET</td><td>The ban feed for another device: authenticated with the feed token (<code>?token=…</code> or <code>Authorization: Bearer</code>), not the session. <code>?format=text|ipset|nft|json|routeros</code> and <code>?set=</code>; sends <code>ETag</code>/<code>Last-Modified</code> and answers 304.</td></tr>
             <tr><td><code>/api/flows</code></td><td>GET</td><td>The current flow list, capped in memory.</td></tr>
             <tr><td><code>/api/flows/{id}</code></td><td>GET</td><td>One flow with its headers and bounded body.</td></tr>
             <tr><td><code>/api/events</code></td><td>GET</td><td>A server-sent event stream of new flows, for a live view.</td></tr>
-            <tr><td><code>/api/challenges</code></td><td>GET</td><td>Visitors and addresses currently being challenged.</td></tr>
+            <tr><td><code>/api/challenges</code></td><td>GET, POST</td><td>Visitors and addresses currently being challenged; place a forced challenge with an address or visitor id.</td></tr>
             <tr><td><code>/api/challenges/{id}</code></td><td>DELETE</td><td>Release an address or a visitor from the challenge.</td></tr>
           </tbody>
         </table>
@@ -230,11 +271,9 @@ curl -s -b jar.txt http://127.0.0.1:8090/api/hosts</code></pre>
         <table>
           <thead><tr><th scope="col">Endpoint</th><th scope="col">Methods</th><th scope="col">What it does</th></tr></thead>
           <tbody>
-            <tr><td><code>/api/streams</code></td><td>GET, POST</td><td>List and create Layer 4 proxies.</td></tr>
+            <tr><td><code>/api/streams</code></td><td>GET, POST</td><td>List and create Layer 4 proxies (targets, balance, proxy_protocol, allow/deny, limit_conn, countries, enabled); the list carries each stream's probe.</td></tr>
             <tr><td><code>/api/streams/{id}</code></td><td>PATCH, DELETE</td><td>Change or remove a stream.</td></tr>
-            <tr><td><code>/api/hosts/test-upstream</code></td><td>POST</td><td>TCP reachability check of an upstream target for the host form.</td></tr>
-            <tr><td><code>/api/hosts/{id}/acme/dns/check</code></td><td>POST</td><td>Check TXT propagation and finish a manual DNS-01 order.</td></tr>
-            <tr><td><code>/api/health/probes</code></td><td>GET</td><td>Active upstream probe states.</td></tr>
+            <tr><td><code>/api/health/probes</code></td><td>GET</td><td>Active upstream probe states for hosts and streams (down/up, last checked).</td></tr>
             <tr><td><code>/api/dns</code></td><td>GET, PUT</td><td>DNS provider accounts for automatic DNS-01 (admin write; tokens never returned).</td></tr>
             <tr><td><code>/api/access</code></td><td>GET</td><td>Users and access lists in one answer.</td></tr>
             <tr><td><code>/api/access/users</code></td><td>POST</td><td>Create a basic auth user.</td></tr>
@@ -255,10 +294,15 @@ curl -s -b jar.txt http://127.0.0.1:8090/api/hosts</code></pre>
             <tr><td><code>/api/health</code></td><td>GET</td><td>Liveness of the core. No session needed, which is what a container health check uses.</td></tr>
             <tr><td><code>/api/nginx/status</code></td><td>GET</td><td>Version, modules and the generation that is currently running.</td></tr>
             <tr><td><code>/api/nginx/preflight</code></td><td>POST</td><td>Test every vhost against a candidate image before switching to it.</td></tr>
-            <tr><td><code>/api/system/network</code></td><td>GET, PUT</td><td>The public ports and the interfaces that are ignored. Changing a port goes through the render.</td></tr>
+            <tr><td><code>/api/system/network</code></td><td>GET, PUT</td><td>The public ports, ignored interfaces, <code>never_block</code>, <code>trusted_proxies</code>, <code>hidden_addresses</code> and <code>gateway_as_lan</code>, plus the public IP and any hidden-gateway warning. Changing a port re-applies nginx.</td></tr>
             <tr><td><code>/api/system/interfaces</code></td><td>GET</td><td>Detected interfaces and addresses.</td></tr>
+            <tr><td><code>/api/system/countries</code></td><td>GET, POST</td><td>The country table state (<code>geo/countries.txt</code>) and load/replace it from a URL (admin only); the core writes <code>countries.map</code> in the same apply.</td></tr>
+            <tr><td><code>/api/system/geoip</code></td><td>GET</td><td>DB-IP Lite country/ASN database status (files, age, loaded state, attribution and the embedded hosting ASN list size). <code>POST /api/system/geoip/update</code> forces a download (admin); <code>GET /api/system/geoip/lookup?ip=…</code> resolves one address locally.</td></tr>
             <tr><td><code>/api/system/update</code></td><td>GET</td><td>The update check: <code>{ current, image, latest, error, checked_s, notes_url }</code>.</td></tr>
-            <tr><td><code>/api/system/storage</code></td><td>GET, PUT</td><td>Disk usage, and whether history is written to disk.</td></tr>
+            <tr><td><code>/api/system/storage</code></td><td>GET, PUT</td><td>Disk usage, log switches, <code>LogPrefs.history</code> (history on disk) and the <code>backups</code> summary (count and newest daily configuration backup).</td></tr>
+            <tr><td><code>/api/muted</code></td><td>GET, POST</td><td>Muted CIDR list (up to 20) and add an entry (operator/admin, audited); <code>DELETE /api/muted/{id}</code> removes one.</td></tr>
+            <tr><td><code>/api/error-logs</code></td><td>GET</td><td>nginx error-log lines with filters: level, host, client IP, search, signature, muted.</td></tr>
+            <tr><td><code>/api/error-logs/problems</code></td><td>GET</td><td>Error lines grouped by (level, masked signature) with count, first/last seen, hosts, clients, sample and URL.</td></tr>
             <tr><td><code>/api/system/tunnel</code></td><td>GET, PUT</td><td>Tunnel preferences (enabled flag, source, UUID and paths; never credential contents). <code>POST /api/system/tunnel/login</code> starts <code>cloudflared tunnel login</code>, <code>POST /api/system/tunnel/create</code> creates the tunnel, <code>POST /api/system/tunnel/restart</code> restarts the child and <code>POST /api/system/tunnel/forget</code> clears the local tunnel.</td></tr>
             <tr><td><code>/api/metrics</code></td><td>GET</td><td>Current counters for the dashboard.</td></tr>
             <tr><td><code>/api/stats/history</code></td><td>GET</td><td>The stored per-minute series.</td></tr>
@@ -282,8 +326,8 @@ curl -s -b jar.txt http://127.0.0.1:8090/api/hosts</code></pre>
             <tr><td><code>/api/firewall</code></td><td>GET, PUT</td><td>The kernel sink: on or off, and its state. <code>POST /api/firewall/flush</code> clears the set.</td></tr>
             <tr><td><code>/api/cloudflare</code></td><td>GET, PUT</td><td>The edge list credentials. <code>POST /api/cloudflare/sync</code> forces a push.</td></tr>
             <tr><td><code>/api/lists</code></td><td>GET, PUT</td><td>Community lists; <code>POST /api/lists/refresh</code> and <code>/api/lists/clear</code> do what they say.</td></tr>
-            <tr><td><code>/api/feed</code></td><td>GET, POST, DELETE</td><td>The feed token: read its state, issue it, revoke it. <code>/api/feed/script</code> returns a working poller.</td></tr>
-            <tr><td><code>/api/notify</code></td><td>GET, PUT</td><td>Notification channels. <code>POST /api/notify/test</code> sends a test message.</td></tr>
+            <tr><td><code>/api/feed</code></td><td>GET, POST, DELETE</td><td>The feed token: read its state and hint, issue it, revoke it. <code>GET /api/feed/script</code> returns a ready-to-run poller/script for another device (admin). The device-facing endpoint is <code>GET /api/bans/feed?token=…&amp;format=routeros</code>.</td></tr>
+            <tr><td><code>/api/notify</code></td><td>GET, PUT</td><td>Notification channels (webhook, ntfy, Telegram; URLs and secrets never returned). <code>POST /api/notify/test</code> sends a test message.</td></tr>
           </tbody>
         </table>
       </div>
@@ -298,7 +342,10 @@ curl -s -b jar.txt -X POST \
   http://127.0.0.1:8090/api/hosts/app-example-com/acme</code></pre>
       <p>The second call returns before the certificate exists. The state is on the host: poll
       <code>GET /api/hosts/app-example-com</code> and look at the certificate field, or read
-      <code>/api/certificates</code> for every name and expiry at once.</p>
+      <code>/api/certificates</code> for every name and expiry at once. For a host with
+      <code>acme_challenge: "dns"</code> and no DNS account, the answer carries the TXT records to
+      create, and <code>POST /api/hosts/app-example-com/acme/dns/check</code> finishes once they
+      propagate.</p>
       <div class="note">
         <strong>Ids are derived from the name</strong>
         <p><code>app.example.com</code> becomes <code>app-example-com</code> in URLs and directory
@@ -338,6 +385,7 @@ curl -s -b jar.txt -X POST \
             <li><a href="../docs/panel.html">Panel pages</a></li>
             <li><a href="../docs/hosts.html">Hosts</a></li>
             <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/cloudflare.html">Cloudflare Tunnel</a></li>
             <li><a href="../docs/rules.html">Rules</a></li>
             <li><a href="../docs/bans.html">Bans</a></li>
             <li><a href="../docs/streams.html">Streams</a></li>

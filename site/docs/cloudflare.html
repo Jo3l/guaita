@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cloudflare Tunnel — Guaita documentation</title>
+  <meta name="description" content="Configure Guaita to publish hosts through Cloudflare Tunnel: sign in with cloudflared, create the tunnel, publish hosts, verify the real client address and troubleshoot it.">
+  <link rel="canonical" href="https://jo3l.github.io/guaita/docs/cloudflare.html">
+  <meta name="theme-color" content="#0b1220">
+  <script>
+    (function () {
+      var root = document.documentElement;
+      try {
+        var saved = localStorage.getItem("guaita-theme");
+        if (saved === "light" || saved === "dark") {
+          root.dataset.theme = saved;
+        }
+      } catch (error) {
+        /* Storage unavailable: the markup already carries the default theme. */
+      }
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) {
+        meta.setAttribute("content", root.dataset.theme === "light" ? "#f8fafc" : "#0b1220");
+      }
+    })();
+  </script>
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Guaita">
+  <meta property="og:title" content="Cloudflare Tunnel — Guaita documentation">
+  <meta property="og:description" content="Configure Guaita to publish hosts through Cloudflare Tunnel: sign in with cloudflared, create the tunnel, publish hosts, verify the real client address and troubleshoot it.">
+  <meta property="og:url" content="https://jo3l.github.io/guaita/docs/cloudflare.html">
+  <meta property="og:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Guaita wordmark, the tagline A reverse proxy you can watch, and a wireframe of the hosts list">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Cloudflare Tunnel — Guaita documentation">
+  <meta name="twitter:description" content="Configure Guaita to publish hosts through Cloudflare Tunnel: sign in with cloudflared, create the tunnel, publish hosts, verify the real client address and troubleshoot it.">
+  <meta name="twitter:image" content="https://jo3l.github.io/guaita/assets/og.png">
+  <meta name="twitter:image:alt" content="Guaita wordmark and a wireframe of the hosts list">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <script type="application/ld+json">
+  {
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position": 1,
+      "name": "Home",
+      "item": "https://jo3l.github.io/guaita/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 2,
+      "name": "Documentation",
+      "item": "https://jo3l.github.io/guaita/docs/index.html"
+    },
+    {
+      "@type": "ListItem",
+      "position": 3,
+      "name": "Cloudflare Tunnel",
+      "item": "https://jo3l.github.io/guaita/docs/cloudflare.html"
+    }
+  ]
+}
+  </script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="../index.html" aria-label="Guaita — home">
+      <img src="../assets/guaita-logo-vervet.svg" alt="Guaita" width="38" height="14">
+    </a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" hidden>Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <ul>
+          <li><a href="../features.html">Features</a></li>
+          <li><a href="../inspector.html">Inspector</a></li>
+          <li><a href="../enterprise.html">Enterprise</a></li>
+          <li><a href="../security.html">Security</a></li>
+          <li><a href="../install.html">Install</a></li>
+          <li><a href="../router.html">RouterOS</a></li>
+          <li><a href="../benchmarks.html">Benchmarks</a></li>
+          <li><a href="../docs/index.html">Docs</a></li>
+          <li><a class="nav-github" href="https://github.com/Jo3l/guaita" aria-label="Source code on GitHub"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a></li>
+          <li><button class="nav-theme" type="button" aria-label="Switch to light theme" title="Switch to light theme" hidden><svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41 1.41"/></svg><svg class="icon-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20.5 14.6A8.5 8.5 0 1 1 9.4 3.5a6.8 6.8 0 0 0 11.1 11.1Z"/></svg></button></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap doc-layout">
+        <nav class="doc-nav" aria-label="Documentation">
+          <a class="back" href="../index.html">Guaita home</a>
+          <h2>Documentation</h2>
+          <ul>
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="getting-started.html">Getting started</a></li>
+          <li><a href="panel.html">Panel pages</a></li>
+          <li><a href="hosts.html">Hosts</a></li>
+          <li><a href="tls.html">TLS & certificates</a></li>
+          <li><a href="cloudflare.html" aria-current="page">Cloudflare Tunnel</a></li>
+          <li><a href="rules.html">Rules</a></li>
+          <li><a href="bans.html">Bans</a></li>
+          <li><a href="streams.html">Streams</a></li>
+          <li><a href="api.html">API</a></li>
+          </ul>
+          <h2>On this site</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </nav>
+    <article class="doc-body">
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <ol>
+          <li><a href="../index.html">Home</a></li><li><a href="index.html">Documentation</a></li><li aria-current="page">Cloudflare Tunnel</li>
+        </ol>
+      </nav>
+      <h1>Expose Guaita through Cloudflare Tunnel</h1>
+      <p class="lead">When the router is behind CGNAT or you would rather not open a port, Cloudflare
+      Tunnel carries the traffic out over an outbound connection. Guaita signs in with
+      <code>cloudflared</code>, creates the tunnel, writes its ingress config and creates the DNS
+      record, so all you have to do is mark which hosts go through it.</p>
+
+<section>
+      <h2 id="how">How the traffic flows</h2>
+      <p>A visitor reaches the public name on Cloudflare's network. Cloudflare terminates TLS at the
+      edge and forwards the request to the <code>cloudflared</code> process the core supervises, which
+      delivers it to nginx on the local HTTP port (<code>127.0.0.1:&lt;GUAITA_HOSTS_PORT&gt;</code>,
+      80 by default). No inbound port is opened, no public IP is needed and the host certificate stays
+      at Cloudflare.</p>
+      <p>Because every request arrives from loopback, nginx would see one client otherwise: Guaita
+      trusts <code>CF-Connecting-IP</code> only from the tunnel source, so rules, bans, rate limits,
+      access logs and the panel keep seeing the real visitor.</p>
+      <div class="note">
+        <strong>One tunnel, many hosts — and direct hosts keep working</strong>
+        <p>Hosts marked for Cloudflare enter through the tunnel lane; every other host keeps using the
+        public HTTP/HTTPS ports as before. The dashboard topology splits the same nginx into a direct
+        entry and a tunnel entry, grouping hosts by the way they arrive, and tunnelled hosts carry the
+        <code>CF tunnel</code> badge.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="before">Before you start</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">What</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr><td>A domain on Cloudflare</td><td>Custom hostnames served through the tunnel need the zone on Cloudflare; second-level subdomains may need Advanced Certificate or Total TLS at the edge.</td></tr>
+            <tr><td>Guaita running with its <code>/data</code> volume</td><td>The certificate, credentials and generated ingress live under <code>/data/cloudflared</code>; the preferences are in <code>/data/tunnel.json</code> (mode <code>0600</code>).</td></tr>
+            <tr><td>Outbound network access</td><td><code>cloudflared</code> connects outbound over QUIC (UDP 7844) with a TCP 443 fallback. No port forwarding, public IP or router rule is needed.</td></tr>
+            <tr><td>HTTP(S), WebSocket and gRPC only</td><td>Layer 4 streams need <code>cloudflared access</code> on every client and are not published this way.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The official <code>cloudflared</code> binary ships in the image. The service is Cloudflare's and
+      cannot be self-hosted; Guaita drives it locally instead of asking for a remote token.</p>
+    </section>
+
+    <section>
+      <h2 id="login">1. Sign in to Cloudflare</h2>
+      <p>In the panel go to <strong>Networking → Cloudflare Tunnel</strong> and press <strong>Sign in
+      to Cloudflare</strong>. The core starts <code>cloudflared tunnel login</code> in the background
+      and the panel shows the sign-in URL it printed.</p>
+      <p>Open the URL in a browser, pick the zone and confirm. Cloudflare writes <code>cert.pem</code>;
+      Guaita waits for it, adopts it into <code>/data/cloudflared/cert.pem</code> and remembers the
+      path. It looks in <code>/etc/cloudflared</code>, <code>/root/.cloudflared</code>,
+      <code>/home/nonroot/.cloudflared</code> and <code>$HOME/.cloudflared</code>, so an existing
+      login is reused.</p>
+    </section>
+
+    <section>
+      <h2 id="create">2. Create the tunnel</h2>
+      <p>Once the card says signed in, enter a name (for example <code>guaita</code>) and press
+      <strong>Create tunnel</strong>. Guaita runs <code>cloudflared tunnel create</code> with the
+      managed certificate, stores the tunnel UUID and name in <code>/data/tunnel.json</code> and keeps
+      the <code>&lt;UUID&gt;.json</code> credentials under <code>/data/cloudflared/</code>, both
+      readable only by the container user. The tunnel starts enabled and the process is supervised
+      from then on: it restarts with a growing wait, and credentials the binary rejects stop it with
+      Cloudflare's own error instead of looping.</p>
+    </section>
+
+    <section>
+      <h2 id="host">3. Publish a host</h2>
+      <p>Open <strong>Hosts → Add host</strong> and fill the hostname (a name in your Cloudflare zone,
+      such as <code>app.example.com</code>) and the upstream, exactly as for a direct host.</p>
+      <p>Under <strong>Publishing</strong> switch on <strong>Published through Cloudflare
+      Tunnel</strong>. The option stays locked until a tunnel exists, so the panel never saves a host
+      that has nowhere to go.</p>
+      <p>Save. Guaita regenerates <code>/data/cloudflared/config.json</code> with the rule
+      <code>app.example.com → http://127.0.0.1:&lt;hosts port&gt;</code> and the mandatory
+      <code>http_status:404</code> catch-all, restarts <code>cloudflared</code> and creates or
+      overwrites the Cloudflare DNS CNAME with <code>cloudflared tunnel route dns --overwrite-dns</code>.
+      If Cloudflare rejects the DNS change, the host save is rolled back.</p>
+      <p>Repeat for every public name. Renaming or deleting a host updates the ingress and restarts
+      the process; turning the flag off removes its ingress rule and <strong>leaves the DNS record in
+      Cloudflare</strong> to delete there if you no longer want it.</p>
+    </section>
+
+    <section>
+      <h2 id="automatic">What Guaita handles for you</h2>
+      <div class="defs">
+        <div>
+          <dt>TLS, ACME and the HTTPS redirect</dt>
+          <dd>For a tunnelled host nginx serves plain HTTP and drops <code>force_https</code>; the
+          browser validates Cloudflare's edge certificate. Leaving <code>force_https</code> on would
+          redirect back into nginx and loop. The host's TLS and ACME switches are only meaningful on
+          the LAN for it.</dd>
+        </div>
+        <div>
+          <dt>The real client address</dt>
+          <dd>nginx trusts <code>CF-Connecting-IP</code> only from the configured tunnel source
+          (<code>127.0.0.1</code> when <code>cloudflared</code> runs in the container; Docker's
+          gateway if it runs on the host, configurable under advanced options). Without it every
+          visitor would look like loopback and the allowlist would win over rules and bans.</dd>
+        </div>
+        <div>
+          <dt>Process supervision</dt>
+          <dd>The core keeps <code>cloudflared</code> running with a 5 s → 60 s backoff, clears the
+          log on every spawn and shows the last lines in Networking when something fails. Disabling
+          the tunnel stops it; forgetting the tunnel clears the UUID and credentials file (the remote
+          tunnel and its DNS records stay in Cloudflare).</dd>
+        </div>
+        <div>
+          <dt>The ingress and the diagram</dt>
+          <dd>Host changes keep <code>config.json</code> in step and the dashboard topology splits
+          Guaita into a direct entry and a tunnel entry, grouping hosts by the way they arrive.</dd>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="verify">4. Check it works</h2>
+      <ul>
+        <li>Open <code>https://app.example.com</code>. Cloudflare serves the certificate; Guaita
+        serves the app.</li>
+        <li><strong>Networking → Cloudflare Tunnel</strong> shows running, the tunnel name and UUID,
+        and no error; the ingress host list includes <code>app.example.com</code>.</li>
+        <li><strong>Access logs</strong> and the IP inspector show the visitor's public address, not
+        <code>127.0.0.1</code>.</li>
+        <li>The dashboard diagram puts the host under the tunnel lane; hosts without the flag stay
+        under the direct entry.</li>
+      </ul>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Symptom</th><th scope="col">What to check</th></tr></thead>
+          <tbody>
+            <tr><td>Cloudflare answers 502</td><td>The tunnel is running but <code>config.json</code> has no ingress hostname or the name does not match the host exactly (lower case, no wildcard). Save the host again to regenerate the ingress.</td></tr>
+            <tr><td>Endless redirects</td><td><code>force_https</code> must stay off on a tunnelled host; Guaita forces it off when the flag is on, so check you did not edit the config by hand.</td></tr>
+            <tr><td>Every visitor is 127.0.0.1</td><td>The trusted source in advanced options is not where <code>cloudflared</code> connects from. In the container it is <code>127.0.0.1</code>; if <code>cloudflared</code> runs on the host, use Docker's gateway address.</td></tr>
+            <tr><td>The tunnel does not start</td><td>Read <strong>Last lines of cloudflared</strong>. Rejected credentials are fatal; sign in and create the tunnel again. A missing <code>config.json</code> is retried and usually means the tunnel was not created or the process was restarted before the first save.</td></tr>
+            <tr><td>DNS record missing</td><td>The route command failed and the host save rolled back; fix the zone or API permission at Cloudflare and save again.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="under-the-hood">What lives on disk</h2>
+      <pre><code>/data
+├── tunnel.json              UUID, name, credential path and enabled flag (0600)
+└── cloudflared/
+    ├── cert.pem             origin certificate from cloudflared tunnel login (0600)
+    ├── &lt;UUID&gt;.json          tunnel credentials (0600)
+    └── config.json          generated ingress: published hosts + http_status:404 catch-all</code></pre>
+      <p>The API never returns credential or certificate contents; it reports the tunnel id, name and
+      paths so the panel can show the state. Everything in <code>cloudflared/</code> is covered by the
+      <code>/data</code> backup, so a container replacement keeps the tunnel without logging in
+      again.</p>
+    </section>
+
+    <section>
+      <h2 id="next">Next steps</h2>
+      <p><a class="btn btn-ghost" href="../install.html">Install Guaita</a>
+      <a class="btn btn-ghost" href="tls.html#tunnel">TLS and the tunnel</a>
+      <a class="btn btn-ghost" href="panel.html#networking">Networking in the panel</a></p>
+    </section>
+
+      <div class="doc-foot">
+        <a href="tls.html">← TLS & certificates</a>
+        <a href="rules.html">Rules →</a>
+      </div>
+    </article>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <img src="../assets/guaita-logo-vervet.svg" alt="Guaita" width="34" height="13">
+        <p>A managed reverse proxy: nginx on the data path, its own core in Rust, a panel that
+        compiles to static files. One container, one <code>/data</code> volume.</p>
+      </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="../features.html">Feature set</a></li>
+            <li><a href="../inspector.html">Traffic inspector</a></li>
+            <li><a href="../enterprise.html">Enterprise & API</a></li>
+            <li><a href="../security.html">Security model</a></li>
+            <li><a href="../benchmarks.html">Benchmarks</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Documentation</h2>
+          <ul>
+            <li><a href="../docs/getting-started.html">Getting started</a></li>
+            <li><a href="../docs/panel.html">Panel pages</a></li>
+            <li><a href="../docs/hosts.html">Hosts</a></li>
+            <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/cloudflare.html">Cloudflare Tunnel</a></li>
+            <li><a href="../docs/rules.html">Rules</a></li>
+            <li><a href="../docs/bans.html">Bans</a></li>
+            <li><a href="../docs/streams.html">Streams</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Project</h2>
+          <ul>
+            <li><a href="../install.html">Install</a></li>
+            <li><a href="../router.html">MikroTik RouterOS</a></li>
+            <li><a href="../docs/api.html">API reference</a></li>
+            <li><a href="https://github.com/Jo3l/guaita">Source code</a></li>
+            <li><a href="https://github.com/Jo3l/guaita/blob/main/LICENSE">Licence (GPL-3.0-only)</a></li>
+          </ul>
+        </div>
+    </div>
+    <div class="footer-legal">
+      <p>Guaita · free software under GPL-3.0-only · no trackers, no cookies, no third-party scripts on this site.</p>
+      <p>Last reviewed December 2026</p>
+    </div>
+  </div>
+</footer>
+<script src="../assets/header-glass.js" defer></script>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>

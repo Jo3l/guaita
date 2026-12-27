@@ -102,6 +102,7 @@
           <li><a href="panel.html">Panel pages</a></li>
           <li><a href="hosts.html">Hosts</a></li>
           <li><a href="tls.html" aria-current="page">TLS & certificates</a></li>
+          <li><a href="cloudflare.html">Cloudflare Tunnel</a></li>
           <li><a href="rules.html">Rules</a></li>
           <li><a href="bans.html">Bans</a></li>
           <li><a href="streams.html">Streams</a></li>
@@ -138,7 +139,10 @@
       <p>Files live in <code>/data/certs/&lt;host id&gt;/</code>: <code>fullchain.pem</code> and
       <code>privkey.pem</code>. The certificate and the configuration are replaced in the same
       transaction, so a rejected change never leaves the host pointing at a certificate that was not
-      written.</p>
+      written. A certificate you upload from the host's Certificate tab (or
+      <code>PUT /api/hosts/{id}/certificate</code> with the chain and key) is not renewed
+      automatically; <code>DELETE /api/hosts/{id}/certificate</code> removes it and the next render
+      falls back to self-signed or ACME.</p>
 
       <h2 id="acme">ACME, step by step</h2>
       <ol class="steps">
@@ -160,18 +164,37 @@
           server are respected rather than retried in a loop.</p>
         </li>
       </ol>
+      <h3>DNS-01: wildcards and no port 80</h3>
       <p>For wildcard names (<code>*.example.com</code>) or when port 80 is not reachable, set the
-      host's ACME challenge to <strong>DNS</strong>. With no DNS account selected the core creates
-      the order and the certificate tab shows the <code>_acme-challenge</code> TXT records; create
-      them, press <em>Check TXT and finish</em> and the core checks propagation over DNS-over-HTTPS
-      before validating. With a DNS account (Settings → DNS accounts: Cloudflare, deSEC, DuckDNS,
-      Porkbun) the records are created and removed automatically. <strong>ACME staging</strong>
-      uses the staging directory with its own account file, for testing without rate limits.
-      Manual DNS-01 hosts are not renewed in the background: the tab drives them. Wildcard names
-      require DNS-01 and the host form rejects an HTTP-01 wildcard.</p>
+      host's ACME challenge to <strong>DNS</strong> (<code>acme_challenge: "dns"</code> in the API
+      and <code>hosts.json</code>; <code>http</code> is the default). A wildcard requires DNS-01 and
+      the host form rejects an HTTP-01 wildcard. Hosts also carry <code>acme_staging</code> (use
+      Let's Encrypt's staging directory with its own account file, for testing without rate limits)
+      and <code>dns_account</code> (the id of a DNS provider account; empty means manual).</p>
+      <ul>
+        <li><strong>Manual DNS-01</strong>: with no account selected, <code>POST
+        /api/hosts/{id}/acme</code> creates the order and the response carries
+        <code>{pending: true, dns: [{name, value, domain}]}</code>. The Certificate tab shows the
+        <code>_acme-challenge</code> TXT records; create them, press <em>Check TXT and finish</em>
+        and the core checks propagation over DNS-over-HTTPS (Cloudflare's resolver, with Google's as
+        fallback) before finalizing on <code>POST /api/hosts/{id}/acme/dns/check</code>. Manual
+        DNS-01 hosts are <strong>not renewed in the background</strong>: the tab drives them, and
+        the panel warns before expiry.</li>
+        <li><strong>DNS provider accounts</strong>: Settings → DNS accounts stores Cloudflare,
+        deSEC, DuckDNS and Porkbun accounts in <code>/data/dns.json</code> (mode <code>0600</code>).
+        <code>GET /api/dns</code> shows them without tokens and only administrators can write
+        (<code>PUT /api/dns</code>); replacing a token leaves it blank without re-entering the other
+        fields. With an account selected, issuance creates the TXT records, waits for propagation
+        and removes them.</li>
+        <li><strong>ACME account cache</strong>: the account lives per directory — <code>account.json</code>
+        for production and a hash-named file for staging — so testing against staging never touches
+        the production account.</li>
+      </ul>
       <p>While testing, point <code>GUAITA_ACME_DIRECTORY</code> at the staging endpoint and use
       <code>GUAITA_ACME_CA</code> for an extra root. Both are container environment variables, so this
-      is a decision made at deploy time, not per host.</p>
+      is a decision made at deploy time, not per host. The Certificate tab also translates common
+      issuance failures into hints: rate limiting, DNS not resolving here, a CAA record forbidding
+      the authority, timeout on port 80, a rejected account contact and rejected names.</p>
 
       <h2 id="redirect">force_https, HSTS and OCSP</h2>
       <p><code>force_https</code> is not a header: it emits a second server block. The HTTP one answers
@@ -179,13 +202,22 @@
       apply's <code>server{}</code> count accounts for that extra block, which is why a host with
       <code>force_https</code> does not trip the validation that compares block count with host
       count.</p>
-      <pre><code>tls:          on
-acme:         on
-force_https:  on   # 301 from port 80, challenge stays there
-hsts:         on   # Strict-Transport-Security
-ocsp:         on   # ssl_stapling, with a resolver in http{}</code></pre>
+      <pre><code>tls:              on
+acme:             on
+force_https:      on   # 301 from port 80, challenge stays there
+hsts:             on   # Strict-Transport-Security
+hsts_subdomains:  on   # adds includeSubDomains to HSTS (only if all subdomains use HTTPS)
+security_headers: on   # nosniff, Referrer-Policy, X-Frame-Options, Permissions-Policy, COOP
+ocsp:             on   # ssl_stapling, with a resolver in http{}</code></pre>
       <p>Only TLS 1.2 and 1.3 are offered. <code>ocsp</code> needs a resolver, which the render places
-      in the HTTP context; without one, stapling is a no-op and the header is pointless.</p>
+      in the HTTP context; without one, stapling is a no-op and the header is pointless.
+      <code>security_headers</code> also hides <code>Server</code> and <code>X-Powered-By</code>; a
+      custom response header of the same name wins (see
+      <a href="hosts.html#delivery">Hosts → Delivery</a>).</p>
+      <p>When at least one host has TLS and the default server has none, the render adds a
+      <code>default_server</code> on the HTTPS port with <code>ssl_reject_handshake on</code>: an
+      unknown SNI name is refused before any certificate is shown, instead of receiving the first
+      vhost's certificate. The apply's <code>server{}</code> count accounts for that block too.</p>
 
       <h2 id="mtls">Client certificates (mTLS)</h2>
       <p>mTLS authenticates the client instead of a user. Paste your CA in PEM; it is written to
@@ -196,7 +228,7 @@ ocsp:         on   # ssl_stapling, with a resolver in http{}</code></pre>
           <thead><tr><th scope="col">Mode</th><th scope="col">Behaviour</th></tr></thead>
           <tbody>
             <tr><td><code>off</code></td><td>No client certificate is requested.</td></tr>
-            <tr><td><code>on</code></td><td><code>ssl_verify_client on</code>: a request without a valid certificate is refused.</td></tr>
+            <tr><td><code>required</code></td><td><code>ssl_verify_client on</code>: a request without a valid certificate is refused.</td></tr>
             <tr><td><code>optional</code></td><td>A certificate is requested but not required. The app decides what to do with a missing one.</td></tr>
           </tbody>
         </table>
@@ -222,7 +254,10 @@ timeout_ms:              2000</code></pre>
       <p>The administration port is plain HTTP by design. To serve the panel over TLS, create a normal
       host — inspection off — pointing at <code>http://127.0.0.1:8090</code>, give it a name and TLS,
       and reach the panel through that name. nginx proxies to itself; the plain listener stays as the
-      way back in.</p>
+      way back in. The same HTTPS host is also what makes panel passkeys usable: a passkey is bound to
+      an origin and an IP address can never be an RP ID, so over <code>http://&lt;ip&gt;:8090</code>
+      only the password works. The RP ID comes from the request's Host (plus
+      <code>X-Forwarded-Proto</code>), or from <code>GUAITA_PUBLIC_URL</code> when set.</p>
       <div class="note">
         <strong>That host is special, in one way</strong>
         <p>The panel recognises it as its own, so a ban never cuts it for local networks. An internet
@@ -254,6 +289,8 @@ timeout_ms:              2000</code></pre>
         back. Renaming, disabling or deleting the host updates the ingress and restarts the process;
         the DNS record is left in Cloudflare when the flag is removed.</li>
       </ol>
+      <p>Step-by-step walkthrough, verification and troubleshooting:
+      <a href="cloudflare.html">Cloudflare Tunnel guide</a>.</p>
 
       <h2 id="trouble">Troubleshooting</h2>
       <div class="table-wrap">
@@ -271,7 +308,7 @@ timeout_ms:              2000</code></pre>
 
       <div class="doc-foot">
         <a href="hosts.html">← Hosts</a>
-        <a href="rules.html">Rules →</a>
+        <a href="cloudflare.html">Cloudflare Tunnel →</a>
       </div>
     </article>
   </div>
@@ -301,6 +338,7 @@ timeout_ms:              2000</code></pre>
             <li><a href="../docs/panel.html">Panel pages</a></li>
             <li><a href="../docs/hosts.html">Hosts</a></li>
             <li><a href="../docs/tls.html">TLS & certificates</a></li>
+            <li><a href="../docs/cloudflare.html">Cloudflare Tunnel</a></li>
             <li><a href="../docs/rules.html">Rules</a></li>
             <li><a href="../docs/bans.html">Bans</a></li>
             <li><a href="../docs/streams.html">Streams</a></li>
