@@ -187,10 +187,16 @@ volumes:
 ├── stats.json          per-minute series, per host
 ├── certs/&lt;id&gt;/         fullchain.pem and privkey.pem
 ├── cloudflared/        managed cert.pem, UUID.json credentials and config.json ingress
+├── muted.json          addresses hidden from the detailed traffic views
+├── geoip/              DB-IP Lite country/ASN databases (downloaded automatically)
+├── dns.json            DNS provider accounts for automatic DNS-01 (mode 0600)
+├── backups/            daily configuration copies (7 kept, 0700/0600)
 ├── acme/               ACME account and HTTP-01 challenges
 ├── nginx/              the rendered configuration
 ├── history/            versions of each host
 └── logs/               access, error and stream logs</code></pre>
+      <p>The geoip files are built from the free DB-IP Lite databases; IP Geolocation by DB-IP
+      (https://db-ip.com), used under CC BY 4.0.</p>
       <p>The core is the only writer of <code>nginx/</code>. Editing those files by hand does not
       survive the next change, and the next change is the one that will overwrite what you fixed.</p>
     </section>

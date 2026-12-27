@@ -149,7 +149,9 @@ The public ports are also changed at runtime from **Networking** (they are store
 └── logs/           nginx-access.log, nginx-error.log, stream-access.log
 ```
 
-None of this is edited by hand: the core is the only writer of `nginx/`.
+None of this is edited by hand: the core is the only writer of `nginx/`. The geoip files are built
+from the free DB-IP Lite databases: IP Geolocation by DB-IP (https://db-ip.com), used under
+CC BY 4.0.
 
 **What survives a restart**: `stats.json` carries the 24 h of minutes *and* the busiest paths and
 addresses of the last hour, so Monitoring, the dashboard and the origins map come back exactly

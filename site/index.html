@@ -128,8 +128,9 @@
         <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4" width="17" height="6" rx="2"/><rect x="3.5" y="14" width="17" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg></div>
         <h3>Self-hosters</h3>
         <p>One <code>docker run</code> and a volume. Point a hostname at a container, switch TLS on,
-        and Guaita asks Let's Encrypt for the certificate over HTTP-01, then renews it every six
-        hours once fewer than thirty days are left. When the router only hands out a CGNAT address,
+        and Guaita asks Let's Encrypt for the certificate over HTTP-01 or DNS-01 (wildcards
+        included), then renews it every six hours once fewer than thirty days are left. When the
+        router only hands out a CGNAT address,
         sign in to Cloudflare, create the optional tunnel and mark hosts to publish: Guaita writes
         the cloudflared ingress, restarts it and creates the DNS CNAME, with no port to open.</p>
         <p><a class="card-link" href="install.html">Install in five minutes</a></p>

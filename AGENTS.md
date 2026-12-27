@@ -82,6 +82,18 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   forces it. It used to be global and enabled h2c on every host's clear port.
 - **gzip is per host** (`gzip`, on by default): fixed types (text, CSS, JS, JSON, SVG), without
   `text/event-stream` so SSE is not broken. Brotli would need a module the image does not carry.
+- **Security headers per host** (`security_headers`): hides `Server`, `X-Powered-By` and the ASP.NET
+  banners with `proxy_hide_header`, then adds `X-Content-Type-Options`, `Referrer-Policy`,
+  `X-Frame-Options`, `Permissions-Policy` and `Cross-Origin-Opener-Policy`; a custom response header
+  of the same name wins and is emitted only once. `hsts_subdomains` adds `includeSubDomains` to HSTS.
+- **Custom locations have an access mode** (`locations[].access`: `proxy` default, `lan_only` allows
+  the local networks and denies everything else, `deny` answers 403 without reaching the app);
+  `lan_only` and `deny` need no upstream. The host form's app presets (`panel/utils/hostPresets.ts`)
+  only fill scheme and port, and `POST /api/hosts/test-upstream` checks TCP reachability.
+- **Unknown SNI** with TLS hosts but no TLS default server emits a `default_server` that does
+  `ssl_reject_handshake on` so no certificate is shown for an unknown name; the apply's `server{}`
+  count includes it.
+- **Country policies can drop** (`action: drop` → `444`) besides `block` (403) and `challenge` (418).
 - **Origin and X-Forwarded-Host per host** (`origin: external | internal | custom`,
   `forwarded_host: client | internal | custom`): apps compare `Origin` with `Host`, and a
   trusted-proxy app resolves the host from `Forwarded`, then `X-Forwarded-Host` and only then
@@ -95,9 +107,10 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   X-Forwarded-Host still breaks code-server. `custom` changes only that header (empty = not sent)
   and the value is validated against injection. Custom locations are not touched and with several
   targets the first one is used.
-- **Limits per host** (`limits`): zones in `http{}` over `map $remote_addr $guaita_limit_key`,
-  which leaves the key empty for loopback and private ranges (with no key nginx does not count:
-  the allowlist wins, as in the rules). It emits `limit_req ... burst=max(1, burst) nodelay`
+- **Limits per host** (`limits`): zones in `http{}` over `map $remote_addr $guaita_client_key`
+  (IPv4 exact, IPv6 by `/64`) and `map $guaita_local $guaita_limit_key`, which leaves the key empty
+  for loopback, private ranges and never-block addresses (with no key nginx does not count: the
+  allowlist wins, as in the rules). It emits `limit_req ... burst=max(1, burst) nodelay`
   (nginx rejects `burst=0`, and without `nodelay` it only queues) and `limit_conn`, both with
   **429**; `limit_req_dry_run` measures without cutting.
 - **A host accepts 10 MB of request body by default** (`DEFAULT_MAX_BODY_KIB`): nginx's own 1 MiB
@@ -113,7 +126,7 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   networks. `limit_req_status` and `limit_conn_status` go **once** per location (nginx takes them
   once), shared by both zones, and `dry_run` covers both.
 - **País de origen por host** (`countries`: **una lista** de políticas, cada una con
-  `mode: off|allow|block`, `list` y `action: block|challenge`, máximo 8): lo decide nginx, sin WAF ni
+  `mode: off|allow|block`, `list` y `action: block|challenge|drop`, máximo 8): lo decide nginx, sin WAF ni
   intérprete, y varias caben en el mismo host —bloquear una lista y retar otra a la vez—, que es el
   caso normal. Un `hosts.json` de antes de la lista trae un objeto y se lee como lista de uno. Cada
   política se numera `guaita_country_<host>_<política>_hit` / `_cut` y lleva **su propio** `if` y su
@@ -123,7 +136,8 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   la carga el operador desde Settings → Países (`POST /api/system/countries`, **solo admin**: el
   servidor hace un fetch a una URL ajena) o dejando el fichero a mano. No hay base de datos en la
   imagen: sin tabla no se aplica nada. `allow` **falla cerrado** (`default 1`, el código listado `0`)
-  y `block` **falla abierto** (`default 0`, el listado `1`); el corte es un `if` con `403` o `418`
+  y `block` **falla abierto** (`default 0`, el listado `1`); el corte es un `if` con `403`, `418` o
+  `444` (`drop`, que cierra la conexión sin respuesta)
   hacia `@guaita_challenge`, que necesita un proxy detrás, así que los hosts que responden con
   `return` y los gRPC caen a `403`. El desafío ACME queda **fuera siempre** (`map $request_uri
   $guaita_acme_path` + un `map` compuesto): un `if` de servidor corre en la fase rewrite de todas las

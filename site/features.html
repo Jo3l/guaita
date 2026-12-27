@@ -110,21 +110,25 @@
       <h2 id="tls">Certificates and TLS</h2>
       <div class="grid grid-2">
         <div class="card">
-          <h3>Let's Encrypt, over HTTP-01</h3>
+          <h3>Let's Encrypt, over HTTP-01 or DNS-01</h3>
           <p>Ticking TLS first writes a self-signed certificate so the host works immediately, then
-          ACME takes over when a name is available. The challenge is served from
+          ACME takes over when a name is available. The HTTP-01 challenge is served from
           <code>/data/acme</code> in every vhost, before the upstream, and it is exempt from
           authentication and access lists because the certificate authority cannot log in.</p>
-          <p>Renewal runs every six hours and issues when fewer than thirty days are left. The first
-          pass at boot is immediate, and disabled hosts are skipped: without a vhost there is no
-          challenge to answer.</p>
+          <p>DNS-01 is there for wildcard names (<code>*.example.com</code>) and when port 80 is not
+          reachable: with no account the panel shows the <code>_acme-challenge</code> TXT records
+          and checks propagation, and Cloudflare, deSEC, DuckDNS and Porkbun accounts create and
+          remove them automatically. ACME staging uses its own account, and renewal runs every six
+          hours, issuing when fewer than thirty days are left.</p>
         </div>
         <div class="card">
           <h3>What happens around the certificate</h3>
           <p><code>force_https</code> emits two server blocks: the HTTP one answers 301 and keeps the
           challenge, the HTTPS one serves the app. <code>hsts</code> adds
-          <code>Strict-Transport-Security</code>; <code>ocsp</code> turns on stapling with a resolver
-          declared in the HTTP context. Only TLS 1.2 and 1.3 are offered.</p>
+          <code>Strict-Transport-Security</code> (optionally with <code>includeSubDomains</code>);
+          <code>ocsp</code> turns on stapling with a resolver declared in the HTTP context. Only TLS
+          1.2 and 1.3 are offered, unknown SNI handshakes are refused without showing a certificate,
+          and optional per-host security headers hide the software banner.</p>
           <p>Certificate and configuration are replaced in the same transaction: the new files are in
           place before <code>nginx -t</code> runs, so a rejected configuration never leaves a host
           pointing at a certificate that is not there.</p>
@@ -152,9 +156,10 @@
         JSON, SVG — and <code>text/event-stream</code> is deliberately absent, because compressing a
         server-sent event stream buffers it and breaks the stream.</li>
         <li><strong>Limits</strong> are requests per second, burst and simultaneous connections,
-        answered with 429. The request zone is keyed by a map that leaves the key empty for loopback
-        and private ranges: with no key, nginx does not count, so the local network is never
-        throttled. A measure-only mode records without cutting.</li>
+        answered with 429. The request zone is keyed by a map that leaves the key empty for loopback,
+        private ranges and never-block addresses, and counts IPv6 clients by <code>/64</code> so
+        rotating inside the prefix does not reset the limit. A measure-only mode records without
+        cutting, and custom locations can be private (LAN only) or denied outright.</li>
       </ul>
       <div class="note">
         <strong>A limit can name the visitor, not just the address</strong>
@@ -225,7 +230,12 @@
       turn on instead of blocking the wrong thing.</p>
       <p>Writes are batched every five to ten seconds with a cap on reloads per minute, so a burst of
       attacks does not become a reload storm. Bans expire, escalate and are recorded in a history
-      that survives them.</p>
+      that survives them. A host's ladder chooses what each strike does — challenge or IP ban — and
+      a signed visitor cookie keeps a challenge to that visitor alone inside a shared NAT. IPv6
+      addresses are banned and counted by <code>/64</code>, community lists import CIDR prefixes, and
+      country policies (allow, block, challenge or drop) and blocked AS numbers are enforced by nginx
+      without a WAF. <strong>Never block</strong> addresses, trusted proxies and hidden gateways keep
+      the home network and the proxy chain honest.</p>
       <p><a class="btn btn-ghost" href="docs/bans.html">Bans, layer by layer</a></p>
     </section>
 
@@ -236,9 +246,11 @@
       that expect the real client address. Streams live in the same <code>nginx.conf</code> and
       therefore in the same validated reload, with their own log format because HTTP's
       <code>combined</code> does not exist in the stream context.</p>
-      <p>They do not go through the core: no inspection, no rules, no bans, no flows. A stream is a
-      byte proxy, and saying so is more useful than pretending otherwise. Ports below 1024 and the
-      panel, API and host ports are refused.</p>
+      <p>Each stream can carry address allow/deny rules, a per-address connection limit (IPv6 counted
+      by <code>/64</code>) and country policies, and the same <code>bans.map</code> cuts banned
+      addresses on stream ports through a local dead end. They do not go through the core: no
+      inspection, no flows, no rules engine. A stream is a byte proxy, and saying so is more useful
+      than pretending otherwise. Ports below 1024 and the panel, API and host ports are refused.</p>
     </section>
 
     <section>
@@ -248,7 +260,9 @@
           <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h3.5l2.5-6 4 12 2.5-6H21"/></svg></div>
           <h3>Monitoring</h3>
           <p>Per-minute series per host, dense enough to survive a restart, with p50 and p95 latency,
-          the busiest hosts and an origins map of where the traffic actually goes.</p>
+          the busiest hosts, live map and traffic-flow views, and geolocation by country and ASN
+          from local DB-IP Lite databases: no visitor IP leaves the installation. Active upstream
+          probes tag a destination that stops answering and daily backups keep the configuration.</p>
         </div>
         <div class="card">
           <div class="card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M8.2 6H14a3 3 0 0 1 0 6H9a3 3 0 0 0 0 6h6.8"/></svg></div>
@@ -287,9 +301,11 @@
       <h2 id="deployment">Deployment</h2>
       <p>One image, three architectures — <code>linux/amd64</code>, <code>linux/arm64</code> and
       <code>linux/arm/v7</code> for 32-bit MikroTik RouterOS containers. At runtime the container
-      holds nginx, the core and the compiled panel; there is no Node, no Python, no certbot and no
-      database. State is JSON under <code>/data</code>: hosts, rules, access lists, certificates,
-      streams, bans, statistics and history.</p>
+      holds nginx, the core, the compiled panel and optionally <code>cloudflared</code>; there is no
+      Node, no Python, no certbot and no database. State is JSON under <code>/data</code>: hosts,
+      rules, access lists, certificates, streams, bans, statistics, DNS accounts, backups and
+      history; the DB-IP Lite databases are downloaded into <code>/data/geoip</code> (IP Geolocation
+      by DB-IP, CC BY 4.0).</p>
       <p><a class="btn btn-ghost" href="install.html">Install</a>
       <a class="btn btn-ghost" href="router.html">Run it on RouterOS</a></p>
     </section>
