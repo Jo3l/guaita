@@ -251,9 +251,13 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
   last lines of the process. Bad credentials are **fatal** — the child stops instead of restarting
   every few seconds — while a missing `config.json` is reported and retried; `last_error` carries
   cloudflared's own line. The log belongs to the current run: it is cleared on every spawn.
-- In the diagram, with an active tunnel the entry is a **Cloudflare** node between the internet and
-  nginx (the public IP is no longer the access path); every tunnelled host carries the `CF tunnel`
-  badge.
+- In the diagram, with an active tunnel **one Guaita frame** (one nginx, one config) carries two
+  entry lanes: **Direct entry** (`:hosts_port · :https_port`, fed by the internet node) for hosts
+  without `tunnel`, and **Tunnel entry** (`127.0.0.1:<hosts_port>`) fed by the **Cloudflare** node
+  for the hosts with `tunnel`. Hosts are grouped by lane so each path is explicit, Tailscale enters
+  the frame once (it reaches every host through the same nginx), and every tunnelled host still
+  carries the `CF tunnel` badge. Without a tunnel the plain `Internet → nginx → hosts` card is kept;
+  hovering the frame, an entry or a host highlights its route and shows its details in the tooltip.
 - The tunnel is optional: without it Guaita works the same with port forwarding, LAN or Tailscale.
 
 ## Access

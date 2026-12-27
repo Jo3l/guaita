@@ -133,7 +133,7 @@
         <li><strong>Add host</strong> in the header (administrators) creates a host; the rest of the header also offers the page's documentation link.</li>
         <li>The four stat cards cover requests since the panel loaded, requests per second in the last minute, unique client IPs and the error rate in the last minute.</li>
         <li><strong>History</strong> summarises the last 24 hours of traffic, bytes and errors over a chart; <strong>Open live monitoring</strong> goes to the Monitoring page.</li>
-        <li>The <strong>topology diagram</strong> draws the path from the internet to nginx and the hosts: the public IP (or a Cloudflare node when a tunnel is active), network interfaces and Tailscale addresses, and the hosts; clicking a host opens Hosts.</li>
+        <li>The <strong>topology diagram</strong> draws the path from the internet to nginx and the hosts: the public IP, network interfaces and Tailscale addresses, and the hosts; clicking a host opens Hosts. With a Cloudflare tunnel active, one Guaita frame shows two entry lanes — <strong>Direct entry</strong> for hosts that do not use the tunnel and <strong>Tunnel entry</strong> fed by Cloudflare for the published ones — and the hosts are grouped by lane, so it is clear at a glance which way each one enters.</li>
         <li>The last panel lists the busiest client IPs of the live view with share, errors and last-seen time. Every address carries a flag and the IP details card on hover.</li>
       </ul>
 
