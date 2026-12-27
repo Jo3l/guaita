@@ -2246,8 +2246,10 @@ mod tests {
 
         let tunnel = crate::tunnel::TunnelPrefs {
             enabled: true,
-            token: "token".to_string(),
+            tunnel_id: "8-4-4-4-12".to_string(),
+            credentials_file: "/data/cloudflared/tunnel.json".to_string(),
             source: "127.0.0.1".to_string(),
+            ..Default::default()
         };
         let (text, _) = config.render_with(&hosts, None, &[], &LogPrefs::default(), &tunnel);
         assert!(text.contains("set_real_ip_from 127.0.0.1;"), "{text}");

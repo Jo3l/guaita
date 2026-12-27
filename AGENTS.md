@@ -218,19 +218,25 @@ nginx on the data plane; its own core in Rust; Nuxt 3 panel.
 - HTTP(S), WebSocket and gRPC go through the tunnel; **not** Layer 4 (streams), which needs
   `cloudflared access` on every client. Cloudflare Access, if used, adds to the host's lists and
   cuts first.
-- **The core starts and supervises `cloudflared`** only when a token is stored: retries with a
-  growing wait (5 s → 60 s) and stop on disabling; failures show up in Networking with the last
-  lines of the process. The token lives in `/data/tunnel.json` (0600) and is passed through
-  `TUNNEL_TOKEN` —never as an argument, which `/proc/<pid>/cmdline` exposes—; the API never returns
-  it (only `token_hint`) and it does not enter the audit trail. Without a token nothing runs.
-- The token is **normalized before it is stored**: the panel accepts the token alone or **any of the
-  install commands Cloudflare shows** (`cloudflared.exe service install …`, brew, apt, yum,
-  `cloudflared tunnel run --token …`, `docker run … --token …`) and keeps only the value that
-  **decodes as a remote-managed token** (base64 JSON with `t` and `s`), because that command is what
-  people paste. Pasting the tunnel **id** is answered with "that is the tunnel id, not the token" and
-  a token copied in pieces says so; a token cloudflared itself rejects is **fatal** — the child stops
-  instead of restarting every few seconds, and `last_error` carries cloudflared's own line instead of
-  only an exit status. The log belongs to the current run: it is cleared on every spawn.
+- **The tunnel is locally managed with `cloudflared`**, not with a remote token:
+  1. `cloudflared tunnel login` prints a URL in Networking; the core captures it and waits for the
+     child to write `cert.pem` (looked up in `/etc/cloudflared`, `/root/.cloudflared`,
+     `/home/nonroot/.cloudflared`, `$HOME/.cloudflared` and the managed directory), then copies it to
+     `/data/cloudflared/cert.pem`.
+  2. `cloudflared tunnel create <name>` runs with `--origincert` pointing at the managed certificate;
+     its `<UUID>.json` credentials live in `/data/cloudflared` and `/data/tunnel.json` (0600) keeps the
+     UUID, name and credential path. The API never returns credential contents.
+  3. The core owns `/data/cloudflared/config.json` (valid YAML too), with the tunnel UUID, the
+     credentials file and the ingress rules for every enabled host whose `tunnel` flag is on, pointing
+     at `http://127.0.0.1:<GUAITA_HOSTS_PORT>`, plus the mandatory `http_status:404` catch-all.
+- Saving, renaming, toggling or deleting a host that carries the `tunnel` flag regenerates that config,
+  restarts the supervised child and runs `cloudflared tunnel route dns --overwrite-dns <UUID> <hostname>`
+  for a newly published or renamed host. A DNS failure rolls the host change back.
+- **The core starts and supervises `cloudflared`** when the tunnel is configured and enabled: retries
+  with a growing wait (5 s → 60 s) and stops on disabling; failures show up in Networking with the
+  last lines of the process. Bad credentials are **fatal** — the child stops instead of restarting
+  every few seconds — while a missing `config.json` is reported and retried; `last_error` carries
+  cloudflared's own line. The log belongs to the current run: it is cleared on every spawn.
 - In the diagram, with an active tunnel the entry is a **Cloudflare** node between the internet and
   nginx (the public IP is no longer the access path); every tunnelled host carries the `CF tunnel`
   badge.

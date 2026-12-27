@@ -201,6 +201,15 @@ curl -s http://127.0.0.1:8090/api/nginx/status</code></pre>
       <code>force_https</code> emits an HTTP server block that answers 301 and keeps the challenge
       there.</p>
 
+      <h2 id="tunnel">No public IP? Cloudflare Tunnel</h2>
+      <p>Without port forwarding, open <strong>Networking → Cloudflare Tunnel</strong>: press
+      <strong>Sign in to Cloudflare</strong> and complete the URL shown in the panel, then
+      <strong>Create tunnel</strong>. Edit the host and turn on <strong>Published through Cloudflare
+      Tunnel</strong>; saving adds it to the generated cloudflared ingress, restarts the process and
+      creates the DNS CNAME in Cloudflare. The host's TLS and ACME are only needed on the LAN because
+      Cloudflare terminates TLS at the edge. See <a href="tls.html#tunnel">TLS → With a Cloudflare
+      tunnel</a> for the details and paths under <code>/data/cloudflared</code>.</p>
+
       <h2 id="inspect">5. Turn on inspection, once</h2>
       <p>Edit the host again and set inspection on. The next requests appear under <strong>Inspector</strong>
       with method, path, status, bytes, latency and upstream outcome. The panel also starts showing

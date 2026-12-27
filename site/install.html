@@ -163,8 +163,8 @@ volumes:
             <tr><td><code>GUAITA_ACME_CA</code></td><td>empty</td><td>An extra root for ACME, for a private CA or a test server.</td></tr>
             <tr><td><code>GUAITA_PUBLIC_IP</code></td><td>detected</td><td>The address shown in the topology diagram. Set it when detection cannot see the truth: CGNAT, a tunnel, a hostname.</td></tr>
             <tr><td><code>GUAITA_PUBLIC_URL</code></td><td>empty</td><td>Base for links in email.</td></tr>
-            <tr><td><code>GUAITA_TUNNEL</code></td><td><code>/data/tunnel.json</code></td><td>Tunnel preferences and token, mode <code>0600</code>.</td></tr>
-            <tr><td><code>GUAITA_CLOUDFLARED</code></td><td><code>cloudflared</code></td><td>The tunnel binary the core supervises when a token is saved.</td></tr>
+            <tr><td><code>GUAITA_TUNNEL</code></td><td><code>/data/tunnel.json</code></td><td>Tunnel preferences: UUID, name and credential path, mode <code>0600</code>.</td></tr>
+            <tr><td><code>GUAITA_CLOUDFLARED</code></td><td><code>cloudflared</code></td><td>The tunnel binary the core supervises when a tunnel is configured.</td></tr>
             <tr><td><code>RUST_LOG</code></td><td><code>guaita=info,info</code></td><td>Log level of the core.</td></tr>
           </tbody>
         </table>
@@ -186,6 +186,7 @@ volumes:
 ├── ban-history.json    bans that expired or were lifted
 ├── stats.json          per-minute series, per host
 ├── certs/&lt;id&gt;/         fullchain.pem and privkey.pem
+├── cloudflared/        managed cert.pem, UUID.json credentials and config.json ingress
 ├── acme/               ACME account and HTTP-01 challenges
 ├── nginx/              the rendered configuration
 ├── history/            versions of each host

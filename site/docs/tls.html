@@ -226,6 +226,25 @@ timeout_ms:              2000</code></pre>
       therefore has TLS and ACME off and <code>force_https</code> dropped — a redirect would come back
       into nginx and loop. The rest of the host's settings still apply; only the certificate part is
       redundant.</p>
+      <p>The tunnel is managed locally from <strong>Networking → Cloudflare Tunnel</strong>:</p>
+      <ol>
+        <li><strong>Sign in</strong> with <code>cloudflared tunnel login</code>. The panel shows the
+        sign-in URL while it waits; Cloudflare writes <code>cert.pem</code>, which Guaita adopts from
+        <code>/etc/cloudflared</code>, <code>/root/.cloudflared</code>,
+        <code>/home/nonroot/.cloudflared</code> or <code>$HOME/.cloudflared</code> and keeps under
+        <code>/data/cloudflared/cert.pem</code>.</li>
+        <li><strong>Create the tunnel</strong> with a name. Guaita runs
+        <code>cloudflared tunnel create</code> and stores the returned UUID and
+        <code>/data/cloudflared/&lt;UUID&gt;.json</code> credentials; <code>/data/tunnel.json</code>
+        keeps the UUID, name and path with mode <code>0600</code>.</li>
+        <li><strong>Publish hosts</strong> by turning on <strong>Published through Cloudflare
+        Tunnel</strong>. Saving regenerates <code>/data/cloudflared/config.json</code> with the
+        ingress rule for <code>http://127.0.0.1:&lt;hosts port&gt;</code>, restarts cloudflared and
+        creates or updates the Cloudflare DNS CNAME with
+        <code>cloudflared tunnel route dns --overwrite-dns</code>. A DNS failure rolls the host change
+        back. Renaming, disabling or deleting the host updates the ingress and restarts the process;
+        the DNS record is left in Cloudflare when the flag is removed.</li>
+      </ol>
 
       <h2 id="trouble">Troubleshooting</h2>
       <div class="table-wrap">

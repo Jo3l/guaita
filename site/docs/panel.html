@@ -142,7 +142,7 @@
       <ul>
         <li><strong>Interfaces</strong> lists the interfaces the core can see, with an on/off switch per interface, kind, state, addresses, scope, MAC and Tailscale ranges.</li>
         <li><strong>Public ports</strong> edits the HTTP and HTTPS listening ports. Saving goes through the same render → <code>nginx -t</code> → reload pipeline as a host, and a failure is rolled back. The administration port is shown read-only because it is a boot-time setting.</li>
-        <li><strong>Cloudflare Tunnel</strong> shows the tunnel state and token hint, turns it on or off, accepts the token or any install command Cloudflare displays, and exposes the source address under advanced options. Save, restart the process or forget the token; the last error and the process log are shown when something fails.</li>
+        <li><strong>Cloudflare Tunnel</strong> shows the tunnel state and lets you sign in with <code>cloudflared tunnel login</code> (the URL appears in the panel while it waits for <code>cert.pem</code>), create the tunnel with a name (the panel stores its UUID and credentials file), turn it on or off, restart the process, forget the tunnel and expose the source address under advanced options. Hosts marked as published are added to the generated cloudflared ingress config, restart the process and get their Cloudflare DNS CNAME. The last error and the process log are shown when something fails.</li>
         <li><strong>Tailscale</strong> shows the addresses detected automatically and lets you add or remove additional addresses used by the local networks allowlist.</li>
       </ul>
 
