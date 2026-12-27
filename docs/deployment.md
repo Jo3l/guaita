@@ -116,8 +116,8 @@ services and low-traffic sites.
 | `GUAITA_ACME_DIRECTORY` | Let's Encrypt production | Switch to staging or to Pebble |
 | `GUAITA_ACME_CA` | empty | Extra root for ACME (Pebble, own CA) |
 | `GUAITA_PUBLIC_URL` | empty | Base for the email links |
-| `GUAITA_TUNNEL` | `/data/tunnel.json` | Cloudflare Tunnel preferences and token (mode 0600) |
-| `GUAITA_CLOUDFLARED` | `cloudflared` | Tunnel binary; the core supervises it when a token is saved |
+| `GUAITA_TUNNEL` | `/data/tunnel.json` | Cloudflare Tunnel preferences: UUID, name and credential path (mode 0600) |
+| `GUAITA_CLOUDFLARED` | `cloudflared` | Tunnel binary; the core supervises it when a tunnel is configured |
 | `GUAITA_PUBLIC_IP` | empty | Public address shown in the diagram; empty = detect it against an external service (accepts a host name) |
 | `GUAITA_MAXMIND_DOWNLOAD` | MaxMind's GeoLite2 endpoint | Overrides the download base (mirror/tests); the license key is appended as a query parameter and never logged |
 | `RUST_LOG` | `guaita=info,info` | Log level |
@@ -142,6 +142,7 @@ The public ports are also changed at runtime from **Networking** (they are store
 ├── geoip/          optional GeoLite2-City.mmdb and GeoLite2-ASN.mmdb (downloaded, not baked in)
 ├── ban-history.json the bans that already happened, expired or not
 ├── certs/<id>/     fullchain.pem + privkey.pem
+├── cloudflared/    managed cert.pem, <UUID>.json credentials and config.json ingress
 ├── acme/           ACME account and http-01 challenges
 ├── nginx/          generated nginx.conf, bans.map, challenge maps, access htpasswd
 ├── history/        versions of each host
@@ -266,25 +267,24 @@ returns the file whole, which is what the old global page does.
 
 ## Cloudflare Tunnel
 
-When the router sits behind CGNAT or there is no port to open, the core supervises `cloudflared`
-with the token of a **remotely-managed** tunnel (Networking → Cloudflare Tunnel). The panel takes
-the token by itself **or any command Cloudflare shows** — `cloudflared.exe service install …`,
-`brew … service install …`, `sudo cloudflared service install …`, `cloudflared tunnel run --token …`,
-the apt/yum snippets and `docker run … --token …` — because it looks for the value that **decodes as
-a token** in whatever was pasted; only that is stored. The tunnel **id** is refused with a message
-saying it is the id and not the token, and an incomplete token says it was copied in pieces.
+When the router sits behind CGNAT or there is no port to open, the core manages a **locally-managed**
+Cloudflare Tunnel in **Networking → Cloudflare Tunnel**:
 
-Three steps, all of them needed:
-
-1. **Cloudflare** → Zero Trust → Networks → Tunnels: create the tunnel, copy the token (it starts
-   with `eyJ`), and add a **Public Hostname** whose service is `http://localhost:<GUAITA_HOSTS_PORT>`
-   (80 by default) — cloudflared runs inside the container, so `localhost` is nginx.
-2. **Guaita** → Networking → Cloudflare Tunnel: paste the token and enable. The child starts on
-   save; failures show cloudflared's own line and a rejected token stops the retries instead of
-   looping.
-3. **Guaita** → Hosts: the public name must exist as a host, with **Published through Cloudflare
-   Tunnel** on. That flag drops `force_https` (otherwise the redirect comes back into nginx) and
-   turns the host's TLS and ACME off, because the browser validates Cloudflare's certificate.
+1. **Sign in**: the button runs `cloudflared tunnel login` and shows the Cloudflare URL. The browser
+   authorises the account and `cloudflared` writes `cert.pem` (in `~/.cloudflared`, or found in
+   `/etc/cloudflared`, `/root/.cloudflared` or `/home/nonroot/.cloudflared`). Guaita keeps a managed
+   copy at `/data/cloudflared/cert.pem` and remembers `cert.pem`'s location.
+2. **Create the tunnel**: choose a name and press Create; the core runs `cloudflared tunnel create`
+   and keeps the returned `<UUID>.json` credentials under `/data/cloudflared/` and its UUID, name and
+   path in `/data/tunnel.json` (0600). The tunnel starts enabled.
+3. **Publish hosts**: on a host turn on **Published through Cloudflare Tunnel**. Saving adds it to
+   `/data/cloudflared/config.json` (the ingress rules point at `http://127.0.0.1:<GUAITA_HOSTS_PORT>`),
+   restarts `cloudflared` and creates the Cloudflare DNS CNAME with
+   `cloudflared tunnel route dns --overwrite-dns`. Renaming, disabling or deleting the host updates
+   the ingress and restarts the tunnel; removing the flag removes the ingress rule (the DNS record is
+   left in Cloudflare). That flag also drops `force_https` (otherwise the redirect comes back into
+   nginx) and the panel warns that TLS and ACME are only useful on the LAN, because the browser
+   validates Cloudflare's certificate.
 
 The `CF-Connecting-IP` header is trusted only from the tunnel's own source (127.0.0.1 when
 cloudflared runs in the container), so rules, bans and the panel keep seeing real addresses.

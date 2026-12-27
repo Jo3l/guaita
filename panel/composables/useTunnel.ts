@@ -18,39 +18,54 @@ export function useTunnel() {
     }
   }
 
-  async function save(patch: { enabled?: boolean; token?: string; source?: string }) {
-    const res = await apiFetch("/admin/api/system/tunnel", {
+  async function request(path: string, init: RequestInit) {
+    const res = await apiFetch(path, {
+      ...init,
+      headers: {
+        accept: "application/json",
+        ...(init.body ? { "content-type": "application/json" } : {}),
+        ...(init.headers ?? {}),
+      },
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      tunnel?: TunnelStatus;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || `${res.status} ${res.statusText}`);
+    }
+    if (data.tunnel) state.value = data.tunnel;
+    return state.value;
+  }
+
+  async function save(patch: { enabled?: boolean; source?: string }) {
+    return request("/admin/api/system/tunnel", {
       method: "PUT",
-      headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify(patch),
     });
-    const data = (await res.json().catch(() => ({}))) as {
-      tunnel?: TunnelStatus;
-      error?: string;
-    };
-    if (!res.ok) {
-      throw new Error(data.error || `${res.status} ${res.statusText}`);
-    }
-    if (data.tunnel) state.value = data.tunnel;
-    return state.value;
   }
 
-  /** Kills the child and starts it again with the saved token (the way back after a fatal error). */
-  async function restart() {
-    const res = await apiFetch("/admin/api/system/tunnel/restart", {
+  /** Runs `cloudflared tunnel login`; the response may not carry the URL yet, poll status. */
+  async function startLogin() {
+    return request("/admin/api/system/tunnel/login", { method: "POST" });
+  }
+
+  /** Runs `cloudflared tunnel create <name>` and stores the returned UUID. */
+  async function create(name: string) {
+    return request("/admin/api/system/tunnel/create", {
       method: "POST",
-      headers: { accept: "application/json" },
+      body: JSON.stringify({ name }),
     });
-    const data = (await res.json().catch(() => ({}))) as {
-      tunnel?: TunnelStatus;
-      error?: string;
-    };
-    if (!res.ok) {
-      throw new Error(data.error || `${res.status} ${res.statusText}`);
-    }
-    if (data.tunnel) state.value = data.tunnel;
-    return state.value;
   }
 
-  return { state, loading, load, save, restart };
+  async function forget() {
+    return request("/admin/api/system/tunnel/forget", { method: "POST" });
+  }
+
+  /** Kills the child and starts it again with the saved configuration. */
+  async function restart() {
+    return request("/admin/api/system/tunnel/restart", { method: "POST" });
+  }
+
+  return { state, loading, load, save, startLogin, create, forget, restart };
 }

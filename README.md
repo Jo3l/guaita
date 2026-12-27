@@ -63,7 +63,7 @@ the same time, without a reload storm.
 | **Delivery per host** | HTTP/2 (ALPN, on by default), gzip with a fixed type list, request rate and simultaneous connection limits with 429, all decided per host. |
 | **Identity** | Panel with TOTP **2FA**, sessions and an audit trail. For the apps: **forward auth** against oauth2-proxy/Authelia, and **mTLS** with your own CA when the client is a machine. |
 | **Layer 4** | TCP/UDP streams on their own ports, several destinations, PROXY protocol, logged in the same `nginx.conf` and applied in the same validated reload. |
-| **No public IP?** | **Cloudflare Tunnel** support: paste the token, the core supervises `cloudflared`, and `real_ip` is configured so rules, bans and the allowlist see the real client. |
+| **No public IP?** | **Cloudflare Tunnel** support: sign in with `cloudflared tunnel login`, create the tunnel, and mark hosts to publish; the core writes the ingress config, restarts `cloudflared`, creates the DNS CNAME and configures `real_ip` so rules, bans and the allowlist see the real client. |
 | **Panel** | Nuxt 3 compiled to static files, served by nginx. No Node, no Python, no certbot, no database: JSON in `/data`. English and Spanish, three themes, live topology diagram with the detected public IP. |
 | **Operations** | Version and modules of nginx on screen, history with rollback, preflight before switching image, multi-architecture image (`amd64`, `arm64`, `arm/v7` for 32-bit RouterOS), IPv6 detection. |
 

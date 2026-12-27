@@ -130,6 +130,15 @@
           pointing at a certificate that is not there.</p>
         </div>
       </div>
+      <h3 id="cloudflare-tunnel">Cloudflare Tunnel without opening ports</h3>
+      <p>When the router is behind CGNAT, <strong>Networking → Cloudflare Tunnel</strong> runs
+      <code>cloudflared tunnel login</code>, shows the sign-in URL and adopts <code>cert.pem</code>
+      from the standard cloudflared locations. Creating the tunnel stores its UUID and
+      <code>UUID.json</code> under <code>/data/cloudflared</code>. Turning on <strong>Published
+      through Cloudflare Tunnel</strong> on a host adds it to the generated ingress config, restarts
+      cloudflared and creates the Cloudflare DNS CNAME; removing or renaming the host updates the
+      ingress again. The core supervises the process and keeps <code>real_ip</code> honest so rules
+      and bans still see the visitor.</p>
     </section>
 
     <section>

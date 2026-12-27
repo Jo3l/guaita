@@ -57,7 +57,7 @@ pub struct Config {
     pub conf_path: PathBuf,
     pub auth_path: PathBuf,
     pub network_path: PathBuf,
-    /// Cloudflare Tunnel preferences (enabled flag and token).
+    /// Cloudflare Tunnel preferences (UUID, name, credential path and enabled flag).
     pub tunnel_path: PathBuf,
     pub logging_path: PathBuf,
     pub rules_path: PathBuf,
@@ -119,7 +119,7 @@ pub struct App {
     history: Arc<History>,
     certs: Arc<CertStore>,
     network: Arc<crate::net::NetworkStore>,
-    /// Cloudflare Tunnel: preferences, token and the supervised child.
+    /// Cloudflare Tunnel: preferences, generated config and the supervised child.
     tunnel: Arc<crate::tunnel::TunnelStore>,
     /// Ban feed: the read-only token other firewalls use to pull the blocked addresses.
     feed: Arc<crate::feed::FeedStore>,
@@ -419,10 +419,65 @@ impl App {
         });
     }
 
+    /// Hosts currently published through Cloudflare: enabled, not the wildcard default.
+    fn tunnel_ingress(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .hosts
+            .list()
+            .into_iter()
+            .filter(|host| host.enabled && host.tunnel && !host.is_default_host())
+            .map(|host| host.hostname)
+            .filter(|name| !name.trim().is_empty() && name != "_")
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Writes the cloudflared ingress configuration and restarts the child when it changed.
+    fn sync_tunnel_process(&self) -> Result<(), String> {
+        let (hosts_port, _) = self.public_ports();
+        let changed = self
+            .tunnel
+            .sync_config(&self.tunnel_ingress(), hosts_port)?;
+        if changed {
+            self.tunnel.restart();
+        } else {
+            self.tunnel.sync();
+        }
+        Ok(())
+    }
+
+    /// Applies a saved host to cloudflared: ingress config, process restart and DNS CNAME.
+    async fn activate_tunnel_host(
+        &self,
+        saved: &crate::hosts::Host,
+        previous: Option<&crate::hosts::Host>,
+    ) -> Result<(), String> {
+        let needs_dns = saved.tunnel
+            && !saved.is_default_host()
+            && previous
+                .map(|host| !host.tunnel || !host.hostname.eq_ignore_ascii_case(&saved.hostname))
+                .unwrap_or(true);
+        self.sync_tunnel_process()?;
+        if needs_dns {
+            self.tunnel.ready_for_hosts()?;
+            self.tunnel.route_dns(&saved.hostname).await?;
+        }
+        Ok(())
+    }
+
     /// Re-applies the configuration with the current host state. The nginx binary is synchronous:
     /// it runs outside the runtime.
     pub async fn apply(&self) -> Value {
         let hosts = self.hosts.list();
+        // Keep cloudflared's ingress in step with the hosts and the public HTTP port.
+        let (hosts_port, _) = self.public_ports();
+        match self.tunnel.sync_config(&self.tunnel_ingress(), hosts_port) {
+            Ok(true) => self.tunnel.restart(),
+            Ok(false) => {}
+            Err(err) => warn!(error = %err, "could not write the cloudflared configuration"),
+        }
         let nginx = self.nginx.clone();
         let access = Arc::clone(&self.access);
         let streams = self.streams.enabled();
@@ -1878,13 +1933,67 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
             }
             Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
         },
-        // ---- Cloudflare Tunnel: token, supervision and real_ip -------------------------------
+        // ---- Cloudflare Tunnel: local login, credentials, supervision and real_ip ------------
         (&Method::GET, "/api/system/tunnel") => json_response(
             StatusCode::OK,
             serde_json::to_value(app.tunnel.status()).unwrap_or_default(),
         ),
+        // Step 1: `cloudflared tunnel login` prints a URL; the panel polls for completion.
+        (&Method::POST, "/api/system/tunnel/login") => {
+            match Arc::clone(&app.tunnel).start_login().await {
+                Ok(status) => {
+                    app.audit.record(
+                        author.as_deref(),
+                        "tunnel.login",
+                        "tunnel",
+                        "Cloudflare login started",
+                        &client_ip,
+                    );
+                    json_response(StatusCode::OK, json!({ "ok": true, "tunnel": status }))
+                }
+                Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+            }
+        }
+        // Step 2: `cloudflared tunnel create <name>` writes <UUID>.json next to cert.pem.
+        (&Method::POST, "/api/system/tunnel/create") => match body_json(req).await {
+            Ok(value) => {
+                let name = value
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(crate::tunnel::DEFAULT_TUNNEL_NAME);
+                match app.tunnel.create_tunnel(name).await {
+                    Ok(_) => {
+                        // The ingress config and the `real_ip` block follow the new tunnel.
+                        let applied = app.apply().await;
+                        app.tunnel.sync();
+                        let detail = format!(
+                            "created tunnel {} ({})",
+                            app.tunnel.get().tunnel_name,
+                            app.tunnel.get().tunnel_id
+                        );
+                        app.audit.record(
+                            author.as_deref(),
+                            "tunnel.create",
+                            "tunnel",
+                            &detail,
+                            &client_ip,
+                        );
+                        json_response(
+                            StatusCode::OK,
+                            json!({
+                                "ok": true,
+                                "tunnel": app.tunnel.status(),
+                                "nginx": applied.get("nginx").cloned().unwrap_or(Value::Null),
+                            }),
+                        )
+                    }
+                    Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+                }
+            }
+            Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+        },
         // Stop/resume is the `enabled` preference; this is the nudge for a child that died with
-        // something retrying cannot fix (a network that came back, a token fixed out of band).
+        // something retrying cannot fix (a network that came back, credentials fixed out of band).
         (&Method::POST, "/api/system/tunnel/restart") => {
             app.tunnel.restart();
             app.audit.record(
@@ -1899,6 +2008,24 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                 json!({ "ok": true, "tunnel": app.tunnel.status() }),
             )
         }
+        (&Method::POST, "/api/system/tunnel/forget") => match app.tunnel.forget_tunnel() {
+            Ok(_) => {
+                let _ = app.apply().await;
+                app.tunnel.sync();
+                app.audit.record(
+                    author.as_deref(),
+                    "tunnel.forget",
+                    "tunnel",
+                    "tunnel configuration forgotten",
+                    &client_ip,
+                );
+                json_response(
+                    StatusCode::OK,
+                    json!({ "ok": true, "tunnel": app.tunnel.status() }),
+                )
+            }
+            Err(err) => json_response(StatusCode::BAD_REQUEST, json!({ "error": err })),
+        },
         (&Method::PUT, "/api/system/tunnel") => match body_json(req).await {
             Ok(value) => {
                 let current = app.tunnel.get();
@@ -1906,36 +2033,20 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .unwrap_or(current.enabled);
-                // `null`/absent keeps the saved value; an empty string clears it.
-                let text = |key: &str, fallback: &str| -> Result<String, String> {
-                    match value.get(key) {
-                        None | Some(Value::Null) => Ok(fallback.to_string()),
-                        Some(Value::String(raw)) => Ok(raw.clone()),
-                        Some(_) => Err(format!("{key} must be a string")),
-                    }
-                };
-                let token = match text("token", &current.token) {
-                    Ok(value) => value,
-                    Err(err) => {
+                let source = match value.get("source") {
+                    None | Some(Value::Null) => current.source.clone(),
+                    Some(Value::String(raw)) => raw.clone(),
+                    Some(_) => {
                         return Ok(json_response(
                             StatusCode::BAD_REQUEST,
-                            json!({ "error": err }),
-                        ));
-                    }
-                };
-                let source = match text("source", &current.source) {
-                    Ok(value) => value,
-                    Err(err) => {
-                        return Ok(json_response(
-                            StatusCode::BAD_REQUEST,
-                            json!({ "error": err }),
+                            json!({ "error": "source must be a string" }),
                         ));
                     }
                 };
                 let prefs = crate::tunnel::TunnelPrefs {
                     enabled,
-                    token,
                     source,
+                    ..current.clone()
                 };
                 let saved = match app.tunnel.set(prefs) {
                     Ok(saved) => saved,
@@ -1977,17 +2088,9 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     ));
                 }
                 app.tunnel.sync();
-                // The token never reaches the audit trail.
-                let token_state = if saved.token.is_empty() {
-                    "none"
-                } else if saved.token != current.token {
-                    "set"
-                } else {
-                    "kept"
-                };
                 let detail = format!(
-                    "enabled={} source={} token={token_state}",
-                    saved.enabled, saved.source
+                    "enabled={} source={} tunnel={}",
+                    saved.enabled, saved.source, saved.tunnel_id
                 );
                 app.audit.record(
                     author.as_deref(),
@@ -2790,6 +2893,14 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     }
                     match crate::hosts::validate(&host) {
                         Ok(()) => {
+                            if host.tunnel
+                                && let Err(err) = app.tunnel.ready_for_hosts()
+                            {
+                                return Ok(json_response(
+                                    StatusCode::BAD_REQUEST,
+                                    json!({ "error": err, "field": "tunnel" }),
+                                ));
+                            }
                             if let Err(err) = ensure_certificate(&app, &host) {
                                 return Ok(json_response(
                                     StatusCode::BAD_REQUEST,
@@ -2798,6 +2909,14 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                             }
                             match app.hosts.upsert(host) {
                                 Ok(saved) => {
+                                    if let Err(err) = app.activate_tunnel_host(&saved, None).await {
+                                        let _ = app.hosts.delete(&saved.id);
+                                        let _ = app.sync_tunnel_process();
+                                        return Ok(json_response(
+                                            StatusCode::BAD_GATEWAY,
+                                            json!({ "error": err }),
+                                        ));
+                                    }
                                     app.rules.ensure_host(&saved.id);
                                     app.rules.set_host_ban_policy(&saved);
                                     app.history.record(&saved, author.as_deref(), "create");
@@ -2969,6 +3088,15 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     }
                     match crate::hosts::validate(&host) {
                         Ok(()) => {
+                            let tunnel_needs_dns = host.tunnel
+                                && (!current.tunnel
+                                    || !current.hostname.eq_ignore_ascii_case(&host.hostname));
+                            if tunnel_needs_dns && let Err(err) = app.tunnel.ready_for_hosts() {
+                                return Ok(json_response(
+                                    StatusCode::BAD_REQUEST,
+                                    json!({ "error": err, "field": "tunnel" }),
+                                ));
+                            }
                             if let Err(err) = ensure_certificate(&app, &host) {
                                 return Ok(json_response(
                                     StatusCode::BAD_REQUEST,
@@ -2977,6 +3105,16 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                             }
                             match app.hosts.upsert(host) {
                                 Ok(saved) => {
+                                    if let Err(err) =
+                                        app.activate_tunnel_host(&saved, Some(&current)).await
+                                    {
+                                        let _ = app.hosts.upsert(current.clone());
+                                        let _ = app.sync_tunnel_process();
+                                        return Ok(json_response(
+                                            StatusCode::BAD_GATEWAY,
+                                            json!({ "error": err }),
+                                        ));
+                                    }
                                     app.rules.set_host_ban_policy(&saved);
                                     app.history.record(&saved, author.as_deref(), "save");
                                     schedule_acme(&app, &saved);
@@ -3002,7 +3140,11 @@ async fn handle(req: Request<Incoming>, app: Arc<App>) -> Result<Resp, Infallibl
                     app.history.purge(id);
                     app.certs.remove(id);
                     app.rules.forget_host(id);
-                    json_response(StatusCode::OK, app.apply().await)
+                    let mut payload = app.apply().await;
+                    if let Err(err) = app.sync_tunnel_process() {
+                        payload["tunnel_error"] = json!(err);
+                    }
+                    json_response(StatusCode::OK, payload)
                 }
                 Ok(false) => {
                     json_response(StatusCode::NOT_FOUND, json!({ "error": "host not found" }))
@@ -4594,7 +4736,7 @@ pub async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(renew_loop(Arc::clone(&app)));
     // Public address for the diagram; it never blocks a request or the startup.
     crate::publicip::spawn(&app.public_ip);
-    // Cloudflare Tunnel: starts the child if a token is saved and restarts it with backoff.
+    // Cloudflare Tunnel: starts the child when configured and enabled, and restarts it with backoff.
     app.tunnel.supervise();
     // GeoLite2: refreshes the databases weekly when a MaxMind key is stored; never blocks boot.
     Arc::clone(&app.geoip).spawn_updater();

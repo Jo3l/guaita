@@ -8,12 +8,18 @@ const {
   state: tunnel,
   load: loadTunnel,
   save: saveTunnelSettings,
+  startLogin: startTunnelLogin,
+  create: createTunnel,
+  forget: forgetTunnel,
   restart: restartTunnelProcess,
 } = useTunnel();
 
-const tunnelForm = ref({ enabled: false, token: "", source: "127.0.0.1" });
+const tunnelForm = ref({ enabled: false, source: "127.0.0.1", name: "guaita" });
 const tunnelSaving = ref(false);
 const tunnelRestarting = ref(false);
+const tunnelLoggingIn = ref(false);
+const tunnelCreating = ref(false);
+const tunnelForgetting = ref(false);
 const tunnelSaved = ref(false);
 const tunnelError = ref<string | null>(null);
 
@@ -23,8 +29,7 @@ watch(
     if (!status) return;
     tunnelForm.value.enabled = status.enabled;
     tunnelForm.value.source = status.source;
-    // The token is write-only: the field starts empty and only a typed value is sent.
-    tunnelForm.value.token = "";
+    if (status.tunnel_name) tunnelForm.value.name = status.tunnel_name;
   },
   { immediate: true },
 );
@@ -34,6 +39,15 @@ const tunnelState = computed(() => {
   if (!status) {
     return { variant: "default" as const, label: t("networking.tunnelUnknown") };
   }
+  if (!status.binary_found) {
+    return {
+      variant: "danger" as const,
+      label: t("networking.tunnelMissing", { binary: status.binary }),
+    };
+  }
+  if (!status.logged_in) {
+    return { variant: "default" as const, label: t("networking.tunnelNotLogged") };
+  }
   if (!status.configured) {
     return { variant: "default" as const, label: t("networking.tunnelNotConfigured") };
   }
@@ -41,15 +55,9 @@ const tunnelState = computed(() => {
   if (!status.enabled) {
     return { variant: "default" as const, label: t("networking.tunnelOff") };
   }
-  // A token cloudflared rejects is not "stopped": it will not come back on its own.
+  // Credentials cloudflared rejects are not "stopped": it will not come back on its own.
   if (status.fatal) {
     return { variant: "danger" as const, label: t("networking.tunnelFailed") };
-  }
-  if (!status.binary_found) {
-    return {
-      variant: "danger" as const,
-      label: t("networking.tunnelMissing", { binary: status.binary }),
-    };
   }
   if (status.running && status.restarts > 0) {
     return { variant: "warning" as const, label: t("networking.tunnelRetrying") };
@@ -63,6 +71,39 @@ const tunnelState = computed(() => {
   }
   return { variant: "warning" as const, label: t("networking.tunnelStopped") };
 });
+
+/** While `cloudflared tunnel login` waits for the browser, poll the status until cert.pem lands. */
+let loginPoll: ReturnType<typeof setInterval> | null = null;
+
+function stopLoginPoll() {
+  if (loginPoll) {
+    clearInterval(loginPoll);
+    loginPoll = null;
+  }
+}
+
+function ensureLoginPoll() {
+  if (loginPoll) return;
+  loginPoll = setInterval(async () => {
+    try {
+      await loadTunnel();
+    } catch {
+      // The next tick tries again; the panel keeps the last known state.
+    }
+    if (!tunnel.value?.login.active) stopLoginPoll();
+  }, 1200);
+}
+
+watch(
+  () => tunnel.value?.login.active,
+  (active) => {
+    if (active) ensureLoginPoll();
+    else stopLoginPoll();
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(stopLoginPoll);
 
 const error = ref<string | null>(null);
 const saving = ref(false);
@@ -158,22 +199,53 @@ function addressLabel(addr: NetworkAddress) {
   return `${addr.address}/${addr.prefix}`;
 }
 
-async function forgetToken() {
+async function beginTunnelLogin() {
   tunnelError.value = null;
   tunnelSaved.value = false;
-  tunnelSaving.value = true;
+  tunnelLoggingIn.value = true;
   try {
-    // Disabling first: the API refuses an enabled tunnel without a token.
-    await saveTunnelSettings({ enabled: false, token: "" });
-    tunnelForm.value.enabled = false;
-    tunnelForm.value.token = "";
+    await startTunnelLogin();
     await loadTunnel();
   } catch (err) {
     tunnelError.value = t("networking.saveError", {
       error: err instanceof Error ? err.message : String(err),
     });
   } finally {
-    tunnelSaving.value = false;
+    tunnelLoggingIn.value = false;
+  }
+}
+
+async function createTunnelRequest() {
+  tunnelError.value = null;
+  tunnelSaved.value = false;
+  tunnelCreating.value = true;
+  try {
+    await createTunnel(tunnelForm.value.name.trim() || "guaita");
+    await loadTunnel();
+    tunnelSaved.value = true;
+  } catch (err) {
+    tunnelError.value = t("networking.saveError", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    tunnelCreating.value = false;
+  }
+}
+
+async function forgetTunnelRequest() {
+  tunnelError.value = null;
+  tunnelSaved.value = false;
+  tunnelForgetting.value = true;
+  try {
+    await forgetTunnel();
+    tunnelForm.value.enabled = false;
+    await loadTunnel();
+  } catch (err) {
+    tunnelError.value = t("networking.saveError", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    tunnelForgetting.value = false;
   }
 }
 
@@ -223,14 +295,10 @@ async function saveTunnel() {
   tunnelSaved.value = false;
   tunnelSaving.value = true;
   try {
-    const patch: { enabled: boolean; source: string; token?: string } = {
+    await saveTunnelSettings({
       enabled: tunnelForm.value.enabled,
       source: tunnelForm.value.source.trim() || "127.0.0.1",
-    };
-    const token = tunnelForm.value.token.trim();
-    if (token) patch.token = token;
-    await saveTunnelSettings(patch);
-    tunnelForm.value.token = "";
+    });
     tunnelSaved.value = true;
     await loadTunnel();
   } catch (err) {
@@ -391,69 +459,129 @@ onMounted(() => {
     <AppPanel :title="$t('networking.tunnelTitle')" :subtitle="$t('networking.tunnelSub')">
       <div class="tn-head">
         <STag :variant="tunnelState.variant">{{ tunnelState.label }}</STag>
-        <span v-if="tunnel?.token_hint" class="mono muted small">{{ tunnel.token_hint }}</span>
+        <span v-if="tunnel?.tunnel_name" class="muted small">{{ tunnel.tunnel_name }}</span>
+        <span v-if="tunnel?.tunnel_id" class="mono muted small">{{ tunnel.tunnel_id }}</span>
         <span v-if="tunnel?.restarts" class="muted small">
           {{ $t("networking.tunnelRestarts", { n: tunnel.restarts }) }}
         </span>
       </div>
 
-      <div class="tn-row">
-        <div class="tn-text">
-          <strong>{{ $t("networking.tunnelEnabled") }}</strong>
-          <p class="muted small">{{ $t("networking.tunnelEnabledHelp") }}</p>
+      <section class="tn-step">
+        <h3 class="tn-step-title">{{ $t("networking.tunnelLoginTitle") }}</h3>
+        <template v-if="tunnel?.logged_in">
+          <p class="ok small">{{ $t("networking.tunnelLoginDone") }}</p>
+          <p v-if="tunnel.cert_path" class="muted small mono tn-path">{{ tunnel.cert_path }}</p>
+        </template>
+        <template v-else>
+          <p class="muted small">{{ $t("networking.tunnelLoginHelp") }}</p>
+          <SButton
+            size="sm"
+            variant="primary"
+            icon="mdi-login"
+            :label="$t('networking.tunnelLoginButton')"
+            :loading="tunnelLoggingIn"
+            :disabled="tunnel?.login.active || !tunnel?.binary_found"
+            @click="beginTunnelLogin"
+          />
+          <div v-if="tunnel?.login.active" class="tn-login">
+            <p class="small">{{ $t("networking.tunnelLoginWaiting") }}</p>
+            <a
+              v-if="tunnel.login.url"
+              class="tn-url mono"
+              :href="tunnel.login.url"
+              target="_blank"
+              rel="noopener"
+            >
+              {{ tunnel.login.url }}
+            </a>
+            <p v-else class="muted small">{{ $t("networking.tunnelLoginUrlPending") }}</p>
+            <details v-if="tunnel.login.log.length" class="tn-advanced">
+              <summary>{{ $t("networking.tunnelLog") }}</summary>
+              <pre class="tn-log">{{ tunnel.login.log.join("\n") }}</pre>
+            </details>
+          </div>
+          <p v-if="tunnel?.login.error" class="tn-error mono">{{ tunnel.login.error }}</p>
+        </template>
+      </section>
+
+      <section v-if="tunnel?.logged_in && !tunnel.configured" class="tn-step">
+        <h3 class="tn-step-title">{{ $t("networking.tunnelCreateTitle") }}</h3>
+        <p class="muted small">{{ $t("networking.tunnelCreateHelp") }}</p>
+        <div class="tn-create">
+          <SInput
+            v-model="tunnelForm.name"
+            :placeholder="$t('networking.tunnelNamePlaceholder')"
+            :disabled="tunnelCreating"
+          />
+          <SButton
+            size="sm"
+            variant="primary"
+            icon="mdi-plus"
+            :label="$t('networking.tunnelCreateButton')"
+            :loading="tunnelCreating"
+            @click="createTunnelRequest"
+          />
         </div>
-        <SSwitch
-          :model-value="tunnelForm.enabled"
-          :disabled="tunnelSaving"
-          @update:model-value="toggleTunnel"
-        />
-      </div>
+      </section>
 
-      <SFormItem :label="$t('networking.tunnelToken')">
-        <SInput
-          v-model="tunnelForm.token"
-          type="password"
-          autocomplete="off"
-          :placeholder="tunnel?.configured ? $t('networking.tunnelTokenKeep') : $t('networking.tunnelTokenPlaceholder')"
-        />
-      </SFormItem>
-      <p class="muted small">{{ $t("networking.tunnelTokenHelp") }}</p>
+      <section v-if="tunnel?.configured" class="tn-step">
+        <p class="small">
+          {{ $t("networking.tunnelCreated", { name: tunnel.tunnel_name, id: tunnel.tunnel_id }) }}
+        </p>
+        <p v-if="tunnel.credentials_file" class="muted small mono tn-path">
+          {{ tunnel.credentials_file }}
+        </p>
+      </section>
 
-      <details class="tn-advanced">
-        <summary>{{ $t("networking.tunnelAdvanced") }}</summary>
-        <SFormItem :label="$t('networking.tunnelSource')">
-          <SInput v-model="tunnelForm.source" />
-        </SFormItem>
-        <p class="muted small">{{ $t("networking.tunnelSourceHelp") }}</p>
-      </details>
+      <template v-if="tunnel?.configured">
+        <div class="tn-row">
+          <div class="tn-text">
+            <strong>{{ $t("networking.tunnelEnabled") }}</strong>
+            <p class="muted small">{{ $t("networking.tunnelEnabledHelp") }}</p>
+          </div>
+          <SSwitch
+            :model-value="tunnelForm.enabled"
+            :disabled="tunnelSaving"
+            @update:model-value="toggleTunnel"
+          />
+        </div>
 
-      <div class="ports-actions">
-        <SButton
-          size="sm"
-          variant="primary"
-          :label="$t('networking.tunnelSave')"
-          :loading="tunnelSaving"
-          @click="saveTunnel"
-        />
-        <SButton
-          v-if="tunnel?.configured"
-          size="sm"
-          :label="$t('networking.tunnelRestart')"
-          :loading="tunnelRestarting"
-          :disabled="tunnelSaving"
-          @click="restartChild"
-        />
-        <SButton
-          v-if="tunnel?.configured"
-          size="sm"
-          variant="text"
-          :label="$t('networking.tunnelForget')"
-          :disabled="tunnelSaving"
-          @click="forgetToken"
-        />
-        <span v-if="tunnelSaved" class="ok small">{{ $t("networking.tunnelSaved") }}</span>
-        <span v-if="tunnelError" class="err small">{{ tunnelError }}</span>
-      </div>
+        <details class="tn-advanced">
+          <summary>{{ $t("networking.tunnelAdvanced") }}</summary>
+          <SFormItem :label="$t('networking.tunnelSource')">
+            <SInput v-model="tunnelForm.source" />
+          </SFormItem>
+          <p class="muted small">{{ $t("networking.tunnelSourceHelp") }}</p>
+        </details>
+
+        <div class="ports-actions">
+          <SButton
+            size="sm"
+            variant="primary"
+            :label="$t('networking.tunnelSave')"
+            :loading="tunnelSaving"
+            @click="saveTunnel"
+          />
+          <SButton
+            size="sm"
+            :label="$t('networking.tunnelRestart')"
+            :loading="tunnelRestarting"
+            :disabled="tunnelSaving"
+            @click="restartChild"
+          />
+          <SButton
+            size="sm"
+            variant="text"
+            :label="$t('networking.tunnelForget')"
+            :loading="tunnelForgetting"
+            :disabled="tunnelSaving || tunnelForgetting"
+            @click="forgetTunnelRequest"
+          />
+          <span v-if="tunnelSaved" class="ok small">{{ $t("networking.tunnelSaved") }}</span>
+          <span v-if="tunnelError" class="err small">{{ tunnelError }}</span>
+        </div>
+      </template>
+      <p v-else-if="tunnelError" class="err small">{{ tunnelError }}</p>
 
       <p v-if="tunnel?.last_error" class="tn-error mono">{{ tunnel.last_error }}</p>
       <details v-if="tunnel?.log.length" class="tn-advanced">
@@ -557,6 +685,25 @@ onMounted(() => {
 }
 .port-value { font-size: 18px; font-weight: 600; }
 .tn-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.tn-step {
+  padding: 12px 0;
+  border-top: 1px solid var(--s-border);
+}
+.tn-step-title { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--s-text); }
+.tn-step p { margin: 4px 0; }
+.tn-path { word-break: break-all; }
+.tn-login { display: grid; gap: 6px; margin-top: 10px; }
+.tn-url {
+  display: block;
+  padding: 8px 10px;
+  border: 1px solid var(--s-border);
+  border-radius: 8px;
+  background: var(--s-bg-input);
+  color: var(--s-accent);
+  font-size: 11.5px;
+  word-break: break-all;
+}
+.tn-create { display: flex; align-items: center; gap: 8px; max-width: 460px; margin-top: 8px; }
 .tn-row {
   display: flex;
   align-items: flex-start;

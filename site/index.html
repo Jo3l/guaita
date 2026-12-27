@@ -130,7 +130,8 @@
         <p>One <code>docker run</code> and a volume. Point a hostname at a container, switch TLS on,
         and Guaita asks Let's Encrypt for the certificate over HTTP-01, then renews it every six
         hours once fewer than thirty days are left. When the router only hands out a CGNAT address,
-        the optional Cloudflare tunnel carries the traffic out without opening a port.</p>
+        sign in to Cloudflare, create the optional tunnel and mark hosts to publish: Guaita writes
+        the cloudflared ingress, restarts it and creates the DNS CNAME, with no port to open.</p>
         <p><a class="card-link" href="install.html">Install in five minutes</a></p>
       </article>
       <article class="card">

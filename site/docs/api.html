@@ -255,7 +255,7 @@ curl -s -b jar.txt http://127.0.0.1:8090/api/hosts</code></pre>
             <tr><td><code>/api/system/interfaces</code></td><td>GET</td><td>Detected interfaces and addresses.</td></tr>
             <tr><td><code>/api/system/update</code></td><td>GET</td><td>The update check: <code>{ current, image, latest, error, checked_s, notes_url }</code>.</td></tr>
             <tr><td><code>/api/system/storage</code></td><td>GET, PUT</td><td>Disk usage, and whether history is written to disk.</td></tr>
-            <tr><td><code>/api/system/tunnel</code></td><td>GET, PUT</td><td>Tunnel preferences and token. <code>POST /api/system/tunnel/restart</code> restarts the child.</td></tr>
+            <tr><td><code>/api/system/tunnel</code></td><td>GET, PUT</td><td>Tunnel preferences (enabled flag, source, UUID and paths; never credential contents). <code>POST /api/system/tunnel/login</code> starts <code>cloudflared tunnel login</code>, <code>POST /api/system/tunnel/create</code> creates the tunnel, <code>POST /api/system/tunnel/restart</code> restarts the child and <code>POST /api/system/tunnel/forget</code> clears the local tunnel.</td></tr>
             <tr><td><code>/api/metrics</code></td><td>GET</td><td>Current counters for the dashboard.</td></tr>
             <tr><td><code>/api/stats/history</code></td><td>GET</td><td>The stored per-minute series.</td></tr>
             <tr><td><code>/api/stats/monitor</code></td><td>GET</td><td>The live view: per host, with percentiles.</td></tr>

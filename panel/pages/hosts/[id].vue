@@ -6,6 +6,8 @@ import { normalizeSteps } from "~/utils/ban";
 const route = useRoute();
 const { t } = useI18n();
 const { state: auth } = useAuth();
+const { state: tunnel, load: loadTunnel } = useTunnel();
+const tunnelReady = computed(() => Boolean(tunnel.value?.configured && tunnel.value?.logged_in));
 
 const id = computed(() => String(route.params.id ?? ""));
 const isNew = computed(() => id.value === "new");
@@ -521,7 +523,10 @@ async function destroy() {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  void load();
+  void loadTunnel();
+});
 </script>
 
 <template>
@@ -648,10 +653,15 @@ onMounted(load);
                     :model-value="form.tunnel"
                     :label="$t('hosts.tunnel')"
                     :description="$t('hosts.tunnelHelp')"
+                    :disabled="!tunnelReady && !form.tunnel"
+                    :locked="!tunnelReady && !form.tunnel ? $t('hosts.tunnelNeedsSetup') : ''"
                     @update:model-value="setTunnel"
                   />
                   <p v-if="form.tunnel" class="option-group-hint">
                     {{ $t("hosts.tunnelHint") }}
+                  </p>
+                  <p v-else-if="!tunnelReady" class="option-group-hint">
+                    {{ $t("hosts.tunnelNeedsSetupHelp") }}
                   </p>
                 </section>
 
